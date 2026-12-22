@@ -309,6 +309,28 @@ def test_print_file_use_ams_false_sends_empty_mapping():
     assert printer.calls[0]["use_ams"] is False
 
 
+def test_print_file_passes_each_calibration_choice_to_its_own_argument():
+    def sent(**kw):
+        call = _run([], [], use_ams=False, **kw)[0].calls[0]
+        return call["bedlevel"], call["flow"], call["nozzle_offset"]
+
+    assert sent() == (True, False, "auto")
+    assert sent(bed_leveling="auto", flow_calibration="on", nozzle_offset_calibration="off") == ("auto", "on", "off")
+
+
+def test_print_file_reports_a_calibration_typo_bpm_refuses():
+    from bpm.bambutools import parse_calibration_mode
+
+    printer, restore = _stubbed([], [])
+    printer.print_3mf_file = lambda **kw: parse_calibration_mode(kw["nozzle_offset"])
+    try:
+        result = files_mod.print_file(
+            "h2d", "/x.gcode.3mf", use_ams=False, nozzle_offset_calibration="autp", user_permission=True)
+    finally:
+        restore()
+    assert "off, on or auto" in result["error"], result
+
+
 def test_preview_matches_what_print_file_sends_and_never_prints():
     spools = [Spool(0, 1, "ABS", "black"), Spool(128, 0, "ABS-S", "#FFFFFFFF")]
     filaments = [F(1, "ABS", "#000000"), F(3, "ABS-S", "#FFFFFF")]

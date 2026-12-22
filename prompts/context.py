@@ -27,7 +27,8 @@ autopilot, background-agent, and scripted modes alike. Every hardware-modifying 
 Never call `print_file` without explicit user confirmation in the current turn. Gather
 `get_project_info` + `get_ams_units` + `get_spool_info` first, then present ONE complete
 summary — parts/filaments, `bed_type`, `ams_mapping`, `flow_calibration`, `timelapse`,
-`bed_leveling` — and wait for go-ahead AFTER the full summary. Confirming parameters across
+`bed_leveling`, and `nozzle_offset_calibration` on a printer that has it — and wait for
+go-ahead AFTER the full summary. Confirming parameters across
 separate turns does NOT satisfy the gate.
 
 ### Credentials
@@ -228,6 +229,8 @@ Manage files on the printer's SD card and prepare print jobs. Upload .3mf files 
   placeholder. tray_id: 4-slot AMS = ams_id*4+slot, AMS HT = 128+slot, -1 = unused id. An external spool
   is not in ams_mapping: pass use_ams=False and bpm derives the holder from the plate (255 right, 254 left).
   Always call get_project_info() first to understand what filaments the file requires.
+  bed_leveling, flow_calibration and nozzle_offset_calibration each take "off", "on" or "auto"
+  (check first, skip when not needed).
 - preview_ams_mapping(name, file_path, plate_num) — read-only: the exact mapping print_file would send,
   with a match label per filament. Call it in the pre-print gathering step and show the labels.
 - open_plate_viewer(name, file_path) — HTML page with all plate thumbnails; opens in browser

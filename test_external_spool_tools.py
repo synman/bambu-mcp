@@ -67,18 +67,20 @@ def test_ams_spools_are_not_external():
     assert r["loaded"] is False, r
 
 
-def _post_print_3mf(error):
+def _post_print_3mf(error=None, query="", calls=None):
     class _Printer:
         printer_state = types.SimpleNamespace(gcode_state="IDLE")
 
         def print_3mf_file(self, *a, **k):
-            raise error
+            if error:
+                raise error
+            calls.append((k["bedlevel"], k["flow"], k["nozzle_offset"]))
 
     app = api_server._build_app()
     original = api_server._get_printer
     api_server._get_printer = lambda args=None: (_Printer(), "H2D")
     try:
-        resp = app.test_client().post("/api/print_3mf?filename=a.3mf&plate=AUTO&use_ams=false")
+        resp = app.test_client().post("/api/print_3mf?filename=a.3mf&plate=AUTO&use_ams=false" + query)
         return resp.status_code, resp.get_json()
     finally:
         api_server._get_printer = original
@@ -93,6 +95,21 @@ def test_bpm_refusal_is_a_400_with_its_message():
 def test_other_failures_stay_a_500():
     code, body = _post_print_3mf(RuntimeError("mqtt down"))
     assert code == 500, (code, body)
+
+
+def test_the_print_route_reads_the_calibration_choices():
+    calls = []
+    for query in ("&bl=auto&flow=on&nozzle_offset=off", "&bl=true&flow=false", ""):
+        assert _post_print_3mf(query=query, calls=calls)[0] == 200, query
+    assert calls == [(2, 1, 0), (1, 0, 2), (0, 0, 2)], calls
+
+
+def test_a_calibration_typo_is_a_400_and_nothing_prints():
+    for query in ("&bl=autp", "&flow=yes", "&nozzle_offset=3"):
+        calls = []
+        code, body = _post_print_3mf(query=query, calls=calls)
+        assert code == 400 and calls == [], (query, code, body)
+        assert "off, on or auto" in body["reason"], body
 
 
 if __name__ == "__main__":

@@ -147,6 +147,9 @@ _ROUTE_ENUM_VALUES: dict[tuple[str, str], list] = {
     # ── Print control ──────────────────────────────────────────────────────────
     ("set_speed_level",              "level"):         _bpm_enum_names("bpm.bambutools.SpeedLevel"),
     ("print_3mf",                    "plate"):         _bpm_enum_names("bpm.bambutools.PlateType", exclude=["NONE"]),
+    ("print_3mf",                    "bl"):            ["off", "on", "auto"],
+    ("print_3mf",                    "flow"):          ["off", "on", "auto"],
+    ("print_3mf",                    "nozzle_offset"): ["off", "on", "auto"],
     ("plate_thumbnail",              "quality"):       ["preview", "standard", "full"],
     ("plate_topview",                "quality"):       ["preview", "standard", "full"],
     # ── Climate ────────────────────────────────────────────────────────────────
@@ -243,8 +246,9 @@ _ROUTE_PARAM_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("print_3mf",                       "plate"):       "Build plate surface type.",
     ("print_3mf",                       "use_ams"):     "Print from the AMS. With no ams_mapping the mapping is resolved from the loaded spools by type and colour; the request is refused (400) when a filament has no loaded match. With use_ams=false the plate's own extruder assignment picks the external holder, and a dual-nozzle plate with no extruder map is refused (400).",
     ("print_3mf",                       "ams_mapping"): "JSON array indexed by 1-based filament id, each an absolute tray id (4-slot AMS ams_id*4+slot, AMS HT 128+slot, -1 unused), e.g. [1,-1,128]. Omit to resolve from the loaded spools — the project file carries no usable mapping.",
-    ("print_3mf",                       "bl"):          "Run bed leveling before printing.",
-    ("print_3mf",                       "flow"):        "Run flow/extrusion calibration before printing.",
+    ("print_3mf",                       "bl"):          "Bed leveling before printing. auto runs a quick check and skips it when it is not needed. true and false still work. Default off.",
+    ("print_3mf",                       "flow"):        "Flow dynamics calibration before printing. auto skips it when the filament was calibrated recently. true and false still work. Default off.",
+    ("print_3mf",                       "nozzle_offset"): "Nozzle offset calibration before printing, on printers with two nozzles. Others ignore it. Default auto.",
     ("print_3mf",                       "tl"):          "Record a timelapse of the print.",
     ("skip_objects",                    "objects"):     "Comma-separated list of object identify_id values to skip.",
     # ── Spool / AMS ────────────────────────────────────────────────────────────
@@ -536,8 +540,9 @@ _ROUTE_EXAMPLES: dict[str, dict] = {
             "plate": "TEXTURED_PLATE",
             "use_ams": "true",
             "ams_mapping": "",
-            "bl": "true",
-            "flow": "false",
+            "bl": "on",
+            "flow": "off",
+            "nozzle_offset": "auto",
             "tl": "false",
         },
     },
@@ -1504,12 +1509,12 @@ def _build_app():
 
     @app.route("/api/print_3mf", methods=["POST"])
     def print_3mf():
-        """⚠️ Start printing a .3mf file from SD card. ?filename=&platenum=&plate=AUTO|COOL_PLATE|ENG_PLATE|HOT_PLATE|TEXTURED_PLATE&use_ams=true|false&ams_mapping=&bl=true|false&flow=true|false&tl=true|false
+        """⚠️ Start printing a .3mf file from SD card. ?filename=&platenum=&plate=AUTO|COOL_PLATE|ENG_PLATE|HOT_PLATE|TEXTURED_PLATE&use_ams=true|false&ams_mapping=&bl=off|on|auto&flow=off|on|auto&nozzle_offset=off|on|auto&tl=true|false
 
         ⚠️ WRITE OPERATION — requires explicit user confirmation before calling.
         ⛔ BLOCKED during active prints (gcode_state RUNNING or PREPARE) — returns 409.
         Returns 400 when bpm refuses the plate, for example use_ams=false on a dual-nozzle plate
-        that carries no extruder map.
+        that carries no extruder map, and for a calibration value other than off, on or auto.
         """
         log.debug("print_3mf: called")
         p, pname = _get_printer(_rargs())
@@ -1520,15 +1525,16 @@ def _build_app():
         if blocked:
             return _err(blocked["error"], code=HTTPStatus.CONFLICT)
         try:
-            from bpm.bambutools import PlateType
+            from bpm.bambutools import PlateType, parse_calibration_mode
             filename = _rargs().get("filename", "")
             platenum = int(_rargs().get("platenum", 0))
             plate_str = _rargs().get("plate", "AUTO").upper()
             platetype = PlateType[plate_str]
             use_ams = _rargs().get("use_ams") == "true"
             ams_mapping = _rargs().get("ams_mapping")
-            bl = _rargs().get("bl") == "true"
-            flow = _rargs().get("flow") == "true"
+            bl = parse_calibration_mode(_rargs().get("bl") or "off")
+            flow = parse_calibration_mode(_rargs().get("flow") or "off")
+            nozzle_offset = parse_calibration_mode(_rargs().get("nozzle_offset") or "auto")
             tl = _rargs().get("tl") == "true"
             if use_ams and not ams_mapping:
                 # Same resolution as the print_file MCP tool: the 3mf carries no
@@ -1540,7 +1546,7 @@ def _build_app():
                     return _err(res["error"], code=HTTPStatus.BAD_REQUEST)
                 ams_mapping = res["ams_mapping_json"]
             log.debug("print_3mf: filename=%s platenum=%s plate=%s use_ams=%s ams_mapping=%s", filename, platenum, platetype, use_ams, ams_mapping)
-            p.print_3mf_file(filename, platenum, platetype, use_ams, ams_mapping=ams_mapping, bedlevel=bl, flow=flow, timelapse=tl)
+            p.print_3mf_file(filename, platenum, platetype, use_ams, ams_mapping=ams_mapping, bedlevel=bl, flow=flow, timelapse=tl, nozzle_offset=nozzle_offset)
             log.debug("print_3mf: → ok")
             return _ok()
         except ValueError as e:

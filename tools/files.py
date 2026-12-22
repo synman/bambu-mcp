@@ -1220,9 +1220,10 @@ def print_file(
     use_ams: bool = True,
     ams_mapping: list | str | None = None,
     timelapse: bool = False,
-    bed_leveling: bool = True,
-    flow_calibration: bool = False,
+    bed_leveling: bool | str = True,
+    flow_calibration: bool | str = False,
     user_permission: bool = False,
+    nozzle_offset_calibration: bool | str = "auto",
 ) -> dict:
     """
     Send the command to start printing a .3mf file already stored on the printer's SD card.
@@ -1281,9 +1282,18 @@ def print_file(
             plate does not use. When ``ams_mapping`` is provided, ``use_ams`` is automatically
             set to True. See Notes for the tray_id encoding.
         timelapse: Record a timelapse (default False).
-        bed_leveling: Run bed leveling before printing (default True).
-        flow_calibration: Run flow calibration before printing (default False).
+        bed_leveling: ``"off"``, ``"on"`` or ``"auto"``; True is on and False is off (default
+            True). ``"auto"`` runs a quick check and skips the calibration when it is not
+            needed. A2L, P2S, H2S, H2D, H2D Pro, H2C, X2D and H3C have that check; on another
+            model ``"auto"`` runs the calibration.
+        flow_calibration: Flow dynamics calibration, the same choices and models (default
+            False). ``"auto"`` skips a filament that was calibrated recently.
         user_permission: Must be True to execute. Default False.
+        nozzle_offset_calibration: Measure the offset between the two nozzles, the same choices
+            (default ``"auto"``). Only H2D, H2D Pro, H2C, X2D and H3C have it; on another model
+            it is not sent. Pass ``"off"`` for a plate that prints with one nozzle, as the
+            slicer does, or to keep the values of a high-precision calibration run from the
+            printer's screen.
 
     Returns:
         ``{"success": True, ...}`` means the print command was PUBLISHED; the printer's
@@ -1296,7 +1306,8 @@ def print_file(
         False>}``. Errors are ``{"error": str}``: the ``_permission_denied`` refusal when
         ``user_permission`` is False, ``"Printer '<name>' not connected"``, the active-print
         block ``"Blocked: '<name>' is currently <state>. ..."``, or
-        ``"Error starting print: <exception>"``. When the live-spool resolution fails, the
+        ``"Error starting print: <exception>"``, which is also what a calibration value other
+        than the choices above returns, with nothing sent. When the live-spool resolution fails, the
         return is the resolution payload of ``preview_ams_mapping`` (``file_path``,
         ``plate_num``, ``filaments``, ``resolved_ams_mapping``, ``ams_mapping_json``,
         ``matches``, ``unmatched``, ``loaded_spools``, ``external_spools``) plus an
@@ -1341,9 +1352,10 @@ def print_file(
         ``get_plate_thumbnail`` or ``get_plate_topview`` and embed the data_uri in the
         response. Humans cannot see raw base64 in a terminal or chat context. Also look up
         the stored preference for each sticky field with ``get_user_pref(name, key)``, keys
-        ``bed_leveling``, ``flow_calibration`` and ``timelapse``. A null value means nothing is
-        stored: use the factory default.
-        Factory defaults: bed_leveling=True, flow_calibration=False, timelapse=False. Label
+        ``bed_leveling``, ``flow_calibration``, ``nozzle_offset_calibration`` and
+        ``timelapse``. A null value means nothing is stored: use the factory default.
+        Factory defaults: bed_leveling=True, flow_calibration=False,
+        nozzle_offset_calibration="auto" ("off" for a one-nozzle plate), timelapse=False. Label
         each field "(your preference)" if the stored value differs from the factory default,
         or "(default)" if it matches the factory default.
 
@@ -1358,14 +1370,16 @@ def print_file(
             calibration before printing
           - timelapse: show the stored value with its label; ask whether to record a timelapse
           - bed_leveling: show the stored value with its label; ask whether to run bed
-            leveling or skip it for speed
+            leveling, let the printer decide, or skip it for speed
+          - nozzle_offset_calibration, on a model that has it: show the stored value with its
+            label; ask whether to run it, let the printer decide, or skip it
 
         STEP 3, wait for explicit go-ahead AFTER the complete summary. Do NOT call print_file
         after confirming individual parameters across separate turns. Confirming
-        flow_calibration, timelapse, or bed_leveling mid-conversation does NOT satisfy this
+        a calibration choice or timelapse mid-conversation does NOT satisfy this
         gate. The go-ahead must come in the turn immediately after the full summary is shown
-        with all six items visible. After print_file is called successfully, store the values
-        used with ``set_user_pref(name, key, value)`` for each of the three keys.
+        with every item visible. After print_file is called successfully, store the values
+        used with ``set_user_pref(name, key, value)`` for each of those keys.
     """
     log.debug("print_file: called for name=%s file_path=%s plate_num=%s bed_type=%s user_permission=%s", name, file_path, plate_num, bed_type, user_permission)
     if not user_permission:
@@ -1417,6 +1431,7 @@ def print_file(
             bedlevel=bed_leveling,
             flow=flow_calibration,
             timelapse=timelapse,
+            nozzle_offset=nozzle_offset_calibration,
         )
         log.debug("print_file: print started for %s", name)
         log.debug("print_file: → file=%s plate=%s bed_type=%s use_ams=%s ams_mapping=%s", file_path, plate_num, bed_enum.name, use_ams, resolved_ams_mapping)
