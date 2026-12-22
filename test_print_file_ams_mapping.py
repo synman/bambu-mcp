@@ -309,6 +309,49 @@ def test_print_file_use_ams_false_sends_empty_mapping():
     assert printer.calls[0]["use_ams"] is False
 
 
+def _two_nozzle_h2d():
+    """The H2D as loaded on 2026-12-22: white ABS in both the right AMS and the left AMS HT."""
+    spools = [Spool(0, 0, "PLA", "white"), Spool(0, 1, "ABS", "black"), Spool(0, 2, "ABS", "white"),
+              Spool(0, 3, "PLA", "black"), Spool(128, 0, "ABS", "white")]
+    units = [types.SimpleNamespace(ams_id=0, assigned_to_extruder=0),
+             types.SimpleNamespace(ams_id=128, assigned_to_extruder=1)]
+    return spools, units, [F(1, "ABS", "#FFFFFF"), F(3, "ABS", "#000000")]
+
+
+def test_two_same_spools_the_one_on_the_sliced_nozzle_wins():
+    spools, units, filaments = _two_nozzle_h2d()
+    # 254 is the left holder, 255 the right: white left, black right, then white right.
+    assert resolve(filaments, spools, [254, -1, 255], units)[0] == [128, -1, 1]
+    assert resolve(filaments, spools, [255, -1, 255], units)[0] == [2, -1, 1]
+
+
+def test_a_spool_on_the_other_nozzle_is_never_used():
+    spools, units, filaments = _two_nozzle_h2d()
+    wire, _, unmatched = resolve(filaments, spools[:4], [254, -1, 255], units)
+    assert wire == [-1, -1, 1] and [f["id"] for f in unmatched] == [1]
+
+
+def test_an_unknown_nozzle_rules_nothing_out():
+    spools, units, filaments = _two_nozzle_h2d()
+    for holders, ams in (([], units), (None, units), ([254, -1, 255], None), ([-1, -1, -1], units)):
+        assert resolve(filaments, spools, holders, ams)[0] == [2, -1, 1], (holders, ams)
+    for fed in (-1, 15):  # a printer with one nozzle, and an AMS between nozzles
+        moving = [types.SimpleNamespace(ams_id=u.ams_id, assigned_to_extruder=fed) for u in units]
+        assert resolve(filaments, spools, [254, -1, 255], moving)[0] == [2, -1, 1], fed
+
+
+def test_print_file_reads_the_nozzles_from_the_plate_and_the_printer():
+    spools, units, filaments = _two_nozzle_h2d()
+    printer, restore = _stubbed(spools, filaments, lambda *a, **k: types.SimpleNamespace(
+        metadata={"filament": filaments, "external_spool_trays": [254, -1, 255]}))
+    printer.printer_state.ams_units = units
+    try:
+        files_mod.print_file("h2d", "/x.gcode.3mf", user_permission=True)
+    finally:
+        restore()
+    assert printer.calls[0]["ams_mapping"] == "[128, -1, 1]", printer.calls[0]
+
+
 def test_print_file_passes_each_calibration_choice_to_its_own_argument():
     def sent(**kw):
         call = _run([], [], use_ams=False, **kw)[0].calls[0]

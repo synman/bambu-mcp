@@ -1006,8 +1006,23 @@ def _usable_spools(spools: list) -> list[tuple[int, object]]:
     return out
 
 
+# bpm's external_spool_trays names the nozzle a filament was sliced for by its external holder:
+# 254 left, 255 right. The values are bpm's ActiveTool ids, as in assigned_to_extruder.
+_HOLDER_EXTRUDER = {254: 1, 255: 0}
+
+
+def _feeds_nozzle(spool, holder, ams_units) -> bool:
+    """Can this spool's AMS feed the nozzle the filament was sliced for? Unknown on either
+    side, or a printer with one nozzle, rules nothing out."""
+    fed = next(
+        (int(u.assigned_to_extruder) for u in ams_units or [] if u.ams_id == int(spool.ams_id)), None
+    )
+    nozzle = _HOLDER_EXTRUDER.get(holder)
+    return nozzle is None or fed not in (0, 1) or fed == nozzle
+
+
 def _resolve_ams_mapping_from_spools(
-    filaments: list, spools: list
+    filaments: list, spools: list, holders: list | None = None, ams_units: list | None = None
 ) -> tuple[list[int], list[dict], list[dict]]:
     """Build the filament-id-indexed wire ams_mapping from the loaded spools.
 
@@ -1020,6 +1035,8 @@ def _resolve_ams_mapping_from_spools(
       3. reuse — lowest acceptable score among ALL usable spools, so two
          project filaments of one loaded material share a tray rather than
          refusing the print.
+    On a printer with two nozzles, `holders` (bpm's external_spool_trays) and `ams_units`
+    limit each filament to spools in an AMS on the nozzle it was sliced for.
     A filament with no usable id, type, or colour is unmatched. The mapping is
     indexed by 1-based filament id and gap-filled with -1, because the gcode
     inside the 3mf references filaments by id, not list position.
@@ -1049,7 +1066,10 @@ def _resolve_ams_mapping_from_spools(
         else:
             pending.append((f, fid))
 
-    def scored(f, s) -> tuple[float, bool, float] | None:
+    def scored(f, fid, s) -> tuple[float, bool, float] | None:
+        holder = holders[fid - 1] if holders and fid <= len(holders) else None
+        if not _feeds_nozzle(s, holder, ams_units):
+            return None
         type_match = str(s.type).upper() == str(f.get("type")).upper()
         dist = _color_distance(f.get("color"), getattr(s, "color", ""))
         if dist == math.inf:
@@ -1077,7 +1097,7 @@ def _resolve_ams_mapping_from_spools(
         for tray, s in candidates:
             if tray in used:
                 continue
-            sc = scored(f, s)
+            sc = scored(f, fid, s)
             if sc and sc[1] and sc[2] == 0:
                 assign(f, fid, tray, s, True, 0.0, "exact", False)
                 pending.remove((f, fid))
@@ -1090,7 +1110,7 @@ def _resolve_ams_mapping_from_spools(
             for tray, s in candidates:
                 if tray in used and not allow_reuse:
                     continue
-                sc = scored(f, s)
+                sc = scored(f, fid, s)
                 if sc and (best is None or sc[0] < best[0]):
                     best = (sc[0], tray, s, sc[1], sc[2])
             if best and acceptable(best[0]):
@@ -1130,7 +1150,9 @@ def _resolve_print_mapping(name: str, printer, file_path: str, plate_num: int) -
         }
     state = session_manager.get_state(name)
     spools = list(getattr(state, "spools", None) or [])
-    wire, matches, unmatched = _resolve_ams_mapping_from_spools(filaments, spools)
+    wire, matches, unmatched = _resolve_ams_mapping_from_spools(
+        filaments, spools, metadata.get("external_spool_trays"), getattr(state, "ams_units", None)
+    )
     result = {
         "file_path": file_path,
         "plate_num": plate_num,
@@ -1156,7 +1178,8 @@ def _resolve_print_mapping(name: str, printer, file_path: str, plate_num: int) -
         result["error"] = (
             "No loaded AMS spool matches these project filaments: "
             + ", ".join(f"id {f.get('id')} ({f.get('type')} {f.get('color')})" for f in unmatched)
-            + ". Load a matching spool, pass ams_mapping explicitly, or use use_ams=False."
+            + ". On a printer with two nozzles the spool must be in an AMS on the nozzle the "
+            "filament was sliced for. Load a matching spool, pass ams_mapping explicitly, or use use_ams=False."
         )
     return result
 
@@ -1267,7 +1290,8 @@ def print_file(
             holder cannot be chosen.
         ams_mapping: Optional override, default None. When empty (None, ``""`` or ``[]``) and
             ``use_ams`` is True, the mapping is resolved from the spools the printer last
-            reported loaded: each project filament is matched to an AMS spool by exact type
+            reported loaded, and on a printer with two nozzles only from an AMS on the nozzle
+            the filament was sliced for: each project filament is matched to an AMS spool by exact type
             then closest colour (the print app's print-dialog scoring; exact pairs are
             assigned first, then best unused, then reuse). A same-material spool of the WRONG
             colour is accepted ("Type Match"). A WRONG-MATERIAL spool is ALSO accepted if its
