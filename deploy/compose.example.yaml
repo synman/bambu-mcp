@@ -20,10 +20,19 @@ services:
       BAMBU_MCP_HOST: 127.0.0.1
       BAMBU_MCP_ALLOWED_HOSTS: bambu-mcp.example
       BAMBU_MCP_PUBLIC_HOST: server.example
-      BAMBU_API_PORT: "49152"
+      # Keep these below the host's ephemeral range (net.ipv4.ip_local_port_range, 32768 on most
+      # Linux hosts), or an outbound connection can hold one when the server needs it.
+      BAMBU_API_PORT: "25100"
+      BAMBU_PORT_POOL_START: "25101"
+      BAMBU_PORT_POOL_END: "25199"
       # printf %s "$TOKEN" | shasum -a 256. The hash only, never the token.
       BAMBU_MCP_ADMIN_TOKEN_SHA256: ${BAMBU_MCP_ADMIN_TOKEN_SHA256:?set the token hash}
+      BAMBU_MCP_SECRETS_KEY_FILE: /run/secrets/master_key
+    secrets:
+      - master_key
     volumes:
-      # Must hold master.key (mode 0400, owner 1000) beside secrets.enc when the store was copied
-      # from a machine that kept its key in an OS keychain.
       - ./state:/data
+secrets:
+  master_key:
+    # The 32-byte store key as hex or base64, from the shell that runs compose.
+    environment: BAMBU_MCP_MASTER_KEY

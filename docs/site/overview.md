@@ -77,7 +77,8 @@ instead, using the port in `~/.bambu-mcp/daemon.port` if it differs.
 4. Call `get_printer_state` with the new name to confirm the session is live.
 
 Printer credentials are stored encrypted with AES-256-GCM. The master key comes from the
-`BAMBU_MCP_SECRETS_KEY` environment variable, else the OS keychain, else a local key file.
+`BAMBU_MCP_SECRETS_KEY` environment variable, else the file `BAMBU_MCP_SECRETS_KEY_FILE` names, else
+the OS keychain, else a local key file.
 
 ## Safety model
 

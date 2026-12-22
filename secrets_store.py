@@ -7,7 +7,9 @@ as additional authenticated data (AAD), preventing ciphertext swapping.
 
 Master key resolution order:
   1. BAMBU_MCP_SECRETS_KEY env var — 32-byte key as hex (64 chars) or base64
-     (44 chars). For container / CI injection.
+     (44 chars). For container / CI injection. BAMBU_MCP_SECRETS_KEY_FILE names a
+     file that holds the same text, such as a container secret; a file that cannot
+     be read is an error, never a reason to try the next source.
   2. OS keychain via the `keyring` library — macOS Keychain, libsecret (Linux),
      Windows Credential Manager. 256-bit CSPRNG key generated on first use,
      stored as service="bambu-mcp", username="master_key".
@@ -80,6 +82,9 @@ def _get_key() -> bytes:
     env = os.environ.get("BAMBU_MCP_SECRETS_KEY")
     if env:
         return _decode_env_key(env)
+    key_file = os.environ.get("BAMBU_MCP_SECRETS_KEY_FILE")
+    if key_file:
+        return _decode_env_key(Path(key_file).read_text())
 
     try:
         import keyring  # type: ignore[import]

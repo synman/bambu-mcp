@@ -308,6 +308,7 @@ The server runs on mcp 1.26 and on mcp 2.x. `sdk.py` is the only file that knows
 | `BAMBU_MCP_ALLOWED_HOSTS` | extra host names the MCP port answers to, for a proxy | none |
 | `BAMBU_MCP_PUBLIC_HOST` | host name in every link the tools return | `localhost` |
 | `BAMBU_MCP_OPEN_BROWSER` | `0` on a host with no desktop: tools return links and open nothing | `1` |
+| `BAMBU_MCP_SECRETS_KEY_FILE` | file that holds the store's master key as hex or base64 | unset: OS keychain |
 | `BAMBU_MCP_LOG_FILE`, `BAMBU_MCP_UPLOADS_DIR` | log file and upload folder | in the install folder |
 
 With a token set, every MCP tool call needs `Authorization: Bearer <token>`, and so do every REST
@@ -319,9 +320,10 @@ Writes to one printer run one at a time. `stop_print` and `pause_print` never wa
 Each tool call writes one `bambu-mcp.calls` line to the log: tool, outcome, milliseconds.
 
 Container: `Dockerfile` and `deploy/compose.example.yaml`. Stop every other bambu-mcp for the same
-printers first, or each printer holds two sessions. Copy the state folder, and write the master
-key to `master.key` in it, mode 0400, when the old host kept the key in an OS keychain. A wrong key
-is refused on the next save, so the store is not lost. `upload_file` and `download_file` paths are
+printers first, or each printer holds two sessions. Copy the state folder, and pass the master key
+as a container secret through `BAMBU_MCP_SECRETS_KEY_FILE`. A wrong key is refused on the next
+save, so the store is not lost. An updater that recreates the container without its secrets breaks
+the start, so recreate it through compose. `upload_file` and `download_file` paths are
 paths inside the container; send a file with `POST /api/upload_file_to_host` first.
 
 ---

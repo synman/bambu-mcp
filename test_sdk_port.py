@@ -271,6 +271,21 @@ def test_a_pid_file_naming_this_process_does_not_block_a_start():
             daemon_port._PID_FILE, daemon_port._PORT_FILE = saved
 
 
+def test_the_master_key_can_come_from_a_file_and_a_missing_file_is_an_error():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp, "key")
+        path.write_text("33" * 32 + "\n")
+        with _env(BAMBU_MCP_SECRETS_KEY_FILE=str(path)):
+            assert secrets_store._get_key() == bytes.fromhex("33" * 32)
+        with _env(BAMBU_MCP_SECRETS_KEY_FILE=str(path) + "-gone"):
+            try:
+                secrets_store._get_key()
+            except FileNotFoundError:
+                pass
+            else:
+                raise AssertionError("a missing key file fell through to another key")
+
+
 def test_two_printers_saved_at_once_are_both_kept_and_a_wrong_key_erases_nothing():
     import auth
 
