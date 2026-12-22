@@ -9,11 +9,21 @@ Configured printer names are stored as a JSON list under key "_printer_names".
 
 from __future__ import annotations
 
+import functools
 import logging
 
 log = logging.getLogger(__name__)
 
 import secrets_store
+
+
+def _whole_change(fn):
+    """Run a change that touches several keys as one step, so two at once lose nothing."""
+    @functools.wraps(fn)
+    def held(*args, **kwargs):
+        with secrets_store.lock:
+            return fn(*args, **kwargs)
+    return held
 
 
 def get_printer_credentials(name: str) -> dict:
@@ -36,6 +46,7 @@ def get_printer_credentials(name: str) -> dict:
     return {"ip": ip, "access_code": access_code, "serial": serial}
 
 
+@_whole_change
 def save_printer_credentials(name: str, ip: str, access_code: str, serial: str) -> None:
     """Save credentials for a printer and add it to the configured printer list."""
     log.debug("save_printer_credentials: called for name=%s ip=%s serial=%s access_code=<redacted>", name, ip, serial)
@@ -52,6 +63,7 @@ def save_printer_credentials(name: str, ip: str, access_code: str, serial: str) 
     log.debug("save_printer_credentials: → done for name=%s", name)
 
 
+@_whole_change
 def delete_printer_credentials(name: str) -> None:
     """Remove all credentials for a printer."""
     log.debug("delete_printer_credentials: called for name=%s", name)

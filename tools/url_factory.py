@@ -19,6 +19,8 @@ from __future__ import annotations
 import logging
 from urllib.parse import quote
 
+import public_url
+
 # The one definition of the health fields and of the accepted snapshot quality range lives in api_server,
 # next to the routes that serve them; importing it (not copying it) keeps tool and route in agreement.
 from api_server import _HEALTH_FIELDS, _SNAPSHOT_QUALITY_MAX, _SNAPSHOT_QUALITY_MIN
@@ -48,9 +50,9 @@ def _api_base() -> str:
     try:
         import api_server
         port = api_server.get_port()
-        return f"http://localhost:{port}/api"
+        return public_url.base(port) + "/api"
     except Exception:
-        return "http://localhost:49152/api"
+        return public_url.base(49152) + "/api"
 
 
 def get_snapshot(name: str, resolution: str = "native", quality: int = 85, include_status: bool = False) -> dict:

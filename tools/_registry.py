@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from mcp.types import ToolAnnotations
 
+import sdk
+
 import tools.camera
 import tools.charts
 import tools.climate
@@ -86,6 +88,7 @@ ANNOTATIONS: dict[str, tuple[str, bool, bool, bool, bool]] = {
     "get_current_job_project_info": ("Bambu: Get Current Job Project Info", True, False, True, True),
     "get_detector_settings": ("Bambu: Get Detector Settings", True, False, True, False),
     "get_external_spool": ("Bambu: Get External Spool", True, False, True, False),
+    "get_extrusion_calibrations": ("Bambu: Get Extrusion Calibrations", True, False, True, False),
     "get_fan_speeds": ("Bambu: Get Fan Speeds", True, False, True, False),
     "get_file_info": ("Bambu: Get SD Card File Info", True, False, True, True),
     "get_filament_catalog": ("Bambu: Get Filament Catalog", True, False, True, False),
@@ -198,7 +201,7 @@ def register_tools(mcp) -> int:
     for fn in fns:
         title, read_only, destructive, idempotent, open_world = ANNOTATIONS[fn.__name__]
         mcp.add_tool(
-            fn,
+            sdk.published(fn, read_only=read_only),
             title=title,
             annotations=ToolAnnotations(
                 title=title,

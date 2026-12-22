@@ -12,6 +12,7 @@ import io
 import logging
 import os
 import re
+import threading
 import time
 import webbrowser
 from datetime import datetime
@@ -26,6 +27,7 @@ import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 import numpy as np
 
+import public_url
 from tools.url_factory import _q
 
 log = logging.getLogger(__name__)
@@ -58,6 +60,9 @@ _STATE_COLORS = {
     "IDLE":    _MUTED,
     "PREPARE": _PURPLE,
 }
+
+# pyplot keeps one figure list for the whole process, so only one dashboard is drawn at a time.
+_DRAW = threading.Lock()
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -496,6 +501,19 @@ def _row_ams(printer_name: str) -> str:
 
 # ── Main tool ─────────────────────────────────────────────────────────────────
 
+def _draw_rows(name, series_data, is_h2d, events, health_history, factors, durations) -> list[str]:
+    """The six dashboard rows as SVG, drawn under the pyplot lock."""
+    with _DRAW:
+        return [
+            _row_temps(series_data, is_h2d, events),
+            _row_fans(series_data, events),
+            _row_health(health_history),
+            _row_analysis(factors, durations),
+            _row_calibration(),
+            _row_ams(name),
+        ]
+
+
 def open_charts(name: str) -> dict:
     """Generate and open a responsive telemetry dashboard for the named printer.
 
@@ -626,7 +644,10 @@ def open_charts(name: str) -> dict:
     except Exception:
         api_port = 0
 
-    url = f"http://localhost:{api_port}/api/charts?printer={_q(name)}" if api_port else out.as_uri()
+    url = f"{public_url.base(api_port)}/api/charts?printer={_q(name)}" if api_port else out.as_uri()
+
+    if not public_url.has_desktop():
+        return {"output_path": str(out), "opened": False, "url": url}
 
     # Reuse an existing browser tab rather than opening a new one each time.
     try:
@@ -642,7 +663,7 @@ def open_charts(name: str) -> dict:
         opened = webbrowser.open(url)
         log.info("open_charts: opened new tab %s opened=%s", url, opened)
 
-    return {"output_path": str(out), "opened": opened}
+    return {"output_path": str(out), "opened": opened, "url": url}
 
 
 def _assemble_html(name: str, svgs: list, section_titles: list) -> str:
@@ -760,14 +781,7 @@ def render_charts_html(name: str) -> str:
         "Temperature History", "Fan Speeds", "Anomaly &amp; Health",
         "Failure Analysis", "Camera Calibration", "AMS Filament",
     ]
-    svgs = [
-        _row_temps(series_data, is_h2d, events),
-        _row_fans(series_data, events),
-        _row_health(health_history),
-        _row_analysis(factors, durations),
-        _row_calibration(),
-        _row_ams(name),
-    ]
+    svgs = _draw_rows(name, series_data, is_h2d, events, health_history, factors, durations)
     return _assemble_html(name, svgs, section_titles)
 
 
@@ -821,12 +835,5 @@ def render_charts_panels(name: str) -> dict:
     tool_1_data = series_data.get("tool_1", {}).get("data", [])
     is_h2d = any(p.get("v", 0) != 0 for p in tool_1_data)
 
-    panels = [
-        _row_temps(series_data, is_h2d, events),
-        _row_fans(series_data, events),
-        _row_health(health_history),
-        _row_analysis(factors, durations),
-        _row_calibration(),
-        _row_ams(name),
-    ]
+    panels = _draw_rows(name, series_data, is_h2d, events, health_history, factors, durations)
     return {"panels": panels, "ts": time.strftime("%Y-%m-%d %H:%M:%S")}

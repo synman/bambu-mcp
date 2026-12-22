@@ -8,6 +8,7 @@ import logging
 
 log = logging.getLogger(__name__)
 
+import public_url
 from session_manager import session_manager
 
 
@@ -690,7 +691,8 @@ def upload_file(
 
     Args:
         name: Configured printer name (see ``get_configured_printers``).
-        local_path: Full path of the file on this host to upload. It is not constrained to any
+        local_path: Full path of the file on the machine running this server. For a file on
+            another machine, first POST it to ``/api/upload_file_to_host``. It is not constrained to any
             directory: any file readable by this host can be copied to the printer's SD card.
         remote_path: Full destination path on the printer's SD card.
         user_permission: Must be True to execute. Default False.
@@ -759,7 +761,7 @@ def download_file(
     Args:
         name: Configured printer name (see ``get_configured_printers``).
         remote_path: Full path of the file on the printer's SD card.
-        local_path: Destination path on this host.
+        local_path: Destination path on the machine running this server.
         user_permission: Must be True to execute. Default False.
 
     Returns:
@@ -1483,7 +1485,7 @@ def _build_layout_uri(topimg_uri: str, objs: list, model_key) -> str:
         try:
             font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 14)
         except Exception:
-            font = ImageFont.load_default()
+            font = ImageFont.load_default(14)
         y_pos = H + 10
         for n in unique_names:
             c = color_map[n]
@@ -1527,7 +1529,8 @@ def open_plate_viewer(name: str, file_path: str, target_plate: int = None) -> di
 
     Returns:
         ``{"success": True, "path": <path of the HTML file written under /tmp>, "plates":
-        <number of plates shown>}`` on success. Errors are ``{"error": str}``:
+        <number of plates shown>, "url": <link to the page, or null>}`` on success. Give the
+        human ``url`` when the server runs on another machine: it opens nothing there. Errors are ``{"error": str}``:
         ``"Printer '<name>' not connected"``, ``"Could not retrieve project info for '<file_path>'"``, or
         ``"Error building plate viewer: <exception>"``.
 
@@ -1611,27 +1614,36 @@ h1{{text-align:center;margin-bottom:24px}}
             f.write(html)
 
         fragment = f"#plate-{target_plate}" if target_plate else ""
-        webbrowser.open(f"file://{out_path}{fragment}")
+        if public_url.has_desktop():
+            webbrowser.open(f"file://{out_path}{fragment}")
+        link = public_url.generated_url(out_path)
         log.info("open_plate_viewer: opened viewer for %s, plates=%d", name, total_plates)
         log.debug("open_plate_viewer: → path=%s plates=%d", out_path, total_plates)
-        return {"success": True, "path": out_path, "plates": total_plates}
+        return {"success": True, "path": out_path, "plates": total_plates,
+                "url": f"{link}{fragment}" if link else None}
     except Exception as e:
         log.error("open_plate_viewer: error for %s: %s", name, e, exc_info=True)
         return {"error": f"Error building plate viewer: {e}"}
 
 
-# Bed dimensions (W x H in mm) keyed by PrinterModel.value
+# Bed dimensions (W x H in mm) keyed by PrinterModel.value, from the printable_area of
+# Bambu Studio's machine profiles
 _BED_DIMENSIONS: dict[str, tuple[float, float]] = {
     "h2d":    (350.0, 320.0),
+    "h2d_pro": (350.0, 320.0),
     "h2s":    (350.0, 320.0),
+    "h2c":    (330.0, 320.0),
+    "h3c":    (330.0, 320.0),
     "x1c":    (256.0, 256.0),
     "x1":     (256.0, 256.0),
     "x1e":    (256.0, 256.0),
+    "x2d":    (256.0, 256.0),
     "p1s":    (256.0, 256.0),
     "p1p":    (256.0, 256.0),
     "p2s":    (256.0, 256.0),
     "a1":     (256.0, 256.0),
     "a1_mini": (180.0, 180.0),
+    "a2l":    (330.0, 320.0),
 }
 
 _BBOX_PALETTE = [
@@ -1668,7 +1680,9 @@ def open_plate_layout(name: str, file_path: str, plate_num: int = 1) -> dict:
     Returns:
         ``{"success": True, "path": <PNG path under /tmp>, "plate": <the plate_num you
         PASSED, not necessarily the plate rendered>, "objects": <bounding-box object count>,
-        "unique_parts": <distinct part name count>, "bed_mm": "<W>x<H>"}`` on success.
+        "unique_parts": <distinct part name count>, "bed_mm": "<W>x<H>", "url": <link to the
+        image, or null>}`` on success. Give the human ``url`` when the server runs on another
+        machine: it opens nothing there.
         ``objects`` and ``unique_parts`` COUNT wipe-tower entries, and the wipe tower is drawn
         on the image and listed in the legend; unlike ``open_plate_viewer`` this tool applies
         no wipe_tower filter, so subtract entries whose name contains ``wipe_tower`` when
@@ -1790,7 +1804,7 @@ def open_plate_layout(name: str, file_path: str, plate_num: int = 1) -> dict:
         try:
             font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 14)
         except Exception:
-            font = ImageFont.load_default()
+            font = ImageFont.load_default(14)
         y_pos = H + 10
         for n in unique_names:
             c = color_map[n]
@@ -1802,12 +1816,14 @@ def open_plate_layout(name: str, file_path: str, plate_num: int = 1) -> dict:
         out_path = f"/tmp/plate_layout_{name}_p{plate_num}.png"
         out_img.convert("RGB").save(out_path)
 
-        webbrowser.open(f"file://{out_path}")
+        if public_url.has_desktop():
+            webbrowser.open(f"file://{out_path}")
         log.info("open_plate_layout: opened layout for %s plate %s", name, plate_num)
         log.debug("open_plate_layout: → path=%s objects=%d unique_parts=%d", out_path, len(objs), len(unique_names))
         return {
             "success": True,
             "path": out_path,
+            "url": public_url.generated_url(out_path),
             "plate": plate_num,
             "objects": len(objs),
             "unique_parts": len(unique_names),

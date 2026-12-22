@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parent
 VIA_DECLARED = {
     "pydantic": "mcp",
     "starlette": "mcp",
+    "uvicorn": "mcp",
     "webcolors": "bambu-printer-manager",
 }
 # import name -> why only the standalone scripts need it

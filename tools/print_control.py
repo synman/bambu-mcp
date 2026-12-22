@@ -566,8 +566,9 @@ def select_extrusion_calibration(
         cali_idx: The index of the saved calibration profile to activate. -1 (default) selects
             the default profile (bpm: "defaults to -1 (the default profile)"); whether the printer
             instead auto-selects a best match for the loaded filament is not established by this
-            code. Use ``get_spool_info`` to see currently loaded filaments and their tray_ids
-            before calling this.
+            code. Call ``get_extrusion_calibrations`` first: it lists the valid ``cali_idx``
+            rows with their K value, filament and nozzle, and the row each tray uses now.
+            ``get_spool_info`` shows the loaded filaments and their tray ids.
         user_permission: Set to True after the operator approves changing the calibration.
 
     Returns:

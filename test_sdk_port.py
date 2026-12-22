@@ -1,0 +1,318 @@
+"""What moving to mcp 2.x and to a network mount must not break. Runs on both SDK majors.
+
+Nothing here touches a printer: the tools under test are stand-ins, and the servers listen on
+127.0.0.1 only.
+
+Run directly (no pytest needed):  .venv/bin/python3 test_sdk_port.py
+"""
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+os.environ.pop("BAMBU_MCP_ADMIN_TOKEN_SHA256", None)
+
+import admin_gate  # noqa: E402
+import api_server  # noqa: E402
+import daemon_port  # noqa: E402
+import public_url  # noqa: E402
+import sdk  # noqa: E402
+import secrets_store  # noqa: E402
+import server  # noqa: E402
+
+TOKEN = "test-token-not-a-secret"
+HASH = hashlib.sha256(TOKEN.encode()).hexdigest()
+HEADERS = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+
+
+class _env:
+    def __init__(self, **values):
+        self.values = values
+
+    def __enter__(self):
+        self.saved = {k: os.environ.get(k) for k in self.values}
+        for k, v in self.values.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+    def __exit__(self, *exc):
+        for k, v in self.saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
+def _overlap(tools, printers):
+    """Run the wrapped tools at once; return the most that were inside at the same time."""
+    state = {"now": 0, "peak": 0}
+    guard = threading.Lock()
+
+    def body(name):
+        with guard:
+            state["now"] += 1
+            state["peak"] = max(state["peak"], state["now"])
+        time.sleep(0.1)
+        with guard:
+            state["now"] -= 1
+        return {"ok": True}
+
+    threads = []
+    for tool, printer in zip(tools, printers):
+        fn = type(body)(body.__code__, body.__globals__, tool, None, body.__closure__)
+        wrapped = sdk.published(fn, read_only=tool.startswith("get_"))
+        threads.append(threading.Thread(target=wrapped, kwargs={"name": printer}))
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return state["peak"]
+
+
+def test_two_writes_to_one_printer_take_turns():
+    assert _overlap(["set_bed_temp", "print_file", "send_gcode"], ["p1"] * 3) == 1
+
+
+def test_writes_to_two_printers_do_not_wait_for_each_other():
+    assert _overlap(["set_bed_temp", "set_bed_temp"], ["p1", "p2"]) == 2
+
+
+def test_a_stop_never_waits_behind_another_write():
+    for tool in ("stop_print", "pause_print"):
+        assert _overlap(["upload_file", tool], ["p1", "p1"]) == 2, tool
+
+
+def test_reads_do_not_wait():
+    assert _overlap(["get_temperatures", "get_job_info"], ["p1", "p1"]) == 2
+
+
+def _call(server_obj, tool, args):
+    """(is_error, text) for one call through the real server object, on either SDK."""
+    if sdk.MCP_MAJOR == 1:
+        try:
+            out = asyncio.run(server_obj.call_tool(tool, args))
+        except sdk.ToolError as exc:
+            return True, str(exc)
+        blocks = out[0] if isinstance(out, tuple) else out
+        return False, blocks[0].text
+    from mcp.client import Client
+
+    async def go():
+        async with Client(server_obj) as client:
+            result = await client.call_tool(tool, args)
+            return bool(result.is_error), result.content[0].text
+    return asyncio.run(go())
+
+
+def test_the_model_reads_the_reason_for_a_crash():
+    def set_thing(name: str) -> dict:
+        """A tool that breaks."""
+        raise ValueError("the reason, in words")
+
+    srv = sdk.make_server("t")
+    srv.add_tool(sdk.published(set_thing, read_only=False))
+    assert _call(srv, "set_thing", {"name": "p1"}) == (True, "Error executing tool set_thing: the reason, in words")
+
+
+def test_one_log_line_per_call_and_no_argument_or_error_text_in_it():
+    lines = []
+    handler = logging.Handler()
+    handler.emit = lambda record: lines.append((record.levelname, record.getMessage()))
+    sdk.calls.addHandler(handler)
+
+    def get_ok(name): return {"a": 1}
+    def get_dict_error(name): return {"error": "SECRET"}
+    def get_text_error(name): return "Error: SECRET"
+    def get_crash(name): raise KeyError("SECRET")
+    try:
+        for fn in (get_ok, get_dict_error, get_text_error, get_crash):
+            try:
+                sdk.published(fn, read_only=True)(name="SECRET")
+            except sdk.ToolError:
+                pass
+    finally:
+        sdk.calls.removeHandler(handler)
+    assert [(lvl, " ".join(m.split()[:3])) for lvl, m in lines] == [
+        ("INFO", "tool get_ok ok"), ("WARNING", "tool get_dict_error error"),
+        ("WARNING", "tool get_text_error error"), ("ERROR", "tool get_crash failed")], lines
+    assert not any("SECRET" in m for _, m in lines), lines
+
+
+def _post(client, method, params=None, token=None, raw=None):
+    headers = dict(HEADERS, **({"Authorization": f"Bearer {token}"} if token else {}))
+    body = raw if raw is not None else json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}})
+    return client.post("/mcp", headers=headers, content=body)
+
+
+def test_the_mount_refuses_every_tool_call_without_the_token():
+    from starlette.testclient import TestClient
+
+    call = {"name": "get_user_pref", "arguments": {"key": "x"}}
+    with _env(BAMBU_MCP_ADMIN_TOKEN_SHA256=HASH):
+        # One app per process: a 1.x session manager starts once.
+        with TestClient(server._http_app("127.0.0.1", 8000), base_url="http://127.0.0.1:8000") as client:
+            for token in (None, "wrong"):
+                refused = _post(client, "tools/call", call, token)
+                assert refused.status_code == 403, refused.text
+                assert "www-authenticate" not in refused.headers
+            assert _post(client, "", raw="not json").status_code == 403
+            assert _post(client, "", raw="[]").status_code == 403
+            assert _post(client, "tools/list").status_code == 200
+            assert _post(client, "tools/call", call, TOKEN).status_code == 200
+            health = client.get("/healthz")
+            assert health.status_code == 200 and health.json()["version"] == server.__version__
+            assert client.get("/healthz", headers={"Host": "elsewhere"}).status_code == 200
+            assert _post(client, "tools/list").status_code == 200
+            strange = client.post("/mcp", headers=dict(HEADERS, Host="evil.example"), content=json.dumps(
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}))
+            assert strange.status_code == 421, strange.status_code
+
+
+def test_a_proxy_host_name_is_let_in_without_a_port():
+    from starlette.testclient import TestClient
+
+    # A second app in this process needs its own server object.
+    saved, server.mcp = server.mcp, sdk.make_server("t")
+    try:
+        with _env(BAMBU_MCP_ALLOWED_HOSTS="bambu.example"):
+            with TestClient(server._http_app("127.0.0.1", 8000), base_url="http://127.0.0.1:8000") as client:
+                got = client.post("/mcp", headers=dict(HEADERS, Host="bambu.example"), content=json.dumps(
+                    {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}))
+                assert got.status_code == 200, got.status_code
+    finally:
+        server.mcp = saved
+
+
+def test_a_wider_listen_address_needs_a_token():
+    with _env(BAMBU_MCP_ADMIN_TOKEN_SHA256=None):
+        admin_gate.check_exposure("127.0.0.1")
+        try:
+            admin_gate.check_exposure("0.0.0.0")
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("listened on every address with no token")
+    with _env(BAMBU_MCP_ADMIN_TOKEN_SHA256="not-a-hash"):
+        try:
+            admin_gate.allowed(None)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("a malformed hash read as no gate")
+
+
+def test_every_rest_write_needs_the_token_and_plain_reads_do_not():
+    app = api_server._build_app()
+    client = app.test_client()
+    writes = 0
+    with _env(BAMBU_MCP_ADMIN_TOKEN_SHA256=HASH):
+        for rule in app.url_map.iter_rules():
+            for method in rule.methods & {"POST", "PATCH", "PUT", "DELETE"}:
+                writes += 1
+                got = client.open(rule.rule, method=method)
+                assert got.status_code == 403, (method, rule.rule, got.status_code)
+        for path in admin_gate.REST_PRIVATE:
+            assert client.get(path).status_code == 403, path
+            assert client.get(path + "/").status_code in (403, 404), path
+        assert client.get("/api/openapi.json").status_code == 200
+        assert client.get("/api/dump_log", headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 200
+    assert writes >= 50, writes
+    with _env(BAMBU_MCP_ADMIN_TOKEN_SHA256=None):
+        assert client.get("/api/dump_log").status_code == 200
+
+
+def test_generated_serves_only_the_show_me_files():
+    client = api_server._build_app().test_client()
+    saved = public_url.GENERATED_DIR
+    with tempfile.TemporaryDirectory() as tmp:
+        public_url.GENERATED_DIR = Path(tmp)
+        try:
+            Path(tmp, "plate_viewer_p 1.html").write_text("page")
+            Path(tmp, "other.html").write_text("no")
+            Path(tmp, "plate_layout_link.png").symlink_to(Path(tmp, "other.html"))
+            assert client.get("/api/generated?file=plate_viewer_p%201.html").data == b"page"
+            for bad in ("other.html", "plate_layout_link.png", "plate_viewer_..%2Fother.html", "../other.html"):
+                assert client.get(f"/api/generated?file={bad}").status_code == 404, bad
+        finally:
+            public_url.GENERATED_DIR = saved
+
+
+def test_links_carry_the_public_host():
+    from tools import url_factory
+
+    with _env(BAMBU_MCP_PUBLIC_HOST="printers.example"):
+        assert url_factory._api_base().startswith("http://printers.example:")
+        assert api_server.get_url().startswith("http://printers.example:")
+    with _env(BAMBU_MCP_PUBLIC_HOST=None):
+        assert public_url.base(1) == "http://localhost:1"
+
+
+def test_a_pid_file_naming_this_process_does_not_block_a_start():
+    saved = daemon_port._PID_FILE, daemon_port._PORT_FILE
+    with tempfile.TemporaryDirectory() as tmp:
+        daemon_port._PID_FILE, daemon_port._PORT_FILE = Path(tmp, "pid"), Path(tmp, "port")
+        try:
+            daemon_port._PID_FILE.write_text(str(os.getpid()))
+            daemon_port.ensure_singleton()
+            assert not daemon_port._PID_FILE.exists()
+            daemon_port._PID_FILE.write_text(str(os.getppid()))
+            try:
+                daemon_port.ensure_singleton()
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("a second daemon was allowed")
+        finally:
+            daemon_port._PID_FILE, daemon_port._PORT_FILE = saved
+
+
+def test_two_printers_saved_at_once_are_both_kept_and_a_wrong_key_erases_nothing():
+    import auth
+
+    saved = secrets_store._STORE_PATH
+    with tempfile.TemporaryDirectory() as tmp:
+        secrets_store._STORE_PATH = Path(tmp, "secrets.enc")
+        try:
+            with _env(BAMBU_MCP_SECRETS_KEY="11" * 32):
+                names = [f"p{i}" for i in range(6)]
+                threads = [threading.Thread(target=auth.save_printer_credentials, args=(n, "10.0.0.1", "x", "s"))
+                           for n in names]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                assert sorted(auth.get_configured_printer_names()) == names
+                assert all(auth.get_printer_credentials(n) for n in names)
+            before = secrets_store._STORE_PATH.read_bytes()
+            with _env(BAMBU_MCP_SECRETS_KEY="22" * 32):
+                try:
+                    secrets_store.set("k", "v")
+                except RuntimeError:
+                    pass
+                else:
+                    raise AssertionError("saved over entries it could not read")
+            assert secrets_store._STORE_PATH.read_bytes() == before
+        finally:
+            secrets_store._STORE_PATH = saved
+
+
+if __name__ == "__main__":
+    import traceback
+
+    failed = 0
+    for tname, fn in sorted(globals().items()):
+        if tname.startswith("test_") and callable(fn):
+            try:
+                fn()
+                print(f"ok   {tname}")
+            except Exception:
+                failed += 1
+                print(f"FAIL {tname}")
+                traceback.print_exc()
+    print(f"{failed} failed")
+    sys.exit(1 if failed else 0)

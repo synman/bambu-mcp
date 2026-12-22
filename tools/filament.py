@@ -943,6 +943,68 @@ def get_external_spool(name: str) -> dict:
     return {"loaded": False, "spool": None, "spools": []}
 
 
+def get_extrusion_calibrations(name: str) -> dict:
+    """Read the printer's saved pressure advance (K) table, fresh from the printer.
+
+    WHEN to use: find the K value a spool really uses, or list the saved calibration
+    profiles a slot can be switched to with ``select_extrusion_calibration``.
+
+    READ ONLY: sends the printer one fixed query, ``extrusion_cali_get``, and returns its
+    reply. It takes no free-form command and cannot set, select or delete a profile, so it
+    needs no user_permission and is safe while a print runs.
+
+    Sibling disambiguation: ``get_extrusion_calibrations`` returns the whole saved table and
+    which row each loaded tray uses. ``get_spool_info`` returns each spool with its ``k``
+    already filled from this table. ``select_extrusion_calibration`` changes which row a
+    tray uses and is a printer write.
+
+    Args:
+        name: Configured printer name (see ``get_configured_printers``).
+
+    Returns:
+        ``{"calibrations": [dict], "trays": [dict]}``. Each calibrations row is what the
+        printer reports: ``cali_idx`` (row id), ``extruder_id`` (H2D: 0 right, 1 left),
+        ``filament_id`` (catalog code such as GFB00), ``k_value`` (string, for example
+        "0.024000"), ``name``, ``nozzle_diameter``, ``nozzle_id``, plus any other field the
+        firmware sends. An empty list means the printer has no saved rows. Each trays entry
+        is ``{"id", "ams_id", "slot_id", "type", "tray_info_idx", "cali_idx", "k"}`` for a
+        tray holding filament; ``cali_idx`` -1 is the printer's default profile and its
+        ``k`` is null, meaning no reading, never zero. Errors:
+        ``{"error": "Printer '<name>' not connected"}``, or
+        ``{"error": "K table read failed for '<name>': <detail>"}`` when the session is down,
+        the nozzle size is unknown or the printer does not answer within 5 seconds. A
+        missing reply is always an error, never an empty table.
+    """
+    log.debug("get_extrusion_calibrations: called for name=%s", name)
+    printer = session_manager.get_printer(name)
+    if printer is None:
+        log.warning("get_extrusion_calibrations: printer %s not connected", name)
+        return {"error": f"Printer '{name}' not connected"}
+    try:
+        rows = printer.read_extrusion_calibrations(timeout=5.0)
+    except (ConnectionError, TimeoutError) as e:
+        log.warning("get_extrusion_calibrations: no reply from %s: %s", name, e)
+        return {"error": f"K table read failed for '{name}': {e}"}
+    by_idx = {r.get("cali_idx"): r for r in rows}
+    trays = []
+    state = session_manager.get_state(name)
+    for s in (state.spools if state is not None else None) or []:
+        if not getattr(s, "type", ""):
+            continue
+        row = by_idx.get(s.cali_idx)
+        trays.append({
+            "id": s.id,
+            "ams_id": s.ams_id,
+            "slot_id": s.slot_id,
+            "type": s.type,
+            "tray_info_idx": s.tray_info_idx,
+            "cali_idx": s.cali_idx,
+            "k": float(row["k_value"]) if row and "k_value" in row else s.k,
+        })
+    log.debug("get_extrusion_calibrations: %d rows, %d trays for %s", len(rows), len(trays), name)
+    return {"calibrations": rows, "trays": trays}
+
+
 def calibrate_ams_remaining(
     name: str,
     unit_id: int,

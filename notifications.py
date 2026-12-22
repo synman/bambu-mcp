@@ -174,7 +174,7 @@ class NotificationManager:
         try:
             from pydantic import AnyUrl  # type: ignore[import]
             uri = AnyUrl(f"bambu://alerts/{name}")
-            underlying = self._mcp_server._mcp_server
+            underlying = getattr(self._mcp_server, "_mcp_server", None)   # mcp 1.x only
             if not hasattr(underlying, "_sessions") or not underlying._sessions:
                 return
 

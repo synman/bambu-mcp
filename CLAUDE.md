@@ -14,7 +14,7 @@
 
 ## Architecture
 
-- 104 MCP tools, 87 HTTP routes (via `gen_docs.py`), 1 system prompt. Domain knowledge is not served by this MCP.
+- 105 MCP tools, 88 HTTP routes (via `gen_docs.py`), 1 system prompt. Domain knowledge is not served by this MCP.
 - All printer ops route through the bambu-printer-manager library via `session_manager.get_printer(name)`
 - The library is considered stable — do not modify it to solve MCP-layer problems
 - No tool may open its own direct FTPS/MQTT/socket/HTTP connection (camera streaming excepted)
@@ -29,7 +29,9 @@
 
 Everything environment-specific is read from the process environment, never from source:
 `BAMBU_MCP_PORT` (daemon port, default 25099), `BAMBU_PORT_POOL_START` / `BAMBU_PORT_POOL_END`,
-`BAMBU_API_PORT`, `BAMBU_API_PRINTER`, `BAMBU_MCP_FTPS_TIMEOUT`, `MAX_MCP_OUTPUT_TOKENS`,
+`BAMBU_API_PORT`, `BAMBU_API_PRINTER`, `BAMBU_MCP_HOST` (listen address, default loopback),
+`BAMBU_MCP_ADMIN_TOKEN_SHA256`, `BAMBU_MCP_PUBLIC_HOST`, `BAMBU_MCP_ALLOWED_HOSTS`, `BAMBU_MCP_OPEN_BROWSER`,
+`BAMBU_MCP_LOG_FILE`, `BAMBU_MCP_UPLOADS_DIR`, `BAMBU_MCP_FTPS_TIMEOUT`, `MAX_MCP_OUTPUT_TOKENS`,
 `BAMBU_MCP_RULES_GLOBAL` / `_PRINTER_APP` / `_PRINTER_MANAGER` / `_BAMBU_MCP` (files served as
 `bambu://rules/*`, unset means not configured), `BAMBU_MCP_REDACT_HOST_PATTERN` (extra hostname
 regex to redact), `BAMBU_MCP_DOCS_OUT`, `BAMBU_THERMAL_OUT`. A daemon gets them from its service

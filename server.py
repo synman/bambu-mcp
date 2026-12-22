@@ -1,7 +1,7 @@
 """
 server.py — Bambu Lab MCP Server entry point.
 
-Registers all tools, resources, and prompts with FastMCP.
+Registers all tools, resources, and prompts with the MCP SDK (see sdk.py).
 On startup: loads all MQTT sessions for configured printers.
 On shutdown: stops all MQTT sessions cleanly.
 
@@ -20,8 +20,9 @@ import threading
 import setproctitle
 from pathlib import Path
 
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.resources import FunctionResource
+import admin_gate
+import public_url
+import sdk
 
 # ── Knowledge modules ──────────────────────────────────────────────────────────
 from resources.rules import (
@@ -36,7 +37,7 @@ from prompts.context import bambu_system_context
 from tools._registry import register_tools
 
 _log_level = logging.ERROR
-_log_file = Path(__file__).parent / "bambu-mcp.log"
+_log_file = Path(os.environ.get("BAMBU_MCP_LOG_FILE") or Path(__file__).parent / "bambu-mcp.log")
 _file_handler = logging.FileHandler(_log_file, encoding="utf-8")
 _file_handler.setLevel(_log_level)
 _file_handler.setFormatter(logging.Formatter(
@@ -53,6 +54,13 @@ _root.addHandler(_file_handler)
 _root.addHandler(_stream_handler)
 logging.getLogger("bpm").setLevel(logging.ERROR)
 log = logging.getLogger("bambu-mcp")
+
+# One line per tool call reaches the log file whatever the root level is.
+_calls_handler = logging.FileHandler(_log_file, encoding="utf-8")
+_calls_handler.setFormatter(_file_handler.formatter)
+sdk.calls.setLevel(logging.INFO)
+sdk.calls.addHandler(_calls_handler)
+sdk.calls.propagate = False
 
 # ── Runtime log-level management ───────────────────────────────────────────────
 _LOG_LEVEL_CYCLE = [logging.DEBUG, logging.INFO, logging.WARNING]
@@ -111,22 +119,20 @@ def _cycle_bpm_log_level() -> None:
     next_level = _LOG_LEVEL_CYCLE[(idx + 1) % len(_LOG_LEVEL_CYCLE)]
     set_log_level(logging.getLevelName(_root.level), bpm_level_name=logging.getLevelName(next_level))
 
-# ── FastMCP server ─────────────────────────────────────────────────────────────
+# ── MCP server ─────────────────────────────────────────────────────────────
 # Version of record. Bumped by hand with every change to a serving file; hooks/version_bump_gate.py
 # blocks a commit that skips it, and pyproject.toml must read the same string (test_version.py).
-__version__ = "1.1.0"
+__version__ = "1.3.0"
 
-mcp = FastMCP(
-    name="bambu-mcp",
+mcp = sdk.make_server(
+    "bambu-mcp",
     instructions=(
         "Bambu Lab MCP server. Manages Bambu Lab 3D printers via direct MQTT sessions. "
         "All knowledge about printer protocols, enums, and behavioral rules is baked in. "
         "Use the bambu_system_context prompt to load full context before any printer work."
     ),
+    version=__version__,
 )
-# FastMCP doesn't expose version in its constructor, but the underlying MCPServer does.
-# Set it here so clients receive the correct version in the MCP initialize response.
-mcp._mcp_server.version = __version__
 
 # ── Register tools ─────────────────────────────────────────────────────────────
 register_tools(mcp)
@@ -141,7 +147,7 @@ _RESOURCES = [
 
 for _uri, _fn, _desc in _RESOURCES:
     mcp.add_resource(
-        FunctionResource(
+        sdk.FunctionResource(
             uri=_uri,
             name=_uri.split("/")[-1],
             description=_desc,
@@ -275,7 +281,7 @@ _STDIO_EXIT_GRACE_S = 10
 
 
 def _stdio_teardown() -> None:
-    """End a stdio server once its session is gone: stop everything, then guarantee the exit.
+    """End a server once its transport is gone: stop everything, then guarantee the exit.
 
     EOF on stdin means the session that spawned this process died, and nothing else will ever use
     it. atexit cannot do this job: the interpreter joins every non-daemon thread (bpm's MQTT loop
@@ -309,6 +315,27 @@ signal.signal(signal.SIGUSR1, lambda _sig, _frame: _cycle_log_level())
 signal.signal(signal.SIGUSR2, lambda _sig, _frame: _cycle_bpm_log_level())
 
 
+def _http_app(host: str, port: int):
+    """The MCP mount behind the admin gate, answering to its public name and to this machine."""
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    public = public_url.public_host()
+    proxied = [n.strip() for n in os.environ.get("BAMBU_MCP_ALLOWED_HOSTS", "").split(",") if n.strip()]
+    names = [public, f"{public}:*", *proxied, "127.0.0.1:*", "localhost:*"]
+    security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=names,
+        allowed_origins=[f"{scheme}://{n}" for n in names for scheme in ("http", "https")],
+    )
+    return admin_gate.McpGate(sdk.http_app(mcp, host=host, port=port, security=security), __version__)
+
+
+def _serve_http(host: str, port: int) -> None:
+    import uvicorn
+
+    uvicorn.run(_http_app(host, port), host=host, port=port, log_level="warning")
+
+
 # ── Main ───────────────────────────────────────────────────────────────────────
 def main() -> None:
     """Entry point for the bambu-mcp CLI script."""
@@ -324,19 +351,22 @@ def main() -> None:
         import atexit
         import threading
         import daemon_port as _dp
+        _host = _dp.daemon_host()
+        admin_gate.check_exposure(_host)
         _dp.ensure_singleton()  # hard stop if a live daemon already exists
         _dp.set_daemon_mode(True)
         _port = _dp.resolve_port()
         _dp.write_pid_file()
         _dp.write_port_file(_port)
         atexit.register(_dp.cleanup_files)
-        mcp.settings.host = _dp.DAEMON_HOST
-        mcp.settings.port = _port
         # Run startup in a background thread — printer SSL handshakes can block
         # for 30+ seconds, exceeding the daemon script's port-file wait window.
         threading.Thread(target=_startup, daemon=True, name="bambu-mcp-startup").start()
         log.info(f"Starting Bambu Lab MCP server (transport: {transport}, port: {_port})")
-        mcp.run(transport=transport)
+        try:
+            _serve_http(_host, _port)
+        finally:
+            _stdio_teardown()   # bpm's threads are not daemons; without this a SIGTERM never ends us
     elif transport == "stdio":
         # Run startup in a background thread so mcp.run() can respond to the
         # MCP initialize request immediately. Copilot CLI has a 60s init timeout;

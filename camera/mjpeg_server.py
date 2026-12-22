@@ -28,6 +28,8 @@ from html import escape as _escape_html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 
+import public_url
+
 log = logging.getLogger(__name__)
 
 _HTML_PAGE = """\
@@ -1157,7 +1159,7 @@ class MJPEGServer:
                 log.info("MJPEGServer.start: '%s' already running on port %d", name, existing_port)
                 if closer:
                     closer()   # a racing start's relay is not used; stop it rather than leak it
-                return f"http://localhost:{existing_port}/"
+                return public_url.base(existing_port) + "/"
             from port_pool import port_pool as _pp
             allocated_port = _pp.allocate(preferred=port)
             log.info("MJPEGServer.start: starting '%s' on port %d", name, allocated_port)
@@ -1182,7 +1184,7 @@ class MJPEGServer:
                 except OSError:
                     _time.sleep(0.05)
         log.info("MJPEGServer.start: started server for %s at http://localhost:%d/", name, allocated_port)
-        return f"http://localhost:{allocated_port}/"
+        return public_url.base(allocated_port) + "/"
 
     def stop(self, name: str) -> bool:
         """
@@ -1226,7 +1228,7 @@ class MJPEGServer:
         log.debug("MJPEGServer.get_url: called for name=%s", name)
         with self._lock:
             entry = self._servers.get(name)
-        url = f"http://localhost:{entry.port}/" if entry else None
+        url = public_url.base(entry.port) + "/" if entry else None
         log.debug("MJPEGServer.get_url: name=%s -> %s", name, url)
         return url
 
@@ -1244,7 +1246,7 @@ class MJPEGServer:
             return {
                 name: {
                     "port": entry.port,
-                    "url": f"http://localhost:{entry.port}/",
+                    "url": public_url.base(entry.port) + "/",
                 }
                 for name, entry in self._servers.items()
             }

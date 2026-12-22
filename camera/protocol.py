@@ -2,8 +2,14 @@
 protocol.py — Model → camera protocol routing for Bambu Lab printers.
 
 Two distinct protocols exist, selected by printer model:
-  RTSPS    — X1C, X1, X1E, P2S, H2D, H2S   (port 322, standard RTSP over TLS)
-  TCP+TLS  — A1, A1_MINI, P1P, P1S           (port 6000, Bambu proprietary binary)
+  RTSPS    — X1C, X1, X1E, X2D, P2S, H2S, H2D, H2D_PRO, H2C, H3C
+             (port 322, standard RTSP over TLS)
+  TCP+TLS  — A1, A1_MINI, A2L, P1P, P1S   (port 6000, Bambu proprietary binary)
+
+The TCP+TLS models are the ones Bambu Studio gives a local liveview
+(`print.ipcam.liveview.local` in its `resources/printers/<model>.json`); every other
+model is RTSPS. H2D_PRO, H2C, X2D, H3C and A2L are placed by that file and are not
+tested on hardware.
 """
 
 from __future__ import annotations
@@ -14,21 +20,17 @@ log = logging.getLogger(__name__)
 
 from bpm.bambutools import PrinterModel
 
-RTSPS_MODELS: frozenset[PrinterModel] = frozenset({
-    PrinterModel.X1C,
-    PrinterModel.X1,
-    PrinterModel.X1E,
-    PrinterModel.P2S,
-    PrinterModel.H2D,
-    PrinterModel.H2S,
-})
 
-TCP_TLS_MODELS: frozenset[PrinterModel] = frozenset({
-    PrinterModel.A1,
-    PrinterModel.A1_MINI,
-    PrinterModel.P1P,
-    PrinterModel.P1S,
-})
+def _models(*names: str) -> frozenset[PrinterModel]:
+    """The PrinterModel members with these names. A name the installed bpm lacks is skipped."""
+    return frozenset(m for m in PrinterModel if m.name in names)
+
+
+RTSPS_MODELS: frozenset[PrinterModel] = _models(
+    "X1C", "X1", "X1E", "X2D", "P2S", "H2S", "H2D", "H2D_PRO", "H2C", "H3C"
+)
+
+TCP_TLS_MODELS: frozenset[PrinterModel] = _models("A1", "A1_MINI", "A2L", "P1P", "P1S")
 
 
 def get_protocol(printer) -> str:

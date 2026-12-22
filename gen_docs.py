@@ -37,9 +37,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from mcp.server.fastmcp import FastMCP  # noqa: E402
-
 import api_server  # noqa: E402
+import sdk  # noqa: E402
 from tools import _registry  # noqa: E402
 
 DEFAULT_OUT = Path(os.environ.get("BAMBU_MCP_DOCS_OUT") or ROOT / "docs" / "site" / "generated").expanduser()
@@ -226,7 +225,7 @@ def param_line(name: str, schema: dict, required: bool, desc: str, where: str = 
 
 
 def load_tools() -> list[dict]:
-    mcp = FastMCP(name="bambu-mcp-docs")
+    mcp = sdk.make_server("bambu-mcp-docs")
     _registry.register_tools(mcp)
     listed = {t.name: t for t in asyncio.run(mcp.list_tools())}
     tools = []
@@ -234,14 +233,14 @@ def load_tools() -> list[dict]:
         tool = listed[fn.__name__]
         slug, category = CATEGORIES[fn.__module__]
         ann = tool.annotations
-        props = tool.inputSchema.get("properties", {})
+        props = sdk.input_schema(tool).get("properties", {})
         tools.append({
             "name": tool.name,
             "title": ann.title.removeprefix("Bambu: "),
-            "read_only": ann.readOnlyHint,
-            "destructive": ann.destructiveHint,
+            "read_only": sdk.annotation(tool, "read_only"),
+            "destructive": sdk.annotation(tool, "destructive"),
             "guarded": "user_permission" in props,
-            "schema": tool.inputSchema,
+            "schema": sdk.input_schema(tool),
             "doc": tool.description or "",
             "module": fn.__module__,
             "slug": slug,

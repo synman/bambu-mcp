@@ -42,7 +42,7 @@ RELAY_SCRIPT = Path(__file__).resolve().parent / "mse_relay_server.py"
 # bambu-mcp protocol name → the relay's camera family
 _FAMILY = {"rtsps": "rtsps", "tcp_tls": "jpeg"}
 
-_START_TIMEOUT = 5.0   # seconds for the child to start listening
+_START_TIMEOUT = 20.0  # seconds for the child to listen; the first start after a boot loads PyAV cold
 _STOP_TIMEOUT = 3.0    # seconds for the child to exit on SIGTERM before SIGKILL
 
 # printer host → running relay, so a snapshot reuses the live camera session

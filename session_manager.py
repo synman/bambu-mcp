@@ -31,9 +31,9 @@ def _ensure_imports():
         from bpm.bambuprinter import BambuPrinter
         from bpm.bambuconfig import BambuConfig
         from bpm.bambutools import ServiceState
-        _BambuPrinter = BambuPrinter
         _BambuConfig = BambuConfig
         _ServiceState = ServiceState
+        _BambuPrinter = BambuPrinter   # last: another thread reads it as "all three are ready"
 
 
 def _env_positive_int(name: str) -> int | None:

@@ -45,6 +45,9 @@ from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
 
+import admin_gate
+import public_url
+
 log = logging.getLogger(__name__)
 
 # The MCP stdio transport exits when stdin closes (nohup / Claude Desktop shutdown).
@@ -65,7 +68,7 @@ _zc_info = None          # ServiceInfo registered with Zeroconf
 _log_level_setter = None  # callable(level_name: str) -> str, injected by server.py
 # Set by server.py from its __version__ before start(); None only if api_server runs without it.
 SERVER_VERSION: str | None = None
-_UPLOADS = os.path.join(os.path.dirname(__file__), "uploads")
+_UPLOADS = os.environ.get("BAMBU_MCP_UPLOADS_DIR") or os.path.join(os.path.dirname(__file__), "uploads")
 
 
 def _safe_upload_path(name: str) -> Path | None:
@@ -215,6 +218,7 @@ _ROUTE_PARAM_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("rename_printer",                  "printer"):     _PRINTER_DESC,
     ("clear_print_error",              "printer"):     _PRINTER_DESC,
     ("select_extrusion_calibration",   "printer"):     _PRINTER_DESC,
+    ("extrusion_calibrations",         "printer"):     _PRINTER_DESC,
     ("turn_on_ams_dryer",              "printer"):     _PRINTER_DESC,
     ("turn_off_ams_dryer",             "printer"):     _PRINTER_DESC,
     ("get_detector_settings",          "printer"):     _PRINTER_DESC,
@@ -388,6 +392,7 @@ _ROUTE_TAGS: dict[str, str] = {
     "set_ams_user_setting": "AMS & Filament",
     "set_spool_k_factor": "AMS & Filament",
     "select_extrusion_calibration": "AMS & Filament",
+    "extrusion_calibrations": "AMS & Filament",
     "turn_on_ams_dryer": "AMS & Filament",
     "turn_off_ams_dryer": "AMS & Filament",
     # Hardware
@@ -631,6 +636,14 @@ _ROUTE_EXAMPLES: dict[str, dict] = {
     "send_ams_control_command": {
         "response": {"status": "success"},
         "params": {"printer": "H2D", "cmd": "RESUME"},
+    },
+    "extrusion_calibrations": {
+        "response": {
+            "calibrations": [{"cali_idx": 2, "extruder_id": 0, "filament_id": "GFB00", "k_value": "0.024000",
+                              "name": "Right Nozzle_HF_Bambu ABS", "nozzle_diameter": "0.6", "nozzle_id": "HH00-0.6"}],
+            "trays": [{"id": 2, "ams_id": 0, "slot_id": 2, "type": "ABS", "tray_info_idx": "GFB00", "cali_idx": 2, "k": 0.024}],
+        },
+        "params": {"printer": "H2D"},
     },
     "select_extrusion_calibration": {
         "response": {"status": "success"},
@@ -945,6 +958,23 @@ def _build_app():
         if request.is_json:
             merged.update(request.get_json(silent=True) or {})
         return merged
+
+    @app.before_request
+    def _admin_gate():
+        refusal = admin_gate.rest_refusal(request.method, request.path, request.headers.get("Authorization"))
+        return _err(refusal, HTTPStatus.FORBIDDEN) if refusal else None
+
+    @app.route("/api/generated")
+    def generated():
+        """Return a page or image a show-me tool wrote: plate viewer, plate layout or job state.
+
+        Query parameters:
+          file: the file name from the tool's url (required)
+        """
+        path = public_url.generated_file(request.args.get("file", ""))
+        if path is None:
+            return _err("no such generated file", HTTPStatus.NOT_FOUND)
+        return send_from_directory(str(path.parent), path.name)
 
     # ── state ──────────────────────────────────────────────────────────────────
 
@@ -2160,6 +2190,20 @@ def _build_app():
             log.error("set_ams_user_setting: error: %s", e, exc_info=True)
             return _err(str(e))
 
+    @app.route("/api/extrusion_calibrations")
+    def extrusion_calibrations():
+        """Read the printer's saved pressure advance (K) table and the row each tray uses.
+
+        Read-only: sends the fixed extrusion_cali_get query and returns the reply. A missing
+        reply is an error, never an empty table.
+        """
+        log.debug("extrusion_calibrations: called")
+        p, pname = _get_printer(_rargs())
+        if p is None:
+            return _err("no printer")
+        from tools.filament import get_extrusion_calibrations
+        return _tool_json(get_extrusion_calibrations(pname))
+
     @app.route("/api/select_extrusion_calibration", methods=["POST"])
     def select_extrusion_calibration():
         """⚠️ Select an extrusion calibration profile for a filament slot. ?tray_id=<int>&cali_idx=<int>
@@ -2526,7 +2570,7 @@ def _build_app():
         """Return the bambu-mcp server log."""
         log.debug("dump_log: called")
         try:
-            log_path = os.path.join(os.path.dirname(__file__), "bambu-mcp.log")
+            log_path = os.environ.get("BAMBU_MCP_LOG_FILE") or os.path.join(os.path.dirname(__file__), "bambu-mcp.log")
             if not os.path.isfile(log_path):
                 return Response("", mimetype="text/plain")
             with open(log_path, "r") as f:
@@ -2545,7 +2589,7 @@ def _build_app():
         """
         log.debug("truncate_log: called")
         try:
-            log_path = os.path.join(os.path.dirname(__file__), "bambu-mcp.log")
+            log_path = os.environ.get("BAMBU_MCP_LOG_FILE") or os.path.join(os.path.dirname(__file__), "bambu-mcp.log")
             if os.path.isfile(log_path):
                 with open(log_path, "r+") as f:
                     os.ftruncate(f.fileno(), 0)
@@ -2636,7 +2680,7 @@ def _build_app():
             pool_size = state["pool_end"] - state["pool_start"] + 1
             result = {
                 "api_port":       _port,
-                "api_url":        f"http://localhost:{_port}/api",
+                "api_url":        public_url.base(_port) + "/api",
                 "pool_start":     state["pool_start"],
                 "pool_end":       state["pool_end"],
                 "pool_size":      pool_size,
@@ -3154,13 +3198,13 @@ def _register_mdns(port: int) -> None:
 
         props = {
             "version": SERVER_VERSION,
-            "api_url": f"http://localhost:{port}/api",
+            "api_url": public_url.base(port) + "/api",
             "printers": printer_names,
         }
         info = ServiceInfo(
             "_bambu-mcp._tcp.local.",
             "bambu-mcp._bambu-mcp._tcp.local.",
-            addresses=[socket.inet_aton("127.0.0.1")],
+            addresses=[socket.inet_aton(socket.gethostbyname(public_url.public_host()))],
             port=port,
             properties=props,
         )
@@ -3335,7 +3379,7 @@ def is_running() -> bool:
 def get_url() -> str:
     """Return the base URL of the HTTP API server (e.g. 'http://localhost:49152')."""
     log.debug("get_url: called → port=%s", _port)
-    return f"http://localhost:{_port}"
+    return public_url.base(_port)
 
 
 def get_port() -> int:

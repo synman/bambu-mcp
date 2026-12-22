@@ -5,9 +5,11 @@ tools/system.py — System and session management tools for Bambu Lab printers.
 from __future__ import annotations
 
 import logging
+import os
 
 log = logging.getLogger(__name__)
 
+import public_url
 from session_manager import session_manager
 from data_collector import data_collector
 
@@ -86,7 +88,7 @@ def get_server_info() -> dict:
         pool_size = state["pool_end"] - state["pool_start"] + 1
         result = {
             "api_port":       api_port,
-            "api_url":        f"http://localhost:{api_port}/api",
+            "api_url":        public_url.base(api_port) + "/api",
             "pool_start":     state["pool_start"],
             "pool_end":       state["pool_end"],
             "pool_size":      pool_size,
@@ -699,7 +701,7 @@ def dump_log(tail_lines: int = 200) -> dict:
     """
     log.debug("dump_log: called with tail_lines=%s", tail_lines)
     from pathlib import Path
-    log_path = Path(__file__).parent.parent / "bambu-mcp.log"
+    log_path = Path(os.environ.get("BAMBU_MCP_LOG_FILE") or Path(__file__).parent.parent / "bambu-mcp.log")
     log.debug("dump_log: log_path=%s", log_path)
     try:
         if not log_path.exists():
@@ -746,7 +748,7 @@ def truncate_log(user_permission: bool = False) -> dict:
             "This would permanently erase the entire bambu-mcp server log file."
         )}
     from pathlib import Path
-    log_path = Path(__file__).parent.parent / "bambu-mcp.log"
+    log_path = Path(os.environ.get("BAMBU_MCP_LOG_FILE") or Path(__file__).parent.parent / "bambu-mcp.log")
     log.debug("truncate_log: log_path=%s", log_path)
     try:
         with open(log_path, "w") as f:

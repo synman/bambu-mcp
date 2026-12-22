@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 1.1.0** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 1.2.0** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
@@ -74,21 +74,22 @@ Merge `config/copilot_mcp.example.json` into your Copilot MCP configuration.
 ### Streamable HTTP
 
 Run `.venv/bin/python3 server.py --transport streamable-http` and point the client at
-`http://127.0.0.1:25099/mcp`. Running it as a supervised daemon: `docs/operators-guide.md`.
+`http://127.0.0.1:25099/mcp`. Running it as a supervised daemon or a container:
+`docs/operators-guide.md`. To listen beyond this machine you must set an admin token.
 
 ---
 
 ## Tools
 
 <!-- gen_docs:tools:begin -->
-104 tools (51 read-only, 53 write) and 87 REST routes. Full reference: [bambu-mcp docs](https://synman.github.io/bambu-printer-manager/bambu-mcp/).
+105 tools (52 read-only, 53 write) and 88 REST routes. Full reference: [bambu-mcp docs](https://synman.github.io/bambu-printer-manager/bambu-mcp/).
 
 | Category | Tools |
 |---|---|
 | [Printer State](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/state/) | `get_ams_status`, `get_capabilities`, `get_fan_speeds`, `get_hms_errors`, `get_job_info`, `get_print_progress`, `get_printer_info`, `get_printer_state`, `get_spool_info`, `get_temperatures`, `get_wifi_signal` |
 | [Print Control](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/print-control/) | `clear_print_error`, `pause_print`, `resume_print`, `select_extrusion_calibration`, `send_gcode`, `set_print_option`, `set_print_speed`, `skip_objects`, `stop_print` |
 | [Climate](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/climate/) | `get_chamber_light`, `get_climate`, `set_bed_temp`, `set_chamber_light`, `set_chamber_temp`, `set_fan_speed`, `set_nozzle_temp` |
-| [Filament & AMS](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/filament/) | `calibrate_ams_remaining`, `get_ams_units`, `get_external_spool`, `get_filament_catalog`, `load_filament`, `send_ams_control_command`, `set_ams_filament_setting`, `set_ams_user_setting`, `start_ams_dryer`, `stop_ams_dryer`, `unload_filament` |
+| [Filament & AMS](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/filament/) | `calibrate_ams_remaining`, `get_ams_units`, `get_external_spool`, `get_extrusion_calibrations`, `get_filament_catalog`, `load_filament`, `send_ams_control_command`, `set_ams_filament_setting`, `set_ams_user_setting`, `start_ams_dryer`, `stop_ams_dryer`, `unload_filament` |
 | [Nozzles](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/nozzle/) | `get_nozzle_info`, `refresh_nozzles`, `set_nozzle_config`, `swap_tool` |
 | [Detectors](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/detectors/) | `get_detector_settings`, `set_air_printing_detection`, `set_buildplate_marker_detection`, `set_first_layer_inspection`, `set_nozzle_clumping_detection`, `set_purge_chute_detection`, `set_spaghetti_detection` |
 | [Printer Management](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/management/) | `add_printer`, `disconnect_printer`, `get_configured_printers`, `get_printer_connection_status`, `remove_printer`, `start_printer`, `update_printer_credentials` |
@@ -108,7 +109,11 @@ Run `.venv/bin/python3 server.py --transport streamable-http` and point the clie
 
 ```
 bambu-mcp/
-├── server.py            ← FastMCP entry point: tools, resources, prompt, startup
+├── server.py            ← Entry point: tools, resources, prompt, startup
+├── sdk.py               ← The one module that knows the MCP SDK version; wraps every tool
+├── admin_gate.py        ← Admin token check for the MCP mount and REST writes
+├── public_url.py        ← Links the server hands out, and whether it has a desktop
+├── Dockerfile, deploy/  ← Container image and an example compose file
 ├── api_server.py        ← REST API and OpenAPI document
 ├── session_manager.py   ← Persistent BambuPrinter MQTT sessions
 ├── data_collector.py    ← Telemetry history per printer
@@ -172,8 +177,8 @@ Declared in `pyproject.toml`:
 | `zeroconf` | the mDNS record that advertises the API |
 | `setproctitle` | the process title |
 
-Used through a declared package, so not declared again: `pydantic` and `starlette` (through
-`mcp`, for alert models and the HTTP app in tests) and `webcolors` (through
+Used through a declared package, so not declared again: `pydantic`, `starlette` and `uvicorn`
+(through `mcp`, for alert models and the HTTP mount) and `webcolors` (through
 `bambu-printer-manager`, for filament colour names).
 
 Standalone scripts only, not installed with the server: `matplotlib` and `scipy`

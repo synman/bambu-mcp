@@ -134,6 +134,7 @@ def _font(size: int) -> ImageFont.FreeTypeFont:
     for path in (
         "/System/Library/Fonts/Courier New.ttf",
         "/System/Library/Fonts/Helvetica.ttc",
+        "DejaVuSansMono.ttf",
     ):
         try:
             return ImageFont.truetype(path, size)

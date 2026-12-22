@@ -33,6 +33,7 @@ log = logging.getLogger(__name__)
 from session_manager import session_manager
 from camera import mse_relay
 from camera.mjpeg_server import mjpeg_server
+import public_url
 from camera.protocol import get_protocol, get_rtsps_url
 from camera.status_helpers import build_active_filament
 from tools.url_factory import _q
@@ -380,7 +381,7 @@ def start_stream(name: str, port: int | None = None) -> dict:
 
     WHEN to use: to make the live camera feed available at a local URL without opening a browser (for example to hand the URL to the user or another tool). To watch the feed in a browser use ``view_stream`` instead.
 
-    Side effects: starts a local HTTP stream server on a port from the shared ephemeral pool (49152-49351 by default; 200 ports, overridable with ``BAMBU_PORT_POOL_START`` / ``BAMBU_PORT_POOL_END``). The server listens on ALL network interfaces, not loopback only, and has NO authentication: anyone on the network who can reach the port can view the live camera feed and the printer's job name, temperatures, fan speeds and HMS errors until ``stop_stream`` is called. The returned URL says ``localhost`` for convenience only. The tool also starts the bambu-mse-stream camera relay (``camera/mse_relay.py``) as a child process on a second pool port, bound to 127.0.0.1 only, and waits up to 5 s for it to listen; a relay that does not start fails the call with ``stream_failed``. The relay holds one camera session to the printer (RTSPS or TCP-TLS), reconnecting every 2 s while the printer is away, and serves the page's video, ``/stats`` and the ``/snapshot`` frame that ``get_snapshot`` and the job monitor reuse. Auto-stop applies to RTSPS printers ONLY: it fires 10 s after the last ``/stream.mp4`` viewer disconnects and never arms if no viewer ever attached. TCP-TLS streams run until ``stop_stream``. ``start_stream`` itself only creates ``~/.bambu-mcp`` and pre-loads any plate images already on disk; while a browser has the HUD page open, its plate panels poll ``/thumbnail`` and ``/layout``, which resolve the running job's project info (this may download the .3mf over FTPS) and write ``plate_thumb_{name}.png``, ``plate_layout_{name}.png`` and ``active_project_{name}.json`` under ``~/.bambu-mcp``, deleting the two PNGs when a different job is detected. If a stream is already running for this printer nothing is changed and the existing URL is returned.
+    Side effects: starts a local HTTP stream server on a port from the shared ephemeral pool (49152-49351 by default; 200 ports, overridable with ``BAMBU_PORT_POOL_START`` / ``BAMBU_PORT_POOL_END``). The server listens on ALL network interfaces, not loopback only, and has NO authentication: anyone on the network who can reach the port can view the live camera feed and the printer's job name, temperatures, fan speeds and HMS errors until ``stop_stream`` is called. The returned URL says ``localhost`` for convenience only. The tool also starts the bambu-mse-stream camera relay (``camera/mse_relay.py``) as a child process on a second pool port, bound to 127.0.0.1 only, and waits up to 20 s for it to listen; a relay that does not start fails the call with ``stream_failed``. The relay holds one camera session to the printer (RTSPS or TCP-TLS), reconnecting every 2 s while the printer is away, and serves the page's video, ``/stats`` and the ``/snapshot`` frame that ``get_snapshot`` and the job monitor reuse. Auto-stop applies to RTSPS printers ONLY: it fires 10 s after the last ``/stream.mp4`` viewer disconnects and never arms if no viewer ever attached. TCP-TLS streams run until ``stop_stream``. ``start_stream`` itself only creates ``~/.bambu-mcp`` and pre-loads any plate images already on disk; while a browser has the HUD page open, its plate panels poll ``/thumbnail`` and ``/layout``, which resolve the running job's project info (this may download the .3mf over FTPS) and write ``plate_thumb_{name}.png``, ``plate_layout_{name}.png`` and ``active_project_{name}.json`` under ``~/.bambu-mcp``, deleting the two PNGs when a different job is detected. If a stream is already running for this printer nothing is changed and the existing URL is returned.
 
     Sibling disambiguation: ``start_stream`` only starts the server; ``view_stream`` starts it (if needed) and also opens it in the browser; ``stop_stream`` shuts it down; ``get_stream_url`` reports whether it is running without starting it.
 
@@ -983,6 +984,8 @@ def open_job_state(name: str) -> dict:
 
         The cached result persists after a print ends and is cleared only when a new job starts, so the images opened may belong to the PREVIOUS job; check the returned ``timestamp``.
 
+        A server with no desktop opens nothing: ``opened`` is 0 and ``urls`` holds a link to each image. Give those to the human.
+
         Images opened (only those actually carried by the latest result are written and opened):
           - composite  : full 3-panel diagnostic view (camera + overlays + health strip)
           - annotated  : camera frame with anomaly detection markup
@@ -993,7 +996,6 @@ def open_job_state(name: str) -> dict:
     """
     import base64
     import subprocess
-    import webbrowser
 
     log.debug("open_job_state: called for %s", name)
     from camera import job_monitor
@@ -1027,11 +1029,14 @@ def open_job_state(name: str) -> dict:
         return {"error": "no_images", "detail": "Monitor result contains no image assets"}
 
     # Open composite first (primary view), then remaining assets
-    for path in opened_paths:
-        subprocess.Popen(["open", path])
+    desktop = public_url.has_desktop()
+    if desktop:
+        for path in opened_paths:
+            subprocess.Popen(["open", path])
 
     return {
-        "opened": len(opened_paths),
+        "opened": len(opened_paths) if desktop else 0,
+        "urls": [public_url.generated_url(path) for path in opened_paths],
         "composite_path": composite_path,
         "paths": opened_paths,
         "verdict": result.get("verdict"),
@@ -1111,7 +1116,7 @@ def view_stream(name: str) -> dict:
         name: Printer name (as returned by ``get_configured_printers``).
 
     Returns:
-        On success ``{"url": str, "port": int, "protocol": "rtsps" | "tcp_tls", "opened": bool, "overlay_active": True}``. ``url`` is the stream root (``http://localhost:{port}/``); ``port`` is the server port; ``opened`` is True if a browser tab was focused or the browser was launched successfully; ``overlay_active`` is always True and confirms the HUD and image panels are active.
+        On success ``{"url": str, "port": int, "protocol": "rtsps" | "tcp_tls", "opened": bool, "overlay_active": True}``. ``url`` is the stream root (``http://localhost:{port}/``); ``port`` is the server port; ``opened`` is True if a browser tab was focused or the browser was launched successfully, and False on a server with no desktop, so give the human ``url``; ``overlay_active`` is always True and confirms the HUD and image panels are active.
         Errors are the dicts returned by ``start_stream``, passed through unchanged (printer not connected, ``no_camera``, ``stream_failed``).
 
     Notes:
@@ -1129,8 +1134,9 @@ def view_stream(name: str) -> dict:
     if "error" in result:
         return result
     url = result["url"]
-    focused = _focus_existing_tab(url.rstrip("/"))
-    if focused:
+    if not public_url.has_desktop():
+        opened = False
+    elif _focus_existing_tab(url.rstrip("/")):
         log.debug("view_stream: focused existing tab for %s", name)
         opened = True
     else:

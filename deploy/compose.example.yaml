@@ -1,0 +1,29 @@
+# Example. Set the image, host names, time zone, token hash and state folder for your host.
+# Host networking: printer discovery is multicast, and each camera stream takes its own port.
+# The MCP port listens on loopback; put a TLS proxy in front, so the token never crosses the
+# network in clear text. The REST API and camera streams listen on every address.
+name: bambu-mcp
+services:
+  bambu-mcp:
+    image: registry.example/bambu-mcp:latest
+    container_name: bambu-mcp
+    network_mode: host
+    init: true
+    user: "1000:1000"
+    restart: unless-stopped
+    stop_grace_period: 20s
+    cpus: 4
+    mem_limit: 2g
+    environment:
+      TZ: America/New_York
+      BAMBU_MCP_PORT: "25099"
+      BAMBU_MCP_HOST: 127.0.0.1
+      BAMBU_MCP_ALLOWED_HOSTS: bambu-mcp.example
+      BAMBU_MCP_PUBLIC_HOST: server.example
+      BAMBU_API_PORT: "49152"
+      # printf %s "$TOKEN" | shasum -a 256. The hash only, never the token.
+      BAMBU_MCP_ADMIN_TOKEN_SHA256: ${BAMBU_MCP_ADMIN_TOKEN_SHA256:?set the token hash}
+    volumes:
+      # Must hold master.key (mode 0400, owner 1000) beside secrets.enc when the store was copied
+      # from a machine that kept its key in an OS keychain.
+      - ./state:/data

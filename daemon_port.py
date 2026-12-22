@@ -33,9 +33,16 @@ log = logging.getLogger(__name__)
 _BAMBU_DAEMON_PORT_MIN = 25000
 _BAMBU_DAEMON_PORT_MAX = 25099
 _DEFAULT_DAEMON_PORT = 25099
-# The address the daemon binds (server.py sets mcp.settings.host from this).
+# The default address the daemon binds; BAMBU_MCP_HOST overrides it (daemon_host).
 # The availability probe must bind the same address — see _is_port_available.
 DAEMON_HOST = "127.0.0.1"
+
+
+def daemon_host() -> str:
+    """The address to listen on: BAMBU_MCP_HOST, default this machine only."""
+    return os.environ.get("BAMBU_MCP_HOST", "").strip() or DAEMON_HOST
+
+
 _BAMBU_MCP_DIR = Path.home() / ".bambu-mcp"
 _PORT_FILE = _BAMBU_MCP_DIR / "daemon.port"
 _PID_FILE = _BAMBU_MCP_DIR / "daemon.pid"
@@ -73,7 +80,8 @@ def ensure_singleton() -> None:
         RuntimeError: If a live daemon process is already running.
     """
     pid = read_pid_file()
-    if pid is not None and check_pid_alive(pid):
+    # A container restarts with the same PID, so a file left by a killed run can name this process.
+    if pid is not None and pid != os.getpid() and check_pid_alive(pid):
         port = read_port_file()
         raise RuntimeError(
             f"bambu-mcp daemon already running (PID {pid}, port {port}). "

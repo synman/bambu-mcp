@@ -1,6 +1,6 @@
 """Conformity test: every bambu-mcp tool declares a title and a read-only classification.
 
-Reads the live list_tools() a client receives from a scratch FastMCP server that goes through
+Reads the live list_tools() a client receives from a scratch server that goes through
 the same register_tools() the daemon uses, not the decorators. The rules:
   1. the tool COUNT is stated here, so a rename or an unseen registration path fails instead
      of emptying into a vacuous pass;
@@ -21,18 +21,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from mcp.server.fastmcp import FastMCP  # noqa: E402
-
+import sdk  # noqa: E402
 from tools import _registry  # noqa: E402
 
-EXPECTED_TOOLS = 104
+EXPECTED_TOOLS = 105
 EXPECTED_GUARDED = 50
 GUARD = "user_permission"
 PRIOR: dict[str, dict] = {}
 
 
 def _live():
-    mcp = FastMCP(name="bambu-mcp-test")
+    mcp = sdk.make_server("bambu-mcp-test")
     count = _registry.register_tools(mcp)
     return count, asyncio.run(mcp.list_tools())
 
@@ -46,7 +45,7 @@ def test_tool_count_is_stated():
 def test_every_tool_declares_title_and_read_only_hint():
     _, tools = _live()
     bad = [t.name for t in tools
-           if t.annotations is None or not t.annotations.title or t.annotations.readOnlyHint is None]
+           if t.annotations is None or not t.annotations.title or sdk.annotation(t, "read_only") is None]
     assert not bad, bad
 
 
@@ -61,9 +60,9 @@ def test_prior_declarations_are_unchanged():
 
 def test_every_guarded_tool_is_declared_a_write():
     _, tools = _live()
-    guarded = [t for t in tools if GUARD in (t.inputSchema.get("properties") or {})]
+    guarded = [t for t in tools if GUARD in (sdk.input_schema(t).get("properties") or {})]
     assert len(guarded) == EXPECTED_GUARDED, len(guarded)
-    wrong = [t.name for t in guarded if t.annotations.readOnlyHint is not False]
+    wrong = [t.name for t in guarded if sdk.annotation(t, "read_only") is not False]
     assert not wrong, wrong
 
 
@@ -77,7 +76,7 @@ def test_a_tool_without_an_entry_fails_registration():
     saved = _registry.ANNOTATIONS.pop("get_temperatures")
     try:
         try:
-            _registry.register_tools(FastMCP(name="bambu-mcp-test"))
+            _registry.register_tools(sdk.make_server("bambu-mcp-test"))
         except RuntimeError as exc:
             assert "get_temperatures" in str(exc)
         else:
@@ -90,7 +89,7 @@ def test_an_orphaned_entry_fails_registration():
     _registry.ANNOTATIONS["not_a_tool"] = ("Bambu: Not A Tool", True, False, True, False)
     try:
         try:
-            _registry.register_tools(FastMCP(name="bambu-mcp-test"))
+            _registry.register_tools(sdk.make_server("bambu-mcp-test"))
         except RuntimeError as exc:
             assert "not_a_tool" in str(exc)
         else:

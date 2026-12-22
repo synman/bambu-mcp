@@ -297,6 +297,35 @@ Two separate port systems — do not conflate them:
   there is no fixed REST port; never hardcode one. Discover via `get_server_info()`
   (MCP) or probe `GET http://localhost:49152/api/server_info` upward.
 
+## Network access and the container
+
+The server runs on mcp 1.26 and on mcp 2.x. `sdk.py` is the only file that knows which.
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `BAMBU_MCP_HOST` | address the MCP port listens on | `127.0.0.1` |
+| `BAMBU_MCP_ADMIN_TOKEN_SHA256` | SHA-256 of the admin token, never the token | unset: no gate |
+| `BAMBU_MCP_ALLOWED_HOSTS` | extra host names the MCP port answers to, for a proxy | none |
+| `BAMBU_MCP_PUBLIC_HOST` | host name in every link the tools return | `localhost` |
+| `BAMBU_MCP_OPEN_BROWSER` | `0` on a host with no desktop: tools return links and open nothing | `1` |
+| `BAMBU_MCP_LOG_FILE`, `BAMBU_MCP_UPLOADS_DIR` | log file and upload folder | in the install folder |
+
+With a token set, every MCP tool call needs `Authorization: Bearer <token>`, and so do every REST
+write, `/api/dump_log`, `/api/upload_file_to_host` and `/api/download_file_from_printer`. A refusal is
+HTTP 403. Other REST reads and the camera pages stay open. The server will not start on a wider
+address without a token. `GET /healthz` is open and answers even when a printer is off.
+
+Writes to one printer run one at a time. `stop_print` and `pause_print` never wait.
+Each tool call writes one `bambu-mcp.calls` line to the log: tool, outcome, milliseconds.
+
+Container: `Dockerfile` and `deploy/compose.example.yaml`. Stop every other bambu-mcp for the same
+printers first, or each printer holds two sessions. Copy the state folder, and write the master
+key to `master.key` in it, mode 0400, when the old host kept the key in an OS keychain. A wrong key
+is refused on the next save, so the store is not lost. `upload_file` and `download_file` paths are
+paths inside the container; send a file with `POST /api/upload_file_to_host` first.
+
+---
+
 ## Failure branches
 
 | Symptom | Cause | Action |

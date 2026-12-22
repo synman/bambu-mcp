@@ -397,7 +397,9 @@ def get_spool_info(name: str) -> dict:
         holder entries, so its length is not the number of physical spools; an entry with an empty ``type`` holds no filament. Per-spool keys:
         ``id`` (0-23 for AMS trays, 254/255 for external holders), ``slot_id`` (slot within
         the unit, or the holder id; -1 on a placeholder), ``ams_id`` (firmware unit id; -1 for
-        external), name, type, sub_brands, color, tray_info_idx, k, bed_temp,
+        external), name, type, sub_brands, color, tray_info_idx, k (pressure advance K; null
+        when the printer gave no reading, never a default), cali_idx (the saved calibration
+        row the tray uses; -1 is the printer's default profile), bed_temp,
         nozzle_temp_min/max, drying_temp, drying_time, remaining_percent, state, total_length,
         tray_weight, plus the added color_name and display_name. Error shape:
         ``{"error": "Printer '<name>' not connected"}``.
