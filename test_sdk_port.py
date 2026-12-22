@@ -286,6 +286,25 @@ def test_the_master_key_can_come_from_a_file_and_a_missing_file_is_an_error():
                 raise AssertionError("a missing key file fell through to another key")
 
 
+def test_a_port_with_a_just_closed_connection_is_still_ours_but_a_listener_is_not():
+    import socket
+
+    from port_pool import PortPool
+    for host in ("0.0.0.0", "127.0.0.1"):
+        with socket.socket() as server_side:
+            server_side.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server_side.bind((host, 0))
+            server_side.listen()
+            port = server_side.getsockname()[1]
+            assert not PortPool(port, port).is_available(port), f"a listener on {host} was missed"
+            client = socket.create_connection(("127.0.0.1", port))
+            accepted, _ = server_side.accept()
+            accepted.close()  # The server closes first, so its side waits in TIME_WAIT.
+            assert client.recv(1) == b""
+            client.close()
+        assert PortPool(port, port).allocate(preferred=port) == port
+
+
 def test_two_printers_saved_at_once_are_both_kept_and_a_wrong_key_erases_nothing():
     import auth
 

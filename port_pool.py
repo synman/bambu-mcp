@@ -154,12 +154,18 @@ class PortPool:
 
     def _is_available_locked(self, port: int) -> bool:
         """OS-level socket probe.  Must be called while holding self._lock."""
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            try:
-                s.bind(("", port))
-                return True
-            except OSError:
-                return False
+        # SO_REUSEADDR as the listeners set it. Without it, a client connection closed moments ago
+        # makes the port look taken, and a restarted server moves off its configured port. With it,
+        # macOS refuses a bind only for a listener on the same address, so probe both shapes.
+        for host in ("", "127.0.0.1"):
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                if os.name == "posix":
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    s.bind((host, port))
+                except OSError:
+                    return False
+        return True
 
 
 # Module-level singleton — import this everywhere
