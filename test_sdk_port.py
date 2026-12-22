@@ -115,7 +115,8 @@ def test_the_model_reads_the_reason_for_a_crash():
 
     srv = sdk.make_server("t")
     srv.add_tool(sdk.published(set_thing, read_only=False))
-    assert _call(srv, "set_thing", {"name": "p1"}) == (True, "Error executing tool set_thing: the reason, in words")
+    is_error, text = _call(srv, "set_thing", {"name": "p1"})
+    assert not is_error and json.loads(text) == {"error": "the reason, in words"}, text
 
 
 def test_one_log_line_per_call_and_no_argument_or_error_text_in_it():
@@ -130,10 +131,7 @@ def test_one_log_line_per_call_and_no_argument_or_error_text_in_it():
     def get_crash(name): raise KeyError("SECRET")
     try:
         for fn in (get_ok, get_dict_error, get_text_error, get_crash):
-            try:
-                sdk.published(fn, read_only=True)(name="SECRET")
-            except sdk.ToolError:
-                pass
+            sdk.published(fn, read_only=True)(name="SECRET")
     finally:
         sdk.calls.removeHandler(handler)
     assert [(lvl, " ".join(m.split()[:3])) for lvl, m in lines] == [
@@ -153,9 +151,15 @@ def test_the_mount_refuses_every_tool_call_without_the_token():
     from starlette.testclient import TestClient
 
     call = {"name": "get_user_pref", "arguments": {"key": "x"}}
-    with _env(BAMBU_MCP_ADMIN_TOKEN_SHA256=HASH):
+    rest = {"up"}  # emptied below to play a dead REST API
+    answering, api_server.is_answering = api_server.is_answering, lambda: bool(rest)
+    try:
         # One app per process: a 1.x session manager starts once.
-        with TestClient(server._http_app("127.0.0.1", 8000), base_url="http://127.0.0.1:8000") as client:
+        app = server._http_app("127.0.0.1", 8000)
+    finally:
+        api_server.is_answering = answering
+    with _env(BAMBU_MCP_ADMIN_TOKEN_SHA256=HASH):
+        with TestClient(app, base_url="http://127.0.0.1:8000") as client:
             for token in (None, "wrong"):
                 refused = _post(client, "tools/call", call, token)
                 assert refused.status_code == 403, refused.text
@@ -165,12 +169,32 @@ def test_the_mount_refuses_every_tool_call_without_the_token():
             assert _post(client, "tools/list").status_code == 200
             assert _post(client, "tools/call", call, TOKEN).status_code == 200
             health = client.get("/healthz")
-            assert health.status_code == 200 and health.json()["version"] == server.__version__
+            assert health.status_code == 200 and health.json() == {
+                "status": "ok", "rest": "ok", "version": server.__version__}
             assert client.get("/healthz", headers={"Host": "elsewhere"}).status_code == 200
+            rest.clear()
+            health = client.get("/healthz")
+            assert health.status_code == 503 and health.json()["rest"] == "down", health.text
             assert _post(client, "tools/list").status_code == 200
             strange = client.post("/mcp", headers=dict(HEADERS, Host="evil.example"), content=json.dumps(
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}))
             assert strange.status_code == 421, strange.status_code
+
+
+def test_a_busy_rest_server_reads_as_up_and_a_stopped_one_as_down():
+    import socket
+
+    assert api_server.is_answering() is False
+    port = api_server.start()
+    try:
+        assert api_server.is_answering() is True
+        with socket.create_connection(("127.0.0.1", port)) as held:
+            held.sendall(b"GET /api/server_info HT")  # one unfinished request holds the only worker
+            time.sleep(0.2)
+            assert api_server.is_answering() is True
+    finally:
+        api_server.stop()
+    assert api_server.is_answering() is False
 
 
 def test_a_proxy_host_name_is_let_in_without_a_port():

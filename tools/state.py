@@ -736,7 +736,8 @@ def get_monitoring_data(name: str) -> dict:
     """
     Return telemetry history for charting: temperature and fan speed time-series.
 
-    Data is provided as rolling 60-minute collections sampled every ~2.5 seconds.
+    Data is provided as rolling 60-minute collections. Samples arrive with the
+    printer's messages, not on a fixed clock.
     Also includes gcode_state_durations (time spent in each print state per job).
 
     Note on gcode_state_durations: a FAILED entry does not mean the current job failed.

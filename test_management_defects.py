@@ -644,7 +644,7 @@ def test_add_printer_with_a_failing_start_leaves_no_session():
     with _Env():
         FakePrinter.start_raises = True
         out = management.add_printer("p1", "10.0.0.9", "SER9", "code", user_permission=True)
-        assert out == "Credentials saved for 'p1' but session failed to start: start blew up", out
+        assert out == "Error: Credentials saved for 'p1' but session failed to start: start blew up", out
         status = management.get_printer_connection_status("p1")
         assert status["configured"] is True and status["session_active"] is False, status
         assert management.get_configured_printers()["printers"] == [

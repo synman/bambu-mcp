@@ -159,7 +159,7 @@ def pause_mqtt_session(name: str, user_permission: bool = False) -> str:
 
     WRITE GUARD: unsubscribes from the printer's MQTT report topic and sets the session state to
     PAUSED, so live state stops updating. The printer configuration is retained. With
-    ``user_permission`` unset the tool changes nothing and returns the refusal string naming that
+    ``user_permission`` unset the tool changes nothing and returns the refusal, ``{"error": str}``, naming that
     consequence.
 
     Sibling disambiguation: ``pause_mqtt_session`` only stops the incoming telemetry and keeps
@@ -172,10 +172,9 @@ def pause_mqtt_session(name: str, user_permission: bool = False) -> str:
             telemetry.
 
     Returns:
-        A string. Success: ``"MQTT session paused for '<name>'."``. Errors are strings starting
-        with ``"Error"``: the refusal ``"Error: user_permission must be True to perform this
-        action. <consequence>"``, ``"Error: Printer '<name>' not connected."`` (the printer has no
-        live session), or ``"Error pausing session for '<name>': <exception>"``.
+        Success is a string: ``"MQTT session paused for '<name>'."``. Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must be True to perform this
+        action. <consequence>"}``, ``{"error": "Printer '<name>' not connected."}`` (the printer has no
+        live session), or ``{"error": "Error pausing session for '<name>': <exception>"}``.
 
     Notes:
         Telemetry is the continuous stream of printer state updates (temperatures, fan speeds,
@@ -213,7 +212,7 @@ def resume_mqtt_session(name: str, user_permission: bool = False) -> str:
 
     WRITE GUARD: re-subscribes to the printer's MQTT report topic to restart telemetry, and if the
     MQTT session thread has exited it opens a new MQTT session to the printer. With
-    ``user_permission`` unset the tool changes nothing and returns the refusal string naming that
+    ``user_permission`` unset the tool changes nothing and returns the refusal, ``{"error": str}``, naming that
     consequence.
 
     Sibling disambiguation: ``resume_mqtt_session`` restarts telemetry for a printer that already
@@ -226,10 +225,9 @@ def resume_mqtt_session(name: str, user_permission: bool = False) -> str:
             this printer's MQTT session.
 
     Returns:
-        A string. Success: ``"MQTT session resumed for '<name>'."``. Errors are strings starting
-        with ``"Error"``: the refusal ``"Error: user_permission must be True to perform this
-        action. <consequence>"``, ``"Error: Printer '<name>' not connected."`` (the printer has no
-        live session), or ``"Error resuming session for '<name>': <exception>"``.
+        Success is a string: ``"MQTT session resumed for '<name>'."``. Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must be True to perform this
+        action. <consequence>"}``, ``{"error": "Printer '<name>' not connected."}`` (the printer has no
+        live session), or ``{"error": "Error resuming session for '<name>': <exception>"}``.
 
     Notes:
         The success string is returned once the resume call completes without raising; it does not
@@ -271,12 +269,13 @@ def get_monitoring_history(name: str, raw: bool = False) -> dict:
     for a quick overview of thermal and fan activity without transferring the full
     time-series.
 
-    When raw=True, returns the complete rolling 60-minute time-series for all 8
-    fields (~1440 data points each). Use raw=True only when you need precise
+    When raw=True, returns the complete rolling 60-minute time-series for all 12
+    fields. Use raw=True only when you need precise
     charting data. For a single field, prefer get_monitoring_series() instead.
 
-    Data is sampled every ~2.5 seconds. Fields: tool, tool_1 (H2D second nozzle),
-    bed, chamber, part_fan, aux_fan, exhaust_fan, heatbreak_fan.
+    Samples arrive with the printer's messages, not on a fixed clock. Fields: tool,
+    tool_1 (H2D second nozzle), tool_target, tool_1_target, bed, bed_target, chamber,
+    chamber_target, part_fan, aux_fan, exhaust_fan, heatbreak_fan.
 
     Also includes gcode_state_durations (time spent in each print state per job).
 
@@ -391,7 +390,7 @@ def trigger_printer_refresh(name: str, user_permission: bool = False) -> str:
 
     WRITE GUARD: publishes ANNOUNCE_VERSION and ANNOUNCE_PUSH requests to the printer's MQTT
     request topic so it re-sends its full state. It changes no printer setting. With
-    ``user_permission`` unset the tool changes nothing and returns the refusal string naming that
+    ``user_permission`` unset the tool changes nothing and returns the refusal, ``{"error": str}``, naming that
     consequence.
 
     Sibling disambiguation: ``trigger_printer_refresh`` and ``force_state_refresh`` make the
@@ -405,10 +404,9 @@ def trigger_printer_refresh(name: str, user_permission: bool = False) -> str:
             requests to the printer.
 
     Returns:
-        A string. Success: ``"Refresh triggered for '<name>'."``. Errors are strings starting
-        with ``"Error"``: the refusal ``"Error: user_permission must be True to perform this
-        action. <consequence>"``, ``"Error: Printer '<name>' not connected."`` (the printer has no
-        live session), or ``"Error triggering refresh for '<name>': <exception>"``.
+        Success is a string: ``"Refresh triggered for '<name>'."``. Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must be True to perform this
+        action. <consequence>"}``, ``{"error": "Printer '<name>' not connected."}`` (the printer has no
+        live session), or ``{"error": "Error triggering refresh for '<name>': <exception>"}``.
 
     Notes:
         The tool calls printer.refresh(), which re-requests all state from the printer, but
@@ -503,10 +501,10 @@ def set_print_options(
     Returns:
         A dict. Success: ``{"success": True, "options_set": {"auto_recovery": bool, "sound":
         bool}}`` listing only the options that were passed. Errors are ``{"error": str}``: the
-        refusal ``"Error: user_permission must be True to perform this action. <consequence>"``,
+        refusal ``{"error": "user_permission must be True to perform this action. <consequence>"}``,
         ``"Printer '<name>' not connected"``, ``"No options specified. Provide at least one of:
-        auto_recovery, sound"`` (both passed as None), or ``"Error setting print options:
-        <exception>"``.
+        auto_recovery, sound"`` (both passed as None), or ``{"error": "Error setting print options:
+        <exception>"}``.
 
     Notes:
         Calls printer.set_print_option(PrintOption, bool) once per option provided, auto_recovery
@@ -576,9 +574,9 @@ def force_state_refresh(name: str, user_permission: bool = False) -> dict:
 
     Returns:
         A dict. Success: ``{"success": True, "message": "State refresh request sent to
-        '<name>'."}``. Errors are ``{"error": str}``: the refusal ``"Error: user_permission must
-        be True to perform this action. <consequence>"``, ``"Printer '<name>' not connected"``, or
-        ``"Error sending state refresh for '<name>': <exception>"``.
+        '<name>'."}``. Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must
+        be True to perform this action. <consequence>"}``, ``"Printer '<name>' not connected"``, or
+        ``{"error": "Error sending state refresh for '<name>': <exception>"}``.
 
     Notes:
         The tool calls printer.refresh(), which publishes ANNOUNCE_VERSION and ANNOUNCE_PUSH via
@@ -621,8 +619,8 @@ def rename_printer(
     WRITE GUARD: publishes a RENAME_PRINTER command (``update.name``) to the printer. It does not
     change the local identifier this MCP uses for the printer. Where the new name becomes visible
     (the printer's touchscreen, Bambu Studio) is expected behaviour that this code does not
-    establish. With ``user_permission`` unset the tool changes nothing and returns the refusal
-    string naming that consequence.
+    establish. With ``user_permission`` unset the tool changes nothing and returns the refusal,
+    ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``rename_printer`` renames the printer device itself. The local
     identifier used by this MCP is determined by the name passed to ``add_printer`` and is not
@@ -639,10 +637,9 @@ def rename_printer(
         A string on success: ``"Rename command sent to '<name>': printer display name set to
         '<new_name>'."`` (the publish call returned; delivery is not checked, since with the MQTT
         connection down the message is dropped silently, and the printer's acceptance is not
-        confirmed). String errors: the refusal ``"Error: user_permission must be True to perform this
-        action. <consequence>"`` and ``"Error renaming printer '<name>': <exception>"``. A printer
-        with no live session returns a dict instead of a string:
-        ``{"error": "Printer '<name>' not connected"}``.
+        confirmed). Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must be True to perform this
+        action. <consequence>"}``, ``{"error": "Error renaming printer '<name>': <exception>"}``, or, for a
+        printer with no live session, ``{"error": "Printer '<name>' not connected"}``.
     """
     log.debug("rename_printer: called for name=%s new_name=%s user_permission=%s", name, new_name, user_permission)
     if not user_permission:
@@ -737,9 +734,8 @@ def truncate_log(user_permission: bool = False) -> dict:
 
     Returns:
         ``{"success": True, "log_path": str}`` on success, where ``log_path`` is the absolute path
-        of the truncated file. Errors are ``{"error": str}``: the refusal ``"Error:
-        user_permission must be True to perform this action. <consequence>"``, or ``"Error
-        truncating log file: <exception>"``.
+        of the truncated file. Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must be True to perform this action. <consequence>"}``, or ``{"error": "Error
+        truncating log file: <exception>"}``.
     """
     log.debug("truncate_log: called with user_permission=%s", user_permission)
     if not user_permission:

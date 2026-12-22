@@ -14,11 +14,14 @@
 
 ## Architecture
 
-- 105 MCP tools, 88 HTTP routes (via `gen_docs.py`), 1 system prompt. Domain knowledge is not served by this MCP.
+- 109 MCP tools, 89 HTTP routes (via `gen_docs.py`), 1 system prompt
+- Domain knowledge lives in `skills/<name>/SKILL.md`, served over the MCP Skills extension and by `get_skill`. Tool docstrings point there and never to an outside store. Each fact a skill states is pinned by its `test_skill_<name>.py`, so change the code, the skill and the test together
+- Errors: every tool failure reaches the client as `{"error": "<reason>"}`. `sdk.published()` does it for all tools, so a tool may return an `"Error: ..."` text or raise. A call with missing or wrong-typed arguments is refused by the SDK before the tool runs, in the SDK's own shape
+- Calibration photos: `photo/` grades and scores any camera's photo. It holds no device code. Limits live in `photo/standard.py` only
 - All printer ops route through the bambu-printer-manager library via `session_manager.get_printer(name)`
 - The library is considered stable — do not modify it to solve MCP-layer problems
 - No tool may open its own direct FTPS/MQTT/socket/HTTP connection (camera streaming excepted)
-- REST API server, camera stream servers and their relay children draw ports from a shared `PortPool` (default 49152-49251)
+- REST API server, camera stream servers and their relay children draw ports from a shared `PortPool` (default 49152-49351)
 - Port discovery: `get_server_info()` MCP tool or `GET /api/server_info` — never hardcode ports
 - Camera subsystem: `camera/mse_relay.py` runs bambu-mse-stream (vendored at a pinned commit as `camera/mse_relay_server.py`) as one child per streaming printer; `camera/mjpeg_server.py` serves the HUD page and proxies the relay's fMP4. RTSPS (H2D/X1) + TCP-TLS (A1/P1) single-frame clients remain for snapshots with no stream running; anomaly detection
 - Secrets: `~/.bambu-mcp/secrets.enc` (AES-256-GCM)

@@ -1,0 +1,220 @@
+"""One self-contained page per calibration print: the verdict, the photo with its marks, the numbers."""
+
+from __future__ import annotations
+
+import base64
+import html
+import io
+import time
+import uuid
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+import public_url
+
+MINUS = "\u2212"
+PAGE_W, PHOTO_H, BAR_PX = 1000, 760, 110
+PICK, INK = "#338ced", "#0b0b0b"
+
+CSS = """
+.viz-root{color-scheme:light;--plane:#f9f9f9;--surface:#fff;--ink:#191919;--ink2:#666;--rule:#e7e7e7;--base:#c2c2c2;--pick:#257de0;--rest:#c2c2c2}
+@media (prefers-color-scheme:dark){.viz-root{color-scheme:dark;--plane:#0b0b0b;--surface:#191919;--ink:#efefef;--ink2:#9c9c9c;--rule:#303030;--base:#474747;--pick:#338ced;--rest:#5c5c5c}}
+*{box-sizing:border-box}body{margin:0;background:var(--plane);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1040px;margin:0 auto;padding:32px 20px 48px}h1{font-size:30px;line-height:1.2;margin:0 0 6px;overflow-wrap:anywhere}h2{font-size:18px;margin:0 0 12px}
+p{margin:0 0 8px}.sub{color:var(--ink2)}section{background:var(--surface);border:1px solid var(--rule);border-radius:10px;padding:20px;margin-top:20px}
+.facts{display:flex;flex-wrap:wrap;gap:12px 40px;margin-top:16px}.facts div span{display:block;color:var(--ink2);font-size:13px}.facts div b{font-size:22px;font-weight:600}
+.photo{max-width:100%;max-height:760px;border-radius:6px;display:block;margin:0 auto}
+.strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:16px 8px}
+.tile{text-align:center;border-radius:6px;padding:4px}.tile:hover,.tile:focus{outline:2px solid var(--base)}.tile img{width:100%;aspect-ratio:2;border-radius:4px;display:block}
+.plot{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;border-bottom:1px solid var(--base);margin-top:8px;height:140px;font-variant-numeric:tabular-nums;font-size:13px}
+.bar{width:24px;border-radius:4px 4px 0 0;background:var(--rest);margin-top:4px}.pick .bar{background:var(--pick)}
+.lab{font-weight:600;font-size:16px;margin-top:6px}.tag{color:var(--ink2);font-size:12px;min-height:18px}
+ul{margin:12px 0 0;padding-left:20px}.wide{overflow-x:auto}table{border-collapse:collapse;margin-top:10px;font-variant-numeric:tabular-nums}td,th{text-align:right;padding:4px 14px 4px 0;border-bottom:1px solid var(--rule);font-weight:400}th{color:var(--ink2)}td:first-child,th:first-child{text-align:left}
+.ladder{position:relative;height:22px;border-radius:4px;overflow:hidden;background:var(--rule);margin-top:14px}.ladder div{position:absolute;top:0;bottom:0}
+.ladder .ok{left:0;background:var(--rest)}.ladder .edge{background:var(--pick)}.ladder .bad{background:repeating-linear-gradient(135deg,var(--ink2) 0 4px,var(--rule) 4px 8px)}
+.ladder .mark{width:3px;background:var(--ink);margin-left:-1px}.ends{display:flex;justify-content:space-between;font-size:13px;color:var(--ink2)}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--surface);padding:8px 10px;border-radius:6px;font-size:13px;white-space:pre-line;display:none;z-index:9}
+"""
+JS = """
+const tip=document.getElementById('tip');
+function show(e){const t=e.currentTarget,r=t.getBoundingClientRect();tip.textContent=t.dataset.tip;tip.style.display='block';
+tip.style.left=Math.max(8,Math.min(innerWidth-tip.offsetWidth-8,r.left+r.width/2-tip.offsetWidth/2))+'px';tip.style.top=Math.max(8,r.top-tip.offsetHeight-6)+'px'}
+function hide(){tip.style.display='none'}
+document.querySelectorAll('.tile').forEach(t=>{t.addEventListener('pointerenter',show);t.addEventListener('focus',show);t.addEventListener('pointerleave',hide);t.addEventListener('blur',hide)});
+addEventListener('scroll',hide,true);
+"""
+esc = html.escape
+
+
+def signed(label):
+    v = float(label)
+    return "0" if v == 0 else f"{'+' if v > 0 else MINUS}{abs(v):g}"
+
+
+def names(labels):
+    done = [signed(x) for x in sorted(labels, key=float)]
+    return done[0] if len(done) == 1 else ", ".join(done[:-1]) + " and " + done[-1]
+
+
+def _uri(img):
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, "JPEG", quality=85)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _shown(img):
+    """A copy sized for the page, its scale, and one page pixel in image pixels."""
+    scale = min(1, 1600 / max(img.size))
+    small = img.resize((round(img.width * scale), round(img.height * scale)), Image.LANCZOS)
+    return small, scale, 1 / min(1, PAGE_W / small.width, PHOTO_H / small.height)
+
+
+def _page(title, line, facts, body, limits):
+    fact_html = "".join(f"<div><span>{esc(a)}</span><b>{esc(b)}</b></div>" for a, b in facts)
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<title>{esc(title)}</title><style>{CSS}</style></head><body class="viz-root"><main><h1>{esc(title)}</h1><p class="sub">{esc(line)}</p>'
+            f'<div class="facts">{fact_html}</div>{body}<section><h2>What this cannot show</h2><p>{esc(limits)}</p></section></main>'
+            f'<div id="tip"></div><script>{JS}</script></body></html>')
+
+
+def save(kind, page):
+    """Write the page where /api/generated serves it. Returns its path."""
+    path = public_url.GENERATED_DIR / f"flow_report_{kind}_{time.strftime('%Y%m%d-%H%M%S')}_{uuid.uuid4().hex[:6]}.html"
+    path.write_text(page, encoding="utf-8")
+    return path
+
+
+def _headline(result, touch):
+    tied, lead = result["cannot_separate"], result["leads"]
+    untested = f" The photo could not score {names(result['left_out'])}." if result["left_out"] else ""
+    if touch is not None:
+        head = f"Tile {signed(touch)} wins"
+        if touch in result["left_out"]:
+            return head, "The fingertip decided. The photo could not score that tile."
+        if result["grade"] == "refused":
+            return head, "The fingertip decided. The photo was refused."
+        if touch in tied:
+            return head, "The fingertip decided, and the photo does not disagree."
+        return head, f"The fingertip and the photo disagree: the photo has {names(tied)} more closed. The fingertip decides."
+    if result["grade"] == "refused":
+        return "This photo proves nothing", "Take another one. The checks below say what to change."
+    if lead is None:
+        head = f"It is between {names(tied)}" if len(tied) > 1 else f"The photo leans to {signed(tied[0])}"
+        return head, "This photo only narrows the choice. A fingertip has to pick." + untested
+    return f"Tile {signed(lead)} leads on the photo", "Provisional until a fingertip confirms it." + untested
+
+
+def tiles_page(img, result, seen, quads, touch=None, facts=()):
+    head, line = _headline(result, touch)
+    chosen = touch if touch is not None else result["leads"]
+    small, scale, px = _shown(img)
+    draw, font = ImageDraw.Draw(small), ImageFont.load_default(size=22 * px)
+    for k, q in quads.items():
+        on = k == chosen
+        pts = [(x * scale, y * scale) for x, y in q]
+        draw.line([*pts, pts[0]], fill=PICK if on else "#ffffff", width=round((4 if on else 2) * px))
+        at, text = tuple(sum(axis) / 4 for axis in zip(*pts)), signed(k).replace(MINUS, "-") + (" out" if k in result["left_out"] else "")
+        spot = draw.textbbox(at, text, font=font, anchor="mm")
+        draw.rectangle((spot[0] - 5 * px, spot[1] - 5 * px, spot[2] + 5 * px, spot[3] + 5 * px), fill="#1b64be" if on else INK)
+        draw.text(at, text, font=font, fill="#ffffff", anchor="mm")
+
+    # One brightness gain for every close-up: a stretch per tile makes closed tiles look seamed.
+    top = max(float(np.percentile(np.concatenate([m["patch"].ravel() for m in seen.values()]), 99.5)), 1e-6)
+    most = max((t.get("score", 0) for t in result["tiles"].values()), default=0) or 1
+    cells, rows = [], []
+    for k, m in seen.items():
+        t = result["tiles"][k]
+        close = _uri(Image.fromarray((np.clip(m["patch"] / top, 0, 1) ** (1 / 2.2) * 255).astype("uint8")).resize((400, 200), Image.LANCZOS))
+        tag = ("left out" if k in result["left_out"] else "pick" if k == chosen else
+               "close call" if k in result["cannot_separate"] and len(result["cannot_separate"]) > 1 else
+               "less smooth" if k in result["more_open"] else "")
+        value = f"{t['score'] * 100:.1f}%" if "score" in t else ""
+        tip = f"tile {signed(k)}\n" + (f"{result['measure']} {value}\n" if value else "") + f"brightness {t['brightness']}, blown out {t['clipped'] * 100:.0f}%"
+        bar = f'<span>{value}</span><div class="bar" style="height:{max(1, round(BAR_PX * t["score"] / most))}px"></div>' if value else ""
+        cells.append(f'<div class="tile{" pick" if k == chosen else ""}" tabindex="0" data-tip="{esc(tip)}"><img src="{close}" alt="Centre of tile {signed(k)}">'
+                     f'<div class="plot">{bar}</div><div class="lab">{signed(k)}</div><div class="tag">{tag}</div></div>')
+        rows.append(f"<tr><td>{signed(k)}</td><td>{value}</td><td>{t['brightness']}</td><td>{t['clipped'] * 100:.0f}%</td>"
+                    f"<td>{t['line_px']}</td><td>{esc(result['left_out'].get(k, ''))}</td></tr>")
+    checks = "".join(f"<tr><td>{esc(c['check'])}</td><td>{'ok' if c['ok'] else 'weak' if i < 3 else 'caution'}</td><td>{esc(c['detail'])}</td></tr>" for i, c in enumerate(result["checks"]))
+    what = {"dark share": "Share of each tile sitting in dark seams.", "roughness": "How much each tile's surface varies in brightness."}.get(result["measure"], "")
+    warns = "".join(f"<li>{esc(w[0].upper() + w[1:])}.</li>" for w in result["warnings"])
+    body = (f'<section><h2>The photo</h2><img class="photo" src="{_uri(small)}" alt="Photo with each tile outlined and labelled"></section>'
+            f'<section><h2>How smooth each tile looks</h2><p class="sub">{what} Lower is smoother. Open seams and the shadows of ridges both raise it.</p><div class="strip" style="margin-top:16px">{"".join(cells)}</div>'
+            + (f"<ul>{warns}</ul>" if warns else "")
+            + f'<details><summary>Numbers</summary><div class="wide"><table><tr><th>Tile</th><th>Score</th><th>Brightness</th><th>Blown out</th><th>Pixels per line</th><th>Left out</th></tr>{"".join(rows)}</table></div></details></section>'
+            f'<section><h2>Photo grade: {result["grade"]}</h2><p class="sub">The first three checks set the grade. The rest are cautions.</p><div class="wide"><table><tr><th>Check</th><th>Result</th><th>Measured</th></tr>{checks}</table></div></section>')
+    return _page(head, line, [*facts, ("Photo grade", result["grade"].capitalize())], body,
+                 "The score does not see too much flow. A tile with too much can look just as closed. Ridges under a fingertip mean too much flow.")
+
+
+def tower_page(result, table, margin, source, img=None, read=None, check=None, facts=()):
+    lo, hi = result["range_tested"]
+    span = (hi - lo) or 1
+
+    def pct(v):
+        return max(0, min(100, (v - lo) / span * 100))
+
+    if result["limit"] is None:
+        head, line = "The tower never broke", f"Clean up to {hi:.0f} mm\u00b3/s. The limit is above this range, so run a higher one."
+        ladder = f'<div class="ladder"><div class="ok" style="width:100%"></div></div><div class="ends"><span>{lo:.0f}</span><span>{hi:.0f} mm\u00b3/s</span></div>'
+    else:
+        used = [f["flow"] for f in result["breaks"] if f["confidence"] != "low"] or [f["flow"] for f in result["breaks"]]
+        a, b = min(used), max(used)
+        head = f"Set max volumetric speed to {result['limit']} mm\u00b3/s"
+        line = (f"The wall first breaks at {a:.1f} mm\u00b3/s." if round(a) == round(b) else f"The wall first breaks between {a:.1f} and {b:.1f} mm\u00b3/s.")
+        line += " Every read was low confidence, so treat this as provisional." if result["provisional"] else ""
+        mark = f'<div class="mark" style="left:{pct(result["limit"]):.1f}%"></div>' if result["limit"] > lo else ""
+        where = f"The line is the limit, {margin:g}% under the lowest break, rounded down." if mark else f"The limit is {margin:g}% under the lowest break, rounded down. That is at the bottom of the range or under it, so it has no line."
+        ladder = (f'<div class="ladder"><div class="ok" style="width:{pct(a):.1f}%"></div><div class="edge" style="left:{pct(a):.1f}%;width:{max(pct(b) - pct(a), 0.8):.1f}%"></div>'
+                  f'<div class="bad" style="left:{pct(b):.1f}%;width:{100 - pct(b):.1f}%"></div>{mark}</div>'
+                  f'<div class="ends"><span>{lo:.0f}</span><span>{hi:.0f} mm\u00b3/s</span></div>'
+                  f'<p class="sub">Grey is clean wall. Blue is where the faces first break. Striped is broken wall. {where}</p>')
+    rows = "".join(f"<tr><td>{esc(f['face'])}</td><td>{f['layer']}</td><td>{f['height_mm']}</td><td>{f['flow']:.1f}</td><td>{f['confidence']}</td></tr>" for f in result["breaks"])
+    body = (f"<section><h2>Where the wall breaks</h2>{ladder}"
+            + (f'<div class="wide"><table><tr><th>Face</th><th>Layer</th><th>Height mm</th><th>Flow</th><th>Confidence</th></tr>{rows}</table></div>' if rows else "")
+            + f'<p class="sub" style="margin-top:10px">Flow per layer: {esc(source)}.</p>'
+            + "".join(f"<p>{esc(w)}</p>" for w in result.get("warnings", [])) + "</section>")
+    if img is not None:
+        body += f'<section><h2>The photo</h2><img class="photo" src="{_uri(_ruled(img, read or {}, table, result))}" alt="Tower wall with its first broken layers marked">'
+        if check:
+            body += (f'<p class="sub" style="margin-top:8px">{check["marks"]} of the model\'s own marks were read, off by {check["worst_layers"]} layers at worst. '
+                     + ("The layer count checks out." if check["ok"] else "The two rulers disagree, so check the base and rim rows.") + "</p>")
+        body += "</section>"
+    return _page(head, line, [*facts, ("Range tested", f"{lo:.0f} to {hi:.0f} mm\u00b3/s")], body,
+                 "The limit holds for this filament, nozzle and temperature. A photo shows layers that part, gap or curl. It does not show a wall that is slightly thin. Calipers do.")
+
+
+def _ruled(img, read, table, result):
+    small, scale, px = _shown(img)
+    if "base_y" not in read or "rim_y" not in read:
+        return small
+    top = table[-1][1]
+    draw, font = ImageDraw.Draw(small), ImageFont.load_default(size=16 * px)
+    ink = {"stroke_width": max(1, round(2 * px)), "stroke_fill": INK, "font": font}
+
+    def row(z):
+        return (read["base_y"] + (read["rim_y"] - read["base_y"]) * z / top) * scale
+
+    left, right = small.width * 0.04, small.width * 0.96
+    pitch = abs(row(top) - row(0)) / top  # image pixels per mm
+    skip = max(1, round(22 * px / (2 * pitch) + 0.49))  # label only marks far enough apart to read
+    for i, z in enumerate(np.arange(2.0, top + 0.01, 2.0), 1):  # the model's own marks
+        draw.line((left, row(z), left + 30 * px, row(z)), fill="#f5a623", width=round(2 * px))
+        if i % skip == 0:
+            draw.text((left + 34 * px, row(z) - 9 * px), f"{z:g} mm", fill="#f5a623", **ink)
+    skip = max(1, round(22 * px / (5 * top / table[-1][0] * pitch) + 0.49))
+    for i, (n, z, _) in enumerate(table[4::5], 1):
+        draw.line((right - 30 * px, row(z), right, row(z)), fill="#ffffff", width=round(2 * px))
+        if i % skip == 0:
+            draw.text((right - 34 * px, row(z)), f"layer {n}", fill="#ffffff", anchor="rm", **ink)
+    a, b = left + 100 * px, right - 110 * px  # full width: the page knows the layer, not where on the wall it was read
+    for f in result["breaks"]:
+        draw.line((a, row(f["height_mm"]), b, row(f["height_mm"])), fill=PICK, width=round(3 * px))
+    for i, f in enumerate(result["breaks"]):
+        x = a + (b - a) * i / len(result["breaks"])
+        at, text = (x, row(f["height_mm"])), f"layer {f['layer']}" + (f" ({f['face']})" if f["face"] else "")
+        spot = draw.textbbox(at, text, font=font, anchor="lm")
+        draw.rectangle((spot[0] - 4 * px, spot[1] - 3 * px, spot[2] + 4 * px, spot[3] + 3 * px), fill="#1b64be")
+        draw.text(at, text, font=font, fill="#ffffff", anchor="lm")
+    return small

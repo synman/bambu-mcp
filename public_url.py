@@ -14,7 +14,9 @@ from urllib.parse import quote
 
 # Pages and images the show-me tools write, and the only names /api/generated serves.
 GENERATED_DIR = Path("/tmp")
-_GENERATED = re.compile(r"(plate_viewer_|plate_layout_|bambu_job_state_)[^/\\\x00]+\.(html|png)")
+_STAMP = r"_\d{8}-\d{6}_[0-9a-f]{6}"
+_GENERATED = re.compile(r"(plate_viewer_|plate_layout_|bambu_job_state_)[^/\\\x00]+\.(html|png)"
+                        rf"|photo_[A-Za-z0-9_-]+{_STAMP}\.png|flow_report_(tiles|tower){_STAMP}\.html")
 
 
 def public_host() -> str:

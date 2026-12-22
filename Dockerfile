@@ -15,8 +15,10 @@ RUN python -c "import tomllib; print('\n'.join(d for d in tomllib.load(open('pyp
  && rm -rf /bpm /tmp/requirements.txt
 COPY *.py ./
 COPY camera ./camera
+COPY photo ./photo
 COPY prompts ./prompts
 COPY resources ./resources
+COPY skills ./skills
 COPY tools ./tools
 # One folder holds all state: credentials, preferences, job files, log and uploads.
 RUN useradd --uid 1000 --create-home bambu && mkdir /data && chown 1000:1000 /data \

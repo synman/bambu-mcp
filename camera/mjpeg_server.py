@@ -14,7 +14,7 @@ One server instance per active printer stream. Started on demand, stopped on req
 or MCP shutdown.
 
 Port allocation: drawn from the shared ephemeral port pool (port_pool.py).
-Pool default range: 49152–49251 (IANA RFC 6335 Dynamic/Private range).
+Pool default range: 49152–49351 (IANA RFC 6335 Dynamic/Private range).
 URL format: http://localhost:{port}/
 """
 
@@ -1140,7 +1140,7 @@ class MJPEGServer:
         Returns the server URL: http://localhost:{port}/
 
         Port is drawn from the shared ephemeral port pool (IANA RFC 6335 range
-        49152–49251 by default).  Caller may pass a preferred port; the pool will
+        49152–49351 by default).  Caller may pass a preferred port; the pool will
         try it first and rotate to the next available port if it is taken.
 
         relay       — the printer's running camera.mse_relay.RelayProcess; /stream.mp4,

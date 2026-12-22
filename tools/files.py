@@ -117,7 +117,7 @@ def list_sdcard_files(name: str, path: str = "/", cached: bool = False) -> dict:
         "compressed_size_bytes", "data"}``. Errors are ``{"error": str}``:
         ``"Printer '<name>' not connected"``, ``"Failed to retrieve SD card contents"``,
         ``{"error": "Path not found: <path>", "path": <path>}``, or
-        ``"Error listing SD card: <exception>"``.
+        ``{"error": "Error listing SD card: <exception>"}``.
 
     Notes:
         Use it as a hierarchy: ``list_sdcard_files(name)`` for the full top-level tree,
@@ -184,7 +184,7 @@ def get_file_info(name: str, file_path: str) -> dict:
         also carries ``children``. Errors are ``{"error": str}``:
         ``"Printer '<name>' not connected"``, ``"Failed to retrieve SD card contents"``
         (the library reported the listing as failed, see Notes), ``"File not found:
-        <file_path>"``, or ``"Error getting file info: <exception>"``.
+        <file_path>"``, or ``{"error": "Error getting file info: <exception>"}``.
 
     Notes:
         Every call retrieves the full SD card listing live over FTPS (which also repopulates
@@ -236,7 +236,7 @@ def get_3mf_entry_by_name(name: str, target_name: str) -> dict:
         ``name``, ``size`` (bytes), ``timestamp`` (epoch) and ``children`` (directories
         only). Errors are ``{"error": str}``: ``"Printer '<name>' not connected"``,
         ``"Failed to retrieve SD card contents"``, ``"Not found: <target_name>"`` when no
-        entry matches, or ``"Error searching SD card: <exception>"``.
+        entry matches, or ``{"error": "Error searching SD card: <exception>"}``.
 
     Notes:
         The search is a depth-first walk of the tree returned by ``get_sdcard_3mf_files()``,
@@ -289,7 +289,7 @@ def get_3mf_entry_by_id(name: str, target_id: str) -> dict:
         ``name``, ``size`` (bytes), ``timestamp`` (epoch) and ``children`` (directories
         only). Errors are ``{"error": str}``: ``"Printer '<name>' not connected"``,
         ``"Failed to retrieve SD card contents"``, ``"Not found: <target_id>"`` when no entry
-        matches, or ``"Error searching SD card: <exception>"``.
+        matches, or ``{"error": "Error searching SD card: <exception>"}``.
 
     Notes:
         The search is a depth-first walk of the tree returned by ``get_sdcard_3mf_files()``,
@@ -349,7 +349,7 @@ def get_project_info(name: str, file_path: str, plate_num: int = 1, include_imag
         ``md5``, ``plate_num``, ``plates`` and ``metadata`` (see Notes for the key fields).
         Errors are ``{"error": str}``: ``"Printer '<name>' not connected"``,
         ``"Could not retrieve project info for '<file_path>'"``, or
-        ``"Error getting project info: <exception>"``.
+        ``{"error": "Error getting project info: <exception>"}``.
 
     Notes:
         The .3mf file is created by BambuStudio or OrcaSlicer, the slicing applications that
@@ -410,8 +410,8 @@ def get_project_info(name: str, file_path: str, plate_num: int = 1, include_imag
         - To map to image pixel coords (origin top-left): flip Y, pixel_y = img_height -
           (y_mm / bed_h * img_height).
         - Apply uniform scale: scale = min(img_w / bed_w, img_h / bed_h); add centring offsets.
-        - Bed dimensions by model (mm, W x H): H2D/H2S=350x320,
-          X1C/X1/X1E/P1S/P1P/P2S/A1=256x256, A1_MINI=180x180.
+        - Bed dimensions by model (mm, W x H): H2D/H2D_PRO/H2S=350x320,
+          H2C/H3C/A2L=330x320, X1C/X1/X1E/X2D/P1S/P1P/P2S/A1=256x256, A1_MINI=180x180.
         - Use ``printer.config.printer_model.value`` to get the model string for dimension lookup.
 
         Cross-tool link: ``bbox_objects[].id`` values are the identify_id integers required by
@@ -543,7 +543,7 @@ def get_plate_thumbnail(
         are ``{"error": str}``: ``"Printer '<name>' not connected"``,
         ``"Could not retrieve project info for '<file_path>'"``,
         ``"No thumbnail image available for plate <plate_num>"``, or
-        ``"Error retrieving plate image: <exception>"``.
+        ``{"error": "Error retrieving plate image: <exception>"}``.
 
     Notes:
         The result is a raw base64 data URI, which may exceed the CLI inline display limit.
@@ -599,7 +599,7 @@ def get_plate_topview(
         are ``{"error": str}``: ``"Printer '<name>' not connected"``,
         ``"Could not retrieve project info for '<file_path>'"``,
         ``"No topimg image available for plate <plate_num>"``, or
-        ``"Error retrieving plate image: <exception>"``.
+        ``{"error": "Error retrieving plate image: <exception>"}``.
 
     Notes:
         The result is a raw base64 data URI, which may exceed the CLI inline display limit.
@@ -692,7 +692,10 @@ def upload_file(
     Args:
         name: Configured printer name (see ``get_configured_printers``).
         local_path: Full path of the file on the machine running this server. For a file on
-            another machine, first POST it to ``/api/upload_file_to_host``. It is not constrained to any
+            another machine, do not use this tool: POST the file to
+            ``/api/upload_file_to_host``, then POST ``/api/upload_file_to_printer`` with
+            ``src=<that file name>`` and ``dest=<remote path>``; ``local_path`` needs the full
+            path on this server. It is not constrained to any
             directory: any file readable by this host can be copied to the printer's SD card.
         remote_path: Full destination path on the printer's SD card.
         user_permission: Must be True to execute. Default False.
@@ -703,13 +706,13 @@ def upload_file(
         the upload. It is null when that listing failed; the upload itself succeeded either
         way, so the tool still returns success. Errors are ``{"error": str}``: the
         ``_permission_denied`` refusal when ``user_permission`` is False,
-        ``"Printer '<name>' not connected"``, or ``"Error uploading file: <exception>"``.
+        ``"Printer '<name>' not connected"``, or ``{"error": "Error uploading file: <exception>"}``.
 
     Notes:
         If ``local_path`` ends in ``.3mf``, the project metadata is parsed and cached after the
         transfer, and the SD card is then re-listed. A failure in either step (for example an
-        unsliced .3mf lacking ``Metadata/slice_info.config``) surfaces as ``"Error uploading
-        file: ..."`` even though the file is ALREADY on the card; check with ``get_file_info``
+        unsliced .3mf lacking ``Metadata/slice_info.config``) surfaces as ``{"error": "Error uploading
+        file: ..."}`` even though the file is ALREADY on the card; check with ``get_file_info``
         before retrying.
     """
     log.debug("upload_file: called for name=%s local_path=%s remote_path=%s user_permission=%s", name, local_path, remote_path, user_permission)
@@ -768,7 +771,7 @@ def download_file(
         ``{"success": True, "remote_path": <remote_path>, "local_path": <local_path>}`` on
         success. Errors are ``{"error": str}``: the ``_permission_denied`` refusal when
         ``user_permission`` is False, ``"Printer '<name>' not connected"``, or
-        ``"Error downloading file: <exception>"``.
+        ``{"error": "Error downloading file: <exception>"}``.
     """
     log.debug("download_file: called for name=%s remote_path=%s local_path=%s user_permission=%s", name, remote_path, local_path, user_permission)
     if not user_permission:
@@ -824,7 +827,7 @@ def delete_file(
         entry removed (null if the cache is empty: never populated, or cleared by a listing the
         library reported as failed). Errors are ``{"error": str}``:
         the ``_permission_denied`` refusal when ``user_permission`` is False,
-        ``"Printer '<name>' not connected"``, or ``"Error deleting file: <exception>"``.
+        ``"Printer '<name>' not connected"``, or ``{"error": "Error deleting file: <exception>"}``.
     """
     log.debug("delete_file: called for name=%s remote_path=%s user_permission=%s", name, remote_path, user_permission)
     if not user_permission:
@@ -879,7 +882,7 @@ def create_folder(
         creation. It is null when that listing failed; the folder itself was created either
         way, so the tool still returns success. Errors are ``{"error": str}``:
         the ``_permission_denied`` refusal when ``user_permission`` is False,
-        ``"Printer '<name>' not connected"``, or ``"Error creating folder: <exception>"``.
+        ``"Printer '<name>' not connected"``, or ``{"error": "Error creating folder: <exception>"}``.
     """
     log.debug("create_folder: called for name=%s path=%s user_permission=%s", name, path, user_permission)
     if not user_permission:
@@ -1273,7 +1276,9 @@ def print_file(
     Args:
         name: Configured printer name (see ``get_configured_printers``).
         file_path: Full SD card path of the .3mf file to print.
-        plate_num: Plate to print (default 1).
+        plate_num: Plate to print (default 1). Check that the plate exists first (``plates`` from
+            ``get_project_info``): for a plate that does not exist the mapping preview reads another
+            plate, while the command still sends the number given.
         bed_type: One of ``auto``, ``cool_plate``, ``eng_plate``, ``hot_plate``,
             ``textured_plate`` (case-insensitive); any other value silently falls back to
             ``auto``. ``cool_plate`` = smooth cold plate (PLA, TPU at low temp);
@@ -1330,7 +1335,7 @@ def print_file(
         False>}``. Errors are ``{"error": str}``: the ``_permission_denied`` refusal when
         ``user_permission`` is False, ``"Printer '<name>' not connected"``, the active-print
         block ``"Blocked: '<name>' is currently <state>. ..."``, or
-        ``"Error starting print: <exception>"``, which is also what a calibration value other
+        ``{"error": "Error starting print: <exception>"}``, which is also what a calibration value other
         than the choices above returns, with nothing sent. When the live-spool resolution fails, the
         return is the resolution payload of ``preview_ams_mapping`` (``file_path``,
         ``plate_num``, ``filaments``, ``resolved_ams_mapping``, ``ams_mapping_json``,
@@ -1571,7 +1576,7 @@ def open_plate_viewer(name: str, file_path: str, target_plate: int = None) -> di
         <number of plates shown>, "url": <link to the page, or null>}`` on success. Give the
         human ``url`` when the server runs on another machine: it opens nothing there. Errors are ``{"error": str}``:
         ``"Printer '<name>' not connected"``, ``"Could not retrieve project info for '<file_path>'"``, or
-        ``"Error building plate viewer: <exception>"``.
+        ``{"error": "Error building plate viewer: <exception>"}``.
 
     Notes:
         Fetches project info for the plates via the local cache (the .3mf may be downloaded
@@ -1728,15 +1733,15 @@ def open_plate_layout(name: str, file_path: str, plate_num: int = 1) -> dict:
         reporting a part count. Errors are ``{"error": str}``: ``"Printer '<name>' not
         connected"``, ``"Could not retrieve project info for plate <plate_num>"``,
         ``"No top-down image available for this plate"``, ``"No bounding-box objects found for
-        this plate"``, or ``"Error building plate layout: <exception>"``.
+        this plate"``, or ``{"error": "Error building plate layout: <exception>"}``.
 
     Notes:
         The PNG is saved to ``/tmp/plate_layout_<name>_p<plate_num>.png`` (overwriting any
         earlier one) and opened in the default viewer. Reading the project info may download
         the .3mf over FTPS and write the local metadata cache.
 
-        Bed dimensions are selected by printer model (mm, W x H): H2D/H2S=350x320,
-        X1C/X1/X1E/P1S/P1P/P2S/A1=256x256, A1_MINI=180x180.
+        Bed dimensions are selected by printer model (mm, W x H): H2D/H2D_PRO/H2S=350x320,
+          H2C/H3C/A2L=330x320, X1C/X1/X1E/X2D/P1S/P1P/P2S/A1=256x256, A1_MINI=180x180.
 
         Coordinate mapping applied internally:
         - Slicer bbox coordinates use a bottom-left origin (mm); the image uses a top-left origin.
@@ -1904,7 +1909,7 @@ def rename_sdcard_file(
         ``{"success": True, "src_path": <src_path>, "dest_path": <dest_path>}`` on success (no
         listing is returned). Errors are ``{"error": str}``: the ``_permission_denied`` refusal
         when ``user_permission`` is False, ``"Printer '<name>' not connected"``, or
-        ``"Error renaming file on '<name>': <exception>"``.
+        ``{"error": "Error renaming file on '<name>': <exception>"}``.
 
     Notes:
         This is an FTPS rename operation, not a copy: the file is moved or renamed in place and
@@ -1957,8 +1962,8 @@ def get_current_job_project_info(name: str, include_images: bool = False) -> dic
         currently running or paused."}`` on every call, even mid-print: the tool reads
         ``gcode_state`` from the job record, which has no such field, so the state is always
         empty and the no-job branch is always taken. The other errors are ``{"error": str}``:
-        ``"Printer '<name>' not connected"`` and ``"Error retrieving current job project info
-        for '<name>': <exception>"``. The intended (currently unreachable) success value is the
+        ``"Printer '<name>' not connected"`` and ``{"error": "Error retrieving current job project info
+        for '<name>': <exception>"}``. The intended (currently unreachable) success value is the
         ``get_project_info`` result for the active job's file and plate plus a ``"gcode_state"``
         key.
 
@@ -2021,7 +2026,7 @@ def refresh_sdcard(name: str, mode: str = "full") -> dict:
         ``"Unknown mode '<mode>'. Must be 'full' or '3mf'."``,
         ``"Failed to retrieve SD card contents"`` (the printer library reported the listing as
         failed, which it does by returning None and clearing both cached trees, so the cache
-        is empty, not merely stale), or ``"Error refreshing SD card on '<name>': <exception>"``.
+        is empty, not merely stale), or ``{"error": "Error refreshing SD card on '<name>': <exception>"}``.
 
     Notes:
         The refresh is synchronous: the updated data is available immediately. It triggers an

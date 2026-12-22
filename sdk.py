@@ -2,9 +2,10 @@
 
 Everything else imports the server class, the resource class and the HTTP app builder from here,
 so the server runs unchanged on mcp 1.26+ and on mcp 2.x. `published()` is the wrapper every tool
-is registered through. It does the three things the move to 2.x needs:
+is registered through. It gives every tool the same three things:
 
-  errors   on 2.x only ToolError text reaches the model, so any other exception becomes one;
+  errors   every failure reaches the caller as {"error": "<reason>"}: a refusal text, a dict whose
+           message repeats the word Error, and an exception all leave in that one shape;
   overlap  on 2.x a plain function runs on a worker thread, so two calls can overlap. Writes to one
            printer take turns. A stop or a pause never waits for its turn;
   log      one line per call: tool, outcome, milliseconds. Never an argument or an error's text.
@@ -14,9 +15,12 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import inspect
 import logging
+import sys
 import threading
 import time
+from pathlib import Path
 
 try:
     from mcp.server.fastmcp import FastMCP as _Server
@@ -29,10 +33,13 @@ except ImportError:
     from mcp.server.mcpserver.resources import FunctionResource
     MCP_MAJOR = 2
 
-__all__ = ["MCP_MAJOR", "FunctionResource", "ToolError", "annotation", "http_app", "input_schema",
+__all__ = ["MCP_MAJOR", "SKILLS_DIR", "FunctionResource", "ToolError", "annotation", "http_app", "input_schema",
            "make_server", "published", "server_version", "write_turn"]
 
 calls = logging.getLogger("bambu-mcp.calls")
+
+# One folder per skill, each with a SKILL.md. A client loads one when it needs it.
+SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 
 # These end or hold a print. They must reach the printer while another write is still running.
 NEVER_WAIT = frozenset({"stop_print", "pause_print"})
@@ -41,8 +48,22 @@ _turns: dict[str, threading.RLock] = {}
 _turns_guard = threading.Lock()
 
 
-def make_server(name: str, instructions: str | None = None, version: str = ""):
-    """The server object, reporting `version` and not the SDK's own."""
+def _skills_extension(folder):
+    """[extension] when this SDK can serve skills, else [] and one line on stderr saying why.
+
+    A skill folder the SDK rejects raises, so a broken skill never ships.
+    """
+    try:
+        from mcp.extensions.skills.server import Skills
+    except ImportError as exc:
+        print(f"bambu-mcp: skills are readable through get_skill only ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return []
+    return [Skills(folder)]
+
+
+def make_server(name: str, instructions: str | None = None, version: str = "", skills=None):
+    """The server object, reporting `version` and not the SDK's own. `skills` is a folder to serve."""
+    extensions = _skills_extension(skills) if skills else []
     if MCP_MAJOR == 1:
         server = _Server(name=name, instructions=instructions)
         if version:
@@ -50,7 +71,8 @@ def make_server(name: str, instructions: str | None = None, version: str = ""):
         return server
     # The SDK logs a refusal's text at INFO, and that text can quote an argument.
     logging.getLogger("mcp.server.mcpserver.server").setLevel(logging.WARNING)
-    return _Server(name=name, instructions=instructions, version=version, subscriptions=False)
+    return _Server(name=name, instructions=instructions, version=version, subscriptions=False,
+                   extensions=extensions)
 
 
 def _either(obj, new: str, old: str):
@@ -97,14 +119,24 @@ def write_turn(tool: str, printer: str):
         yield
 
 
-def _failed(result) -> bool:
-    if isinstance(result, dict):
-        return bool(result.get("error"))
-    return isinstance(result, str) and result.startswith("Error")
+def one_error_shape(result):
+    """`result`, or {"error": "<reason>"} when it is a failure in any older shape."""
+    if isinstance(result, str) and result.startswith(("Error", "Blocked:")):
+        return {"error": result.removeprefix("Error: ")}
+    if isinstance(result, dict) and isinstance(result.get("error"), str):
+        return result | {"error": result["error"].removeprefix("Error: ")}
+    return result
+
+
+def _or_error(kind):
+    """The published return type: what the tool returns, or an error dict."""
+    if kind is inspect.Signature.empty or kind is dict or getattr(kind, "__origin__", None) is dict:
+        return kind
+    return kind | dict
 
 
 def published(fn, *, read_only: bool):
-    """Wrap a tool function for registration; its name, docstring and signature are unchanged."""
+    """Wrap a tool function for registration. Its name, docstring and parameters are unchanged."""
     name = fn.__name__
 
     @functools.wraps(fn)
@@ -116,18 +148,23 @@ def published(fn, *, read_only: bool):
             else:
                 with write_turn(name, str(kwargs.get("name") or (args[0] if args else ""))):
                     result = fn(*args, **kwargs)
-        except ToolError:
-            calls.warning("tool %s refused ms=%d", name, (time.monotonic() - start) * 1000)
-            raise
         except Exception as exc:
             calls.error("tool %s failed (%s) ms=%d", name, type(exc).__name__,
                         (time.monotonic() - start) * 1000)
-            raise ToolError(str(exc)) from exc
+            return {"error": str(exc) or type(exc).__name__}
+        result = one_error_shape(result)
         ms = (time.monotonic() - start) * 1000
-        if _failed(result):
+        if isinstance(result, dict) and result.get("error"):
             calls.warning("tool %s error ms=%d", name, ms)
         else:
             calls.info("tool %s ok ms=%d", name, ms)
         return result
 
+    signature = inspect.signature(fn, eval_str=True)
+    signature = signature.replace(return_annotation=_or_error(signature.return_annotation))
+    call.__signature__ = signature
+    call.__annotations__ = {**{p.name: p.annotation for p in signature.parameters.values()
+                               if p.annotation is not inspect.Parameter.empty}}
+    if signature.return_annotation is not inspect.Signature.empty:
+        call.__annotations__["return"] = signature.return_annotation
     return call

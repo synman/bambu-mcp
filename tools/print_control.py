@@ -30,7 +30,7 @@ def pause_print(name: str, user_permission: bool = False) -> str:
 
     WRITE GUARD: sends a pause command over MQTT that halts the running print job; the printer
     finishes the current move before stopping. With ``user_permission`` unset the tool changes
-    nothing and returns the refusal string naming that consequence.
+    nothing and returns the refusal, ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``pause_print`` is reversible with ``resume_print``; ``stop_print``
     cancels the job and it cannot be resumed. ``send_ams_control_command`` with cmd 'PAUSE'
@@ -41,10 +41,9 @@ def pause_print(name: str, user_permission: bool = False) -> str:
         user_permission: Set to True after the operator approves pausing the print.
 
     Returns:
-        A string. Success: ``"Pause command sent to '<name>'."``. Errors are strings starting
-        with ``"Error"``: the refusal ``"Error: user_permission must be True to perform this
-        action. <consequence>"``, ``"Error: Printer '<name>' not connected."``, or
-        ``"Error pausing '<name>': <exception>"``.
+        Success is a string: ``"Pause command sent to '<name>'."``. Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must be True to perform this
+        action. <consequence>"}``, ``{"error": "Printer '<name>' not connected."}``, or
+        ``{"error": "Error pausing '<name>': <exception>"}``.
     """
     log.debug("pause_print: called for name=%s user_permission=%s", name, user_permission)
     if not user_permission:
@@ -78,7 +77,7 @@ def resume_print(name: str, user_permission: bool = False) -> str:
 
     WRITE GUARD: sends a resume command over MQTT that restarts the paused job, so the toolhead
     starts moving again. With ``user_permission`` unset the tool changes nothing and returns the
-    refusal string naming that consequence.
+    refusal, ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: for AMS-triggered pauses (filament runout stg_cur=6, or an active AMS
     HMS error) use ``send_ams_control_command`` with cmd 'RESUME' instead; it unblocks the AMS
@@ -89,10 +88,9 @@ def resume_print(name: str, user_permission: bool = False) -> str:
         user_permission: Set to True after the operator approves resuming the print.
 
     Returns:
-        A string. Success: ``"Resume command sent to '<name>'."``. Errors are strings starting
-        with ``"Error"``: the refusal ``"Error: user_permission must be True to perform this
-        action. <consequence>"``, ``"Error: Printer '<name>' not connected."``, or
-        ``"Error resuming '<name>': <exception>"``.
+        Success is a string: ``"Resume command sent to '<name>'."``. Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must be True to perform this
+        action. <consequence>"}``, ``{"error": "Printer '<name>' not connected."}``, or
+        ``{"error": "Error resuming '<name>': <exception>"}``.
 
     """
     log.debug("resume_print: called for name=%s user_permission=%s", name, user_permission)
@@ -124,7 +122,7 @@ def stop_print(name: str, user_permission: bool = False) -> str:
 
     WRITE GUARD: sends a stop command over MQTT that cancels the current print job; the print
     cannot be resumed after stopping. With ``user_permission`` unset the tool changes nothing
-    and returns the refusal string naming that consequence.
+    and returns the refusal, ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``stop_print`` ends the whole job permanently; ``pause_print`` holds
     it and ``resume_print`` continues it. ``skip_objects`` cancels only chosen objects and lets
@@ -135,10 +133,9 @@ def stop_print(name: str, user_permission: bool = False) -> str:
         user_permission: Set to True after the operator approves cancelling the print.
 
     Returns:
-        A string. Success: ``"Stop command sent to '<name>'."``. Errors are strings starting
-        with ``"Error"``: the refusal ``"Error: user_permission must be True to perform this
-        action. <consequence>"``, ``"Error: Printer '<name>' not connected."``, or
-        ``"Error stopping '<name>': <exception>"``.
+        Success is a string: ``"Stop command sent to '<name>'."``. Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must be True to perform this
+        action. <consequence>"}``, ``{"error": "Printer '<name>' not connected."}``, or
+        ``{"error": "Error stopping '<name>': <exception>"}``.
     """
     log.debug("stop_print: called for name=%s user_permission=%s", name, user_permission)
     if not user_permission:
@@ -174,7 +171,7 @@ def clear_print_error(
 
     WRITE GUARD: sends two MQTT commands that reset the printer's print_error value and
     acknowledge the error dialog. With ``user_permission`` unset the tool changes nothing and
-    returns the refusal string naming that consequence.
+    returns the refusal, ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``get_hms_errors`` only reads the current HMS errors and the raw
     print_error code and changes nothing; ``clear_print_error`` sends the commands that dismiss
@@ -191,10 +188,10 @@ def clear_print_error(
         user_permission: Set to True after the operator approves clearing the error.
 
     Returns:
-        A string. Success: ``"clear_print_error command sent to '<name>' (print_error=<n>)."``.
-        Errors are strings starting with ``"Error"``: the refusal ``"Error: user_permission must
-        be True to perform this action. <consequence>"``, ``"Error: Printer '<name>' not
-        connected."``, or ``"Error clearing print error on '<name>': <exception>"``.
+        Success is a string: ``"clear_print_error command sent to '<name>' (print_error=<n>)."``.
+        Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must
+        be True to perform this action. <consequence>"}``, ``{"error": "Printer '<name>' not
+        connected."}``, or ``{"error": "Error clearing print error on '<name>': <exception>"}``.
 
     Notes:
         The tool sends TWO commands, matching the protocol BambuStudio uses when dismissing an
@@ -245,7 +242,7 @@ def set_print_speed(
 
     WRITE GUARD: sends a print-speed command over MQTT that changes the printer's speed
     profile (toolhead speed, acceleration, noise and vibration). With ``user_permission`` unset
-    the tool changes nothing and returns the refusal string naming that consequence.
+    the tool changes nothing and returns the refusal, ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``set_print_speed`` sets the overall speed profile (firmware codes
     1-4); ``set_fan_speed`` changes the speed of a single fan and leaves the speed profile as it
@@ -261,11 +258,10 @@ def set_print_speed(
         user_permission: Set to True after the operator approves changing the speed profile.
 
     Returns:
-        A string. Success: ``"Speed level set to '<level>' on '<name>'."``. Errors are strings
-        starting with ``"Error"``: the refusal ``"Error: user_permission must be True to perform
-        this action. <consequence>"``, ``"Error: Printer '<name>' not connected."``,
-        ``"Error: Invalid speed_level '<x>'. Choose from: [...]"``, or ``"Error setting speed on
-        '<name>': <exception>"``.
+        Success is a string: ``"Speed level set to '<level>' on '<name>'."``. Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must be True to perform
+        this action. <consequence>"}``, ``{"error": "Printer '<name>' not connected."}``,
+        ``{"error": "Invalid speed_level '<x>'. Choose from: [...]"}``, or ``{"error": "Error setting speed on
+        '<name>': <exception>"}``.
 
     Notes:
         Sticky preference: before suggesting a speed level, look up the stored value with
@@ -316,7 +312,7 @@ def skip_objects(
     WRITE GUARD: sends a skip-objects command over MQTT; the printhead physically avoids the
     skipped objects for the remainder of the print, and objects cannot be un-skipped once
     skipped in the current print job. With ``user_permission`` unset the tool changes nothing
-    and returns the refusal string naming that consequence.
+    and returns the refusal, ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``skip_objects`` cancels only the listed objects and the job keeps
     running; ``stop_print`` cancels the whole job. ``get_project_info`` supplies the object ids.
@@ -332,11 +328,11 @@ def skip_objects(
         user_permission: Set to True after the operator approves skipping the objects.
 
     Returns:
-        A string. Success: ``"Skip-objects command sent for IDs <list> on '<name>'."``. Errors
-        are strings starting with ``"Error"``: the refusal ``"Error: user_permission must be True
-        to perform this action. <consequence>"``, ``"Error: Printer '<name>' not connected."``,
-        ``"Error: object_list must not be empty."``, or ``"Error skipping objects on '<name>':
-        <exception>"``.
+        Success is a string: ``"Skip-objects command sent for IDs <list> on '<name>'."``. Errors
+        are ``{"error": str}``: the refusal ``{"error": "user_permission must be True
+        to perform this action. <consequence>"}``, ``{"error": "Printer '<name>' not connected."}``,
+        ``{"error": "object_list must not be empty."}``, or ``{"error": "Error skipping objects on '<name>':
+        <exception>"}``.
 
     Notes:
         Only works while a print is actively running (gcode_state="RUNNING").
@@ -378,7 +374,7 @@ def set_print_option(
 
     WRITE GUARD: sends an MQTT command that changes the named option on the printer, which
     changes how the printer reacts to faults, runouts and events. With ``user_permission`` unset
-    the tool changes nothing and returns the refusal string naming that consequence. The printer
+    the tool changes nothing and returns the refusal, ``{"error": str}``, naming that consequence. The printer
     library builds the MQTT payload from a shared, accumulating command template, so each call
     also re-sends every print option set earlier in this server process (and, once auto_recovery
     has been set, its ``option`` field), possibly re-applying a value since changed at the
@@ -420,11 +416,11 @@ def set_print_option(
         user_permission: Set to True after the operator approves changing the option.
 
     Returns:
-        A string. Success: ``"Option '<option>' set to <enabled> on '<name>'."``. Errors are
-        strings starting with ``"Error"``: the refusal ``"Error: user_permission must be True to
-        perform this action. <consequence>"``, ``"Error: Printer '<name>' not connected."``,
-        ``"Error: Unknown option '<option>'. Supported: [...]"``, or ``"Error setting option on
-        '<name>': <exception>"``.
+        Success is a string: ``"Option '<option>' set to <enabled> on '<name>'."``. Errors are
+        ``{"error": str}``: the refusal ``{"error": "user_permission must be True to
+        perform this action. <consequence>"}``, ``{"error": "Printer '<name>' not connected."}``,
+        ``{"error": "Unknown option '<option>'. Supported: [...]"}``, or ``{"error": "Error setting option on
+        '<name>': <exception>"}``.
     """
     log.debug("set_print_option: called for name=%s option=%s enabled=%s user_permission=%s", name, option, enabled, user_permission)
     if not user_permission:
@@ -474,7 +470,7 @@ def send_gcode(
     WRITE GUARD: sends raw G-code that the printer applies immediately to the hardware,
     bypassing all print-job safety checks. Incorrect commands can crash the toolhead, damage the
     printer, or trigger a fault. With ``user_permission`` unset the tool changes nothing and
-    returns the refusal string naming that consequence. It is also blocked during active prints,
+    returns the refusal, ``{"error": str}``, naming that consequence. It is also blocked during active prints,
     judged from the last telemetry this server received: it blocks only when gcode_state reads
     RUNNING or PREPARE, and does NOT block when the state is empty or unreadable (before the
     first status report, or while the MQTT session is paused and the cached state is stale).
@@ -499,12 +495,12 @@ def send_gcode(
         user_permission: Set to True after the operator approves sending the G-code.
 
     Returns:
-        A string. Success: ``"G-code sent to '<name>'."``. Errors are strings: the refusal
-        ``"Error: user_permission must be True to perform this action. <consequence>"``,
-        ``"Error: Printer '<name>' not connected."``, the active-print block ``"Blocked: '<name>'
+        Success is a string: ``"G-code sent to '<name>'."``. Errors are ``{"error": str}``: the refusal
+        ``{"error": "user_permission must be True to perform this action. <consequence>"}``,
+        ``{"error": "Printer '<name>' not connected."}``, the active-print block, ``{"error": "Blocked: '<name>'
         is currently <RUNNING|PREPARE>. send_gcode is not safe while a print is active. Wait for
-        the print to finish, pause it first, or cancel it."``, or ``"Error sending G-code to
-        '<name>': <exception>"``.
+        the print to finish, pause it first, or cancel it."}``, or ``{"error": "Error sending G-code to
+        '<name>': <exception>"}``.
     """
     log.debug("send_gcode: called for name=%s gcode=%r user_permission=%s", name, gcode, user_permission)
     if not user_permission:
@@ -537,15 +533,15 @@ def select_extrusion_calibration(
     """
     Select an extrusion calibration profile for a specific filament spool.
 
-    WHEN to use: switch which saved extrusion (flow) calibration profile a filament slot uses,
+    WHEN to use: switch which saved extrusion (K, pressure advance) calibration profile a filament slot uses,
     typically when the printer is idle and a spool has more than one saved profile.
 
     WRITE GUARD: sends an MQTT command that selects which saved extrusion (k-factor, flow
     dynamics) calibration profile the printer uses for the chosen tray.
     There is no active-print guard: using this tool while a print is active (gcode_state
-    RUNNING/PREPARE) may interfere with the active job's flow settings, so prefer calling it only
+    RUNNING/PREPARE) may interfere with the active job's K value, so prefer calling it only
     when the printer is idle. With ``user_permission`` unset the tool changes nothing and returns
-    the refusal string naming that consequence.
+    the refusal, ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``select_extrusion_calibration`` picks among saved calibration
     profiles only; ``set_ams_filament_setting`` changes the slot's filament identity fields, and
@@ -572,23 +568,23 @@ def select_extrusion_calibration(
         user_permission: Set to True after the operator approves changing the calibration.
 
     Returns:
-        A string. Success: ``"Extrusion calibration profile selected for tray_id <n>
-        (cali_idx=<m>) on '<name>'."``. Errors are strings starting with ``"Error"``: the refusal
-        ``"Error: user_permission must be True to perform this action. <consequence>"``,
-        ``"Error: Printer '<name>' not connected."``, or ``"Error selecting extrusion calibration
-        profile on '<name>': <exception>"``.
+        Success is a string: ``"Extrusion calibration profile selected for tray_id <n>
+        (cali_idx=<m>) on '<name>'."``. Errors are ``{"error": str}``: the refusal
+        ``{"error": "user_permission must be True to perform this action. <consequence>"}``,
+        ``{"error": "Printer '<name>' not connected."}``, or ``{"error": "Error selecting extrusion calibration
+        profile on '<name>': <exception>"}``.
 
     Notes:
         Bambu printers can store multiple extrusion calibration profiles per filament slot.
-        Extrusion calibration (also called flow calibration) tunes the amount of filament pushed
-        through the nozzle so the printed lines match the intended dimensions. The refusal string
-        describes the change as altering the flow rate applied to the filament.
+        The profile selected here is the K (pressure advance, flow dynamics) value, which times the
+        extrusion pressure at speed changes. It is not the flow ratio or flow rate, which this tool
+        does not change.
     """
     log.debug("select_extrusion_calibration: called for name=%s tray_id=%s cali_idx=%s user_permission=%s", name, tray_id, cali_idx, user_permission)
     if not user_permission:
         return _permission_denied(
             "This would change the extrusion calibration profile the printer uses for the "
-            "chosen filament tray, which changes the flow rate applied to that filament."
+            "chosen filament tray, which changes the K (pressure advance) value used for that filament."
         )
     printer = session_manager.get_printer(name)
     if printer is None:

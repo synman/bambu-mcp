@@ -51,6 +51,8 @@ SERVING = (
     "user_prefs.py",
     "tools/*.py",
     "camera/*.py",
+    "photo/*.py",
+    "skills/*",
     "prompts/*.py",
     "resources/*.py",
 )

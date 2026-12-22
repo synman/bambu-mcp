@@ -50,7 +50,7 @@ def discover_printers(timeout_seconds: int = 15) -> dict:
         must be obtained from the printer's own LAN settings (Network > LAN > Access Code). After
         discovery, use ``add_printer(name, ip, serial, access_code, user_permission=True)`` once
         the operator has approved it; without ``user_permission`` the call changes nothing and
-        returns a refusal string. The ``note`` string in the result still shows the four-argument
+        returns ``{"error": str}``. The ``note`` string in the result still shows the four-argument
         form without ``user_permission``.
     """
     log.debug("discover_printers: called timeout=%d", timeout_seconds)

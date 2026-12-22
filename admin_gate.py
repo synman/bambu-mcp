@@ -6,7 +6,7 @@ sends the token itself as `Authorization: Bearer <token>`.
   MCP mount   every tool call needs the token, reads too: they return logs and the printers' addresses.
   REST        every write, and the reads in REST_PRIVATE. Other reads stay open, so a browser can
               show a chart, a camera still or a plate image from a plain link.
-  /healthz    open.
+  /healthz    open. 200 when the MCP mount and the REST API both answer, 503 when REST does not.
 
 With no hash set the server listens on this machine only, and nothing is gated, as before.
 `check_exposure` refuses a wider listen address without a hash.
@@ -15,6 +15,7 @@ A refusal is HTTP 403 with no WWW-Authenticate header. A 401 would send a client
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -71,15 +72,18 @@ class McpGate:
     A body that does not parse, or a batch, counts as a tool call: what cannot be read is refused.
     """
 
-    def __init__(self, app, version: str):
+    def __init__(self, app, version: str, rest_ok):
         self.app = app
         self.version = version
+        self.rest_ok = rest_ok  # blocking callable: does the REST API answer?
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         if scope["path"] == "/healthz":
-            return await _reply(send, 200, {"status": "ok", "version": self.version})
+            up = await asyncio.to_thread(self.rest_ok)
+            return await _reply(send, 200 if up else 503, {
+                "status": "ok" if up else "error", "rest": "ok" if up else "down", "version": self.version})
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
         if scope["method"] != "POST" or allowed(headers.get("authorization")):
             return await self.app(scope, receive, send)

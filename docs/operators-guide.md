@@ -314,7 +314,8 @@ The server runs on mcp 1.26 and on mcp 2.x. `sdk.py` is the only file that knows
 With a token set, every MCP tool call needs `Authorization: Bearer <token>`, and so do every REST
 write, `/api/dump_log`, `/api/upload_file_to_host` and `/api/download_file_from_printer`. A refusal is
 HTTP 403. Other REST reads and the camera pages stay open. The server will not start on a wider
-address without a token. `GET /healthz` is open and answers even when a printer is off.
+address without a token. `GET /healthz` is open and answers even when a printer is
+off. It returns 200 with `"rest": "ok"`, or 503 with `"rest": "down"` when the REST API does not answer.
 
 Writes to one printer run one at a time. `stop_print` and `pause_print` never wait.
 Each tool call writes one `bambu-mcp.calls` line to the log: tool, outcome, milliseconds.
@@ -324,7 +325,8 @@ printers first, or each printer holds two sessions. Copy the state folder, and p
 as a container secret through `BAMBU_MCP_SECRETS_KEY_FILE`. A wrong key is refused on the next
 save, so the store is not lost. An updater that recreates the container without its secrets breaks
 the start, so recreate it through compose. `upload_file` and `download_file` paths are
-paths inside the container; send a file with `POST /api/upload_file_to_host` first.
+paths inside the container. To send a file from another machine, `POST /api/upload_file_to_host`,
+then `POST /api/upload_file_to_printer` with `src=<that file name>` and `dest=<remote path>`.
 
 ---
 

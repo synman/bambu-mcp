@@ -116,6 +116,7 @@ def test_serving_patterns_each_match_something():
     gate = _gate()
     files = _python_files()
     assert len(files) > 30, "tree walk found too little to pin anything"
+    files += [p.relative_to(ROOT).as_posix() for p in (ROOT / "skills").rglob("*.md")]
     dead = [pat for pat in gate.SERVING if not any(_match(f, pat) for f in files)]
     assert not dead, f"SERVING patterns that match no file: {dead}"
 

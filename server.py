@@ -122,16 +122,23 @@ def _cycle_bpm_log_level() -> None:
 # ── MCP server ─────────────────────────────────────────────────────────────
 # Version of record. Bumped by hand with every change to a serving file; hooks/version_bump_gate.py
 # blocks a commit that skips it, and pyproject.toml must read the same string (test_version.py).
-__version__ = "1.4.1"
+__version__ = "1.5.0"
 
 mcp = sdk.make_server(
     "bambu-mcp",
     instructions=(
-        "Bambu Lab MCP server. Manages Bambu Lab 3D printers via direct MQTT sessions. "
-        "All knowledge about printer protocols, enums, and behavioral rules is baked in. "
-        "Use the bambu_system_context prompt to load full context before any printer work."
+        "Bambu Lab 3D printers over the LAN: state, prints, filament, climate, files, camera and calibration. "
+        "Search for these tools for any question about, or change to, a Bambu printer or its job.\n"
+        "Every tool that changes a printer needs user_permission=True, set only after the user approves that exact "
+        "action. Every failure inside a tool comes back as {\"error\": \"<reason>\"}.\n"
+        "Skills, load the one that fits before you start: printing (start and control a print), printer-state (job, "
+        "stages, faults, pauses, temperatures), filament (AMS, spools, drying, K values, nozzles), print-watch (is the "
+        "print failing, detectors, alerts), camera-and-charts (snapshots, streams, dashboards), flow-tile-judge (flow "
+        "calibration tiles and max flow tower from a photo), raw-commands (G-code, MQTT, protocol and enum facts).\n"
+        "If a skill does not load, call get_skill(name), or read skill://<name>/SKILL.md as a resource."
     ),
     version=__version__,
+    skills=sdk.SKILLS_DIR,
 )
 
 # ── Register tools ─────────────────────────────────────────────────────────────
@@ -327,7 +334,9 @@ def _http_app(host: str, port: int):
         allowed_hosts=names,
         allowed_origins=[f"{scheme}://{n}" for n in names for scheme in ("http", "https")],
     )
-    return admin_gate.McpGate(sdk.http_app(mcp, host=host, port=port, security=security), __version__)
+    import api_server
+    return admin_gate.McpGate(sdk.http_app(mcp, host=host, port=port, security=security), __version__,
+                              rest_ok=api_server.is_answering)
 
 
 def _serve_http(host: str, port: int) -> None:

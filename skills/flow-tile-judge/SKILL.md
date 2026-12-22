@@ -1,0 +1,134 @@
+---
+name: flow-tile-judge
+description: Judge filament flow calibration prints from a photo taken by any camera, a phone or the printer's own. Two jobs. Flow rate (flow ratio, extrusion multiplier) tiles, coarse or fine pass, turned into a new flow ratio. And the max volumetric speed (max flow) tower, turned into a speed limit. Use when a user prints or photographs either one, or asks "which tile is best", "look at my flow tiles", "under or over extruded", "5 feels the smoothest", "what flow ratio do I set", "why was my photo refused", "where does the tower break", "what max volumetric speed do I set". Not for K value or pressure advance lines, temperature towers or a finished part.
+---
+
+# Flow tiles and the max flow tower
+
+**Touch decides.** Bambu's own test for tiles is the smoothest one to the fingertip. A photo is a stand-in: it narrows the
+choice, and on dark filament it can name a likely winner. When touch and photo disagree, touch wins, and you say so.
+
+| Tool | What it does |
+|---|---|
+| `judge_flow_tiles` | grades the photo, scores the tiles it can, works out the new ratio, builds a report page |
+| `judge_flow_tower` | turns the layer where the wall breaks into a limit, builds a report page |
+| `capture_photo` | averages a burst from the printer's camera into one still, sends nothing to the printer |
+
+For the tower, read `references/max-flow-tower.md` now. The rest of this page is about tiles.
+
+## 1. Get one photo
+
+Any camera works. The server grades the picture, not the device.
+
+- **A phone or other camera:** POST the file to `/api/upload_file_to_host` (form field `myFile`), then use the file name it
+  returns. That route is a write, so it needs the user's go-ahead and, on a shared server, the admin token.
+- **The printer's camera:** `capture_photo(name)`. It costs no hands but sees less: read `references/printer-camera.md`.
+
+What makes a photo pass, for whoever takes it:
+
+| Do | Why |
+|---|---|
+| All tiles in one frame | light differs too much between shots to compare across two |
+| Straight above, tiles filling the frame | a tilted tile loses pixels on its short side |
+| One low lamp from one side, no flash, no sun | side light puts seams in shade, flash and daylight wash them out |
+| Move the lamp until no tile has a white patch | a tile that is blown out cannot be scored |
+| Hold still, tap to focus on a tile | blur of half a printed line destroys the order |
+
+## 2. Label and box every tile
+
+Look at the full-size picture, or have a helper that can see images do it. For each tile you need the signed digit on its tab
+and a box around the **whole raised face, without the tab**, in full-size pixels after the picture is turned upright. The face is a 40
+x 20 mm rectangle and the tab sticks out of the middle of one long side, so a face seen from straight above is twice as long as wide. Use
+`[left, top, right, bottom]`, or four `[x, y]` corners when the tile looks tilted. A box around part of a face gives a wrong size and tilt.
+
+Read each label from a zoomed, upright crop of its tab. The minus sign is fused to the digit, and one missed sign flips the
+answer from under to over. A plus tile carries no sign, so a bare `10` means +10. Then check the set:
+
+- **Coarse pass:** nine tiles, -20 to 20 in steps of 5, each once.
+- **Fine pass:** ten tiles, -9 to 0, each once.
+- A photo of only some tiles is fine: give those, and say which were not in it.
+
+A set that fits is not proof: with every sign flipped the coarse plate still looks orderly. Read the sign on both the 20 and the
+-20 tab. The slicer's plate, seen from its front, puts 20, 15, 10 in the back row, 5, 0, -5 in the middle and -20, -15, -10 in front, left to right.
+The photo may be turned. If a label stays unreadable, ask. Never guess it.
+
+## 3. Judge
+
+`judge_flow_tiles(photo, {"-5": [674, 333, 1334, 663], "0": [...]}, nozzle_mm=0.4, touch_pick="", old_ratio=0.98, filament="black PLA")`
+
+Pass the real `nozzle_mm`: it sets how wide a printed line is, and so whether the photo is sharp and large enough.
+
+### The grade
+
+| `grade` | You may say | You may not say |
+|---|---|---|
+| `full` | which tile `leads`, or, when `leads` is null, the set in `cannot_separate` | that one tile of a tied set beats another |
+| `narrow` | which tiles are `more_open` (less smooth), and the set it is between | any single winner |
+| `refused` | what to change in the next photo | anything about the tiles |
+
+`checks` says why, one row each. The first three decide between full and narrow. The last three are cautions.
+
+| Check | Full read needs | If it is weak |
+|---|---|---|
+| size | 4 pixels per printed line | get closer, or use a better camera |
+| sharpness | line detail of 0.3 | focus, hold still, use more light |
+| contrast | dark seams over 10% of the most open tile | normal on white or light filament: go to touch |
+| glare and dark | every tile usable | see `left_out`, then move the lamp |
+| even light | brightest tile within 3 times the darkest | trust small gaps less |
+| tilt | both sides of the face seen at scales within 2 times of each other | shoot from straight above, or fix the boxes |
+
+One tile alone is left out, with its reason, when over 2% of it is blown out, it is too dark to show a seam, or it has under 1
+pixel per printed line. Under two usable tiles, the photo is refused. **If a left-out tile sits next to the best ones, the
+photo did not test it.** Say that, since it may be the real winner.
+
+### The score
+
+Lower is more closed. `dark share` is the share of a tile sitting in dark seams. It only ranks tiles where seams go dark, so it is
+used on a full grade. `roughness` is how much the brightness varies after the lamp's fall-off is divided out. It works on any
+colour but only finds clearly open tiles: on white filament a closed tile and a slightly open one read the same.
+
+- **Neither score sees too much flow.** A too-high tile can look just as closed, or closer to perfect. Only a fingertip finds
+  the ridges. For tiles above the pick, say the photo cannot settle it.
+- **`more_open` means less smooth, not under.** A tile above the pick can land there from the shadows of ridges or blobs. You may say
+  what you see on it by eye, as your own reading. The tiles below the pick that land there are under.
+- **A pick at the top of the range** means a higher flow was not tried. On the fine pass that is normal at `0`.
+- Score raw pictures only. A contrast stretch per tile changes the order.
+- Two photos of the same print are repeats. Judge each alone and see whether they agree.
+
+## 4. Get the touch pick
+
+Ask one short question: which tile feels smoothest in the middle? Skip it if they already said. Then call the tool again with
+`touch_pick`, so the page and the ratio follow the finger. Until then `provisional` is true, and you call the pick provisional. If
+they cannot tell two neighbours apart, take the higher flow.
+
+## 5. The ratio
+
+New ratio = old ratio x (100 + digit) / 100. Old 0.98 and pick `5` gives 1.029. `new_ratio` holds it when you pass `old_ratio`.
+
+- After the **coarse** pass it is the starting ratio for the fine pass.
+- After the **fine** pass the digit applies to the ratio the fine pass ran with. A pick of `0` keeps it.
+
+The old ratio is in the slicer's filament preset. No tool here reads it. Without it, answer "old x 1.05". Saving the preset is
+the user's job.
+
+## 6. Tell the user
+
+Link `report_url` (null when the server cannot serve links, then give `report_path`, a file on the server): it shows the photo with each tile outlined, close-ups under one shared brightness, the scores and the checks.
+Keep the message short: the pick or the set it is between, whether a finger confirmed it, any tile left out, and the new ratio.
+
+## When a call fails
+
+| `error` says | Do |
+|---|---|
+| no file named ... | capture or upload first, then pass the bare file name, not a path |
+| not a picture this server can read | send a JPEG or PNG, since some phone formats are not supported |
+| not inside the ... photo | the box is from a resized or unturned copy: use full-size upright pixels |
+| corners do not go around the face | list them in order around the tile |
+| touch_pick ... is not one of the tiles | pass a label you also gave in `tiles` |
+
+## How far to trust it
+
+The limits come from phone photos of black matte PLA and white ABS and a chamber camera series, on one two-nozzle printer with a 0.6
+mm nozzle. On the black PLA photos the lead matched the fingertip on the coarse pass and tied with it on the fine pass. On white
+ABS no photo named a winner. So treat the first run on a new filament as a test of the score too, and calibrate the filament
+you will really use, since a different colour can need a different flow.

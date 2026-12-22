@@ -358,6 +358,7 @@ def get_stream_url(name: str) -> dict:
     Returns:
         ``{"protocol": "rtsps" | "tcp_tls" | "none", "rtsps_url": str | None, "local_mjpeg_url": str | None, "streaming": bool}``.
         ``rtsps_url`` is set only for RTSPS printers (X1/H2D) with the password redacted (``rtsps://user:****@host``), otherwise null; ``local_mjpeg_url`` is the local stream page's URL (the key keeps its MJPEG-era name), null when no stream server is running; ``streaming`` is True when one is.
+        The password in ``rtsps_url`` is masked; the caller supplies the access code.
         Errors are dicts: ``{"error": "Printer '<name>' not connected"}`` when the printer is not registered, or ``{"error": "not_connected", "detail": "Printer hostname is not set"}`` when it has no hostname.
     """
     log.debug("get_stream_url: called for %s", name)

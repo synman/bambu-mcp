@@ -1603,6 +1603,52 @@ def test_the_next_jobs_own_analysis_after_a_race_is_stored_normally():
             job_analyzer._references.pop(name, None)
 
 
+def test_the_picture_colours_match_the_per_pixel_formula_and_stay_fast():
+    """The colour maps work on whole pictures. Each pixel must equal the scalar formula written out here."""
+    import io
+    import time
+
+    import numpy as np
+    from PIL import Image
+
+    from camera import job_analyzer as ja
+
+    def lerp(a, b, t):
+        return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+    def bright(v):
+        return lerp(ja.C_DIM, ja.C_HOT, v * 2) if v < 0.5 else lerp(ja.C_HOT, ja.C_CRIT, (v - 0.5) * 2)
+
+    def diff(v):
+        return lerp(ja.C_DIM, ja.C_INFO if v < 0 else ja.C_CRIT, min(1.0, abs(v)))
+
+    for v in (0.0, 0.2, 0.4999, 0.5, 0.77, 1.0):
+        assert tuple(ja._brightness_ramp(np.array([v]))[0]) == bright(v), v
+    for v in (-3.0, -1.0, -0.3, 0.0, 0.3, 1.0, 3.0):
+        assert tuple(ja._diff_ramp(np.array([v]))[0]) == diff(v), v
+
+    rng = np.random.default_rng(0)
+    now, ref = (rng.integers(0, 256, (120, 200, 3), dtype=np.uint8) for _ in range(2))
+    now[:40], ref[:40] = 250, 3    # a large rise, a large fall and no change
+    now[40:60], ref[40:60] = 3, 250
+    ref[60:70] = now[60:70]
+    delta = now.astype(np.int16) - ref.astype(np.int16)
+    mag, sign = np.abs(delta).mean(axis=2).astype(np.float32) / 255.0, delta.mean(axis=2)
+    want = np.zeros((120, 200, 3), np.uint8)
+    for y in range(120):
+        for x in range(200):
+            m, d = float(mag[y, x]), float(sign[y, x]) / 255.0
+            want[y, x] = [min(255, max(0, int(c * m * 3.0 + (1 - m * 3.0) * ja.C_DIM[i]))) for i, c in enumerate(diff(d * m * 3.0))]
+    got = np.array(Image.open(io.BytesIO(ja._build_diff_png(now, ref, 200, 120, 200, 120, None))))
+    assert (got[30:] == want[30:]).all(), "the change map moved"   # the text sits in the top rows
+
+    big, moved = (rng.integers(0, 256, (1080, 1680, 3), dtype=np.uint8) for _ in range(2))
+    start = time.process_time()
+    ja._build_diff_png(big, moved, 1680, 1080, 320, 180, None)
+    ja._build_heat_png(big, 1680, 1080, 320, 180, 0.1, "clean", 0.1)
+    assert time.process_time() - start < 3, "a picture is coloured one pixel at a time again"
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

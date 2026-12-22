@@ -11,7 +11,7 @@ log = logging.getLogger(__name__)
 from notifications import notifications as _notifications
 
 
-def get_pending_alerts(name: str, clear: bool = True) -> list[dict]:
+def get_pending_alerts(name: str, clear: bool = True) -> list[dict] | dict:
     """Return the queued state-change alerts for the named printer.
 
     WHEN to use: poll for high-visibility transitions (job started, finished, failed, paused or
@@ -32,7 +32,7 @@ def get_pending_alerts(name: str, clear: bool = True) -> list[dict]:
     Returns:
         A list of alert dicts. An empty list means nothing is queued: no new transitions, or
         another consumer drained the queue first (see Notes). If the printer is not
-        connected, a one-element list ``[{"error": "Printer '<name>' not connected"}]``.
+        connected, ``{"error": "Printer '<name>' not connected"}``.
 
         Each alert dict has:
           type      -- alert type key. One of: job_started, job_finished, job_failed,
@@ -111,5 +111,5 @@ def get_pending_alerts(name: str, clear: bool = True) -> list[dict]:
     from session_manager import session_manager
     printer = session_manager.get_printer(name)
     if printer is None:
-        return [{"error": f"Printer '{name}' not connected"}]
+        return {"error": f"Printer '{name}' not connected"}
     return _notifications.get_pending(name, clear=clear)

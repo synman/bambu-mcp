@@ -71,6 +71,8 @@ CATEGORIES = {
     "tools.notifications": ("notifications", "Alerts"),
     "tools.url_factory": ("snapshots", "Snapshots & Monitoring Data"),
     "tools.charts": ("charts", "Charts"),
+    "tools.calibration_photos": ("calibration-photos", "Calibration Photos"),
+    "tools.skills": ("skills", "Skills"),
 }
 
 SECTION_RE = re.compile(r"^(Args|Returns|Notes|Raises|Examples?):\s*$")

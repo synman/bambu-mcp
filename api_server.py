@@ -252,7 +252,7 @@ _ROUTE_PARAM_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("print_3mf",                       "tl"):          "Record a timelapse of the print.",
     ("skip_objects",                    "objects"):     "Comma-separated list of object identify_id values to skip.",
     # ── Spool / AMS ────────────────────────────────────────────────────────────
-    ("set_spool_details",               "tray_id"):       "Absolute tray ID: ams_unit_index × 4 + slot (0–3). External spool: 254 (single-nozzle printer, or the left holder of a dual-nozzle printer) or 255 (right holder).",
+    ("set_spool_details",               "tray_id"):       "Absolute tray ID: ams_id × 4 + slot (0–3), or ams_id (128 and up) for AMS HT. External spool: 254 (single-nozzle printer, or the left holder of a dual-nozzle printer) or 255 (right holder).",
     ("set_spool_details",               "tray_info_idx"): "Bambu filament catalog ID (e.g. GFA00). Use 'no_filament' to clear.",
     ("set_spool_details",               "tray_id_name"):  "Filament brand/product name label.",
     ("set_spool_details",               "tray_type"):     "Filament type string (e.g. PLA, PETG, ABS).",
@@ -309,7 +309,7 @@ _ROUTE_PARAM_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("clear_print_error",              "print_error"): "Integer error code to clear. Pass 0 to clear any active error.",
     ("clear_print_error",              "subtask_id"):  "Subtask ID of the failed job (from get_job_info). Pass empty string if not known.",
     # ── Extrusion calibration ──────────────────────────────────────────────────
-    ("select_extrusion_calibration",   "tray_id"):     "Absolute tray ID: ams_unit_index × 4 + slot (0–3). External spool: 254 (single-nozzle printer, or the left holder of a dual-nozzle printer) or 255 (right holder).",
+    ("select_extrusion_calibration",   "tray_id"):     "Absolute tray ID: ams_id × 4 + slot (0–3), or ams_id (128 and up) for AMS HT. External spool: 254 (single-nozzle printer, or the left holder of a dual-nozzle printer) or 255 (right holder).",
     ("select_extrusion_calibration",   "cali_idx"):    "Calibration profile index to activate. Use -1 for automatic best-match.",
     # ── AMS dryer ─────────────────────────────────────────────────────────────
     ("turn_on_ams_dryer",              "ams_id"):      "Internal AMS unit ID (chip_id). AMS 2 Pro starts at 0; AMS HT starts at 128.",
@@ -728,9 +728,9 @@ _ROUTE_EXAMPLES: dict[str, dict] = {
             "api_port": 49153,
             "api_url": "http://localhost:49153/api",
             "pool_start": 49152,
-            "pool_end": 49251,
-            "pool_size": 100,
-            "pool_available": 98,
+            "pool_end": 49351,
+            "pool_size": 200,
+            "pool_available": 198,
             "pool_claimed": [49153, 49154],
             "stream_count": 1,
             "streams": {"H2D": {"port": 49154, "url": "http://localhost:49154/"}},
@@ -2216,7 +2216,7 @@ def _build_app():
 
         ⚠️ WRITE OPERATION — requires explicit user confirmation before calling.
 
-        tray_id encoding: ams_unit_index × 4 + slot (0–3). External spool: 254 (single-nozzle printer, or the left holder of a dual-nozzle printer) or 255 (right holder).
+        tray_id encoding: ams_id × 4 + slot (0–3), or ams_id (128 and up) for AMS HT. External spool: 254 (single-nozzle printer, or the left holder of a dual-nozzle printer) or 255 (right holder).
         cali_idx = -1 to auto-select the best matching profile for the loaded filament.
         """
         log.debug("select_extrusion_calibration: called")
@@ -2670,7 +2670,7 @@ def _build_app():
             api_port       — TCP port the REST API is currently bound to
             api_url        — convenience base URL: http://localhost:{api_port}/api
             pool_start     — first port in the shared ephemeral pool (default 49152)
-            pool_end       — last port in the shared ephemeral pool inclusive (default 49251)
+            pool_end       — last port in the shared ephemeral pool inclusive (default 49351)
             pool_size      — total number of ports in the pool
             pool_available — number of unclaimed ports remaining
             pool_claimed   — sorted list of all currently claimed port numbers (API + camera stream servers and relays)
@@ -3157,6 +3157,12 @@ def _build_app():
                 ), HTTPStatus.BAD_REQUEST
             from tools.charts import render_charts_html
             html = render_charts_html(printer_name)
+            if isinstance(html, dict):
+                return Response(
+                    "<html><body style='background:#0d1117;color:#ff7b72;font-family:sans-serif;padding:40px'>"
+                    "<h2>No telemetry for that printer yet</h2></body></html>",
+                    mimetype="text/html",
+                ), HTTPStatus.BAD_REQUEST
             return Response(html, mimetype="text/html")
         except Exception as e:
             log.error("charts_route: error: %s", e, exc_info=True)
@@ -3240,6 +3246,26 @@ def _unregister_mdns() -> None:
         _zc_info = None
 
 
+def is_answering() -> bool:
+    """True when the REST API is up: its thread is alive and it answers, or is busy with one long request.
+
+    It serves one request at a time, so a slow file transfer must not read as a dead server.
+    """
+    import urllib.error
+    import urllib.request
+    if not _port or not is_running():
+        return False
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{_port}/api/server_info", timeout=2) as resp:
+            return resp.status == 200
+    except urllib.error.URLError as exc:
+        return isinstance(exc.reason, TimeoutError)
+    except TimeoutError:
+        return True
+    except OSError:
+        return False
+
+
 def start(port: int | None = None, log_level_setter=None) -> int:
     """
     Start the bambu-mcp-api HTTP server in a background non-daemon thread.
@@ -3269,7 +3295,7 @@ def start(port: int | None = None, log_level_setter=None) -> int:
 
     Raises:
         RuntimeError: If Flask is unavailable or the app fails to build.
-        OSError: If the port pool is exhausted (all 100 pool ports are in use).
+        OSError: If the port pool is exhausted (every pool port is in use).
     """
     global _flask_app, _server_thread, _werkzeug_server, _port, _log_level_setter
     if log_level_setter is not None:

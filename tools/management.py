@@ -83,7 +83,7 @@ def add_printer(
     replaces the existing one: the old MQTT session is stopped first, so it is a restart with no
     orphaned client, but telemetry and control are briefly interrupted (an active print is not
     cancelled). With ``user_permission`` unset the tool changes nothing (no credential is saved,
-    no session is started) and returns the refusal string naming that consequence.
+    no session is started) and returns the refusal, ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``add_printer`` writes all three credentials and starts a session.
     ``update_printer_credentials`` changes only the fields you pass for an already-configured
@@ -104,13 +104,13 @@ def add_printer(
             printer and overwriting any credentials already stored under ``name``.
 
     Returns:
-        A ``str`` in every case, never a dict. Success: ``"Printer '<name>' added and session
-        started."``. Errors: ``"Error saving credentials for '<name>': <detail>"`` when the
-        credential store write fails; ``"Credentials saved for '<name>' but session failed to
-        start: <detail>"`` when the credentials were saved but the session could not start (no
+        Success is a ``str``: ``"Printer '<name>' added and session
+        started."``. Errors: ``{"error": "Error saving credentials for '<name>': <detail>"}`` when the
+        credential store write fails. ``{"error": "Credentials saved for '<name>' but session failed to
+        start: <detail>"}`` when the credentials were saved but the session could not start (no
         session is left registered for the name, so a printer that had one has none now).
-        Refused (``user_permission`` False): ``"Error: user_permission must be True to perform this
-        action. <consequence>"``.
+        Refused (``user_permission`` False): ``{"error": "user_permission must be True to perform this
+        action. <consequence>"}``.
 
     Notes:
         The success string means a session was launched, not that the printer is reachable: an
@@ -142,7 +142,7 @@ def add_printer(
         return f"Printer '{name}' added and session started."
     except Exception as e:
         log.error("add_printer: session failed to start for %s: %s", name, e, exc_info=True)
-        return f"Credentials saved for '{name}' but session failed to start: {e}"
+        return f"Error: Credentials saved for '{name}' but session failed to start: {e}"
 
 
 def remove_printer(name: str, user_permission: bool = False) -> str:
@@ -155,7 +155,7 @@ def remove_printer(name: str, user_permission: bool = False) -> str:
     WRITE GUARD: stops the printer's MQTT session and permanently deletes its stored ip, serial
     and access_code and its entry in the configured printer list; re-adding it later needs all
     three values again. The physical printer is not affected. With ``user_permission`` unset the
-    tool changes nothing and returns the refusal string naming that consequence (checked before
+    tool changes nothing and returns the refusal, ``{"error": str}``, naming that consequence (checked before
     anything else, so it is returned even for a name that is not configured). A name that is not
     configured is also refused with nothing stopped or deleted.
 
@@ -169,11 +169,10 @@ def remove_printer(name: str, user_permission: bool = False) -> str:
             deleting this printer's stored credentials.
 
     Returns:
-        A ``str`` in every case, never a dict. Success: ``"Printer '<name>' removed and credentials
-        deleted."``. Errors: ``"Error: Printer '<name>' is not configured."`` when ``name`` has no
-        configuration (nothing is stopped or deleted); ``"Session stopped for '<name>' but error
-        deleting credentials: <detail>"``. Refused (``user_permission`` False): ``"Error:
-        user_permission must be True to perform this action. <consequence>"``.
+        Success is a ``str``: ``"Printer '<name>' removed and credentials
+        deleted."``. Errors: ``{"error": "Printer '<name>' is not configured."}`` when ``name`` has no
+        configuration (nothing is stopped or deleted). ``{"error": "Session stopped for '<name>' but error
+        deleting credentials: <detail>"}``. Refused (``user_permission`` False): ``{"error": "user_permission must be True to perform this action. <consequence>"}``.
 
     Notes:
         Only the MQTT session is stopped. A running camera stream is left running (it
@@ -199,7 +198,7 @@ def remove_printer(name: str, user_permission: bool = False) -> str:
         return f"Printer '{name}' removed and credentials deleted."
     except Exception as e:
         log.error("remove_printer: error deleting credentials for %s: %s", name, e, exc_info=True)
-        return f"Session stopped for '{name}' but error deleting credentials: {e}"
+        return f"Error: Session stopped for '{name}' but error deleting credentials: {e}"
 
 
 def update_printer_credentials(
@@ -219,8 +218,8 @@ def update_printer_credentials(
     (omitted fields keep their current values) and restarts the printer's MQTT session so the new
     values take effect. A restart does NOT cancel an active print: the printer keeps printing
     autonomously while the session reconnects, but telemetry and control are unavailable until
-    it does. With ``user_permission`` unset the tool changes nothing and returns the refusal
-    string naming that consequence.
+    it does. With ``user_permission`` unset the tool changes nothing and returns the refusal,
+    ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``update_printer_credentials`` edits selected fields of a printer that
     already has complete credentials. ``add_printer`` writes all three credentials from scratch
@@ -235,17 +234,17 @@ def update_printer_credentials(
             printer's stored credentials and restarting its session.
 
     Returns:
-        A ``str`` in every case, never a dict. Success: ``"Credentials updated and session
+        Success is a ``str``: ``"Credentials updated and session
         restarted for '<name>'."`` (the old session was stopped and a new one launched; this does
         not confirm the new credentials authenticate or the printer is reachable). Errors:
-        ``"Error: <detail>"`` when the printer has no complete
-        stored credentials (not configured); ``"Error updating credentials for '<name>': <detail>"``
-        when the credential store write fails; ``"Credentials updated for '<name>' but session
-        restart failed: <detail>"`` when the credentials were saved but launching the session
+        ``{"error": "<detail>"}`` when the printer has no complete
+        stored credentials (not configured); ``{"error": "Error updating credentials for '<name>': <detail>"}``
+        when the credential store write fails. ``{"error": "Credentials updated for '<name>' but session
+        restart failed: <detail>"}`` when the credentials were saved but launching the session
         raised (credential lookup, session construction or session start failure; an unreachable
         ip does not); no session is left registered then.
-        Refused (``user_permission`` False): ``"Error: user_permission must be True to perform this
-        action. <consequence>"``.
+        Refused (``user_permission`` False): ``{"error": "user_permission must be True to perform this
+        action. <consequence>"}``.
 
     Notes:
         An unreachable ip leaves the new session in QUIT with no automatic retry and still returns
@@ -285,7 +284,7 @@ def update_printer_credentials(
         return f"Credentials updated and session restarted for '{name}'."
     except Exception as e:
         log.error("update_printer_credentials: session restart failed for %s: %s", name, e, exc_info=True)
-        return f"Credentials updated for '{name}' but session restart failed: {e}"
+        return f"Error: Credentials updated for '{name}' but session restart failed: {e}"
 
 
 def disconnect_printer(name: str, user_permission: bool = False) -> str:
@@ -299,7 +298,7 @@ def disconnect_printer(name: str, user_permission: bool = False) -> str:
     session, in that order, mirroring server._shutdown(). Live telemetry and every tool that
     needs a session stop working for this printer until ``start_printer`` reconnects it. An
     active print is not cancelled. With ``user_permission`` unset the tool changes nothing and
-    returns the refusal string naming that consequence. A name that is not configured is refused
+    returns the refusal, ``{"error": str}``, naming that consequence. A name that is not configured is refused
     and nothing is stopped.
 
     Sibling disambiguation: ``disconnect_printer`` tears the session down and keeps the credentials;
@@ -313,12 +312,12 @@ def disconnect_printer(name: str, user_permission: bool = False) -> str:
             this printer's camera stream and MQTT session.
 
     Returns:
-        A ``str`` in every case, never a dict. Success: ``"Printer '<name>' disconnected.
+        Success is a ``str``: ``"Printer '<name>' disconnected.
         Configuration retained; use start_printer('<name>') to reconnect."`` (returned even when
         the configured printer had no session or stream, and even if stopping the stream raised,
-        which is only logged). Errors: ``"Error: Printer '<name>' is not configured."`` when ``name``
-        has no configuration. Refused (``user_permission`` False): ``"Error: user_permission must
-        be True to perform this action. <consequence>"``.
+        which is only logged). Errors: ``{"error": "Printer '<name>' is not configured."}`` when ``name``
+        has no configuration. Refused (``user_permission`` False): ``{"error": "user_permission must
+        be True to perform this action. <consequence>"}``.
 
     Notes:
         ``start_printer`` restores the MQTT session but NOT the camera stream this tool stopped;
@@ -363,8 +362,8 @@ def start_printer(name: str, user_permission: bool = False) -> str:
     restart and normally leaves no orphaned MQTT client. (If stopping the old session raises, the
     error is only logged and the session object is dropped regardless, which can leave the
     previous client's threads running.) Telemetry is briefly interrupted during a restart. With
-    ``user_permission`` unset the tool changes nothing and returns the refusal
-    string naming that consequence.
+    ``user_permission`` unset the tool changes nothing and returns the refusal,
+    ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``start_printer`` reconnects an already-configured printer using its
     stored credentials. ``add_printer`` configures a NEW printer (and saves credentials).
@@ -377,13 +376,13 @@ def start_printer(name: str, user_permission: bool = False) -> str:
             restarting this printer's MQTT session.
 
     Returns:
-        A ``str`` in every case, never a dict. Success: ``"Printer '<name>' session started."`` or
+        Success is a ``str``: ``"Printer '<name>' session started."`` or
         ``"Printer '<name>' session restarted."`` (when a session already existed). Errors:
-        ``"Error: Printer '<name>' is not configured."`` when ``name`` has no configuration;
-        ``"Error starting session for '<name>': <detail>"`` for credential, session-construction
+        ``{"error": "Printer '<name>' is not configured."}`` when ``name`` has no configuration;
+        ``{"error": "Error starting session for '<name>': <detail>"}`` for credential, session-construction
         or session-start failures (the library raising from ``start_session``), never for an
-        unreachable host; a failed start leaves no session registered. Refused (``user_permission`` False): ``"Error: user_permission must be True
-        to perform this action. <consequence>"``.
+        unreachable host; a failed start leaves no session registered. Refused (``user_permission`` False): ``{"error": "user_permission must be True
+        to perform this action. <consequence>"}``.
 
     Notes:
         The success string means the session object was created and a connection attempt was made.

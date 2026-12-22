@@ -5,8 +5,8 @@ answers, and what fails. It is the only LAN route to the printer's internal (eMM
 deletes, or changes printer state. The tested write helpers under Writes are separate and need the operator's explicit permission each time.
 
 - **Scope / owner:** `bambu-mcp` docs (agent-managed). Applies to the ecosystem (`bpm`, `the web app`, `bambu-mcp`); none of them has a `:6000` client today.
-- **Not covered:** the A1/P1 MJPEG camera (also port 6000, different protocol) — see the protocol topic of your knowledge store.
-- **Depth lives in a knowledge store.** This page is the operator/agent how-to. Facts, evidence tiers and correction history are in the `bambu-tcp-6000-protocol`, `bambu-tcp-6000-command-reference`, `bambu-h2d-internal-storage-emmc-model-cache` and `bambu-mqtt-storage-capability-fields` topics, if you keep one.
+- **Not covered:** the A1/P1 MJPEG camera (also port 6000, different protocol): see `skills/raw-commands/references/file-tunnel.md`.
+- **Command reference, internal storage and the capability bits** are in `skills/raw-commands/references/file-tunnel.md`, which the server also serves to agents.
 
 ## What works on an H2D (fw 01.03.00.00, measured 2026-09-19)
 
@@ -38,9 +38,11 @@ Read these from the printer's MQTT `push_status` (hex strings, bits counted from
 | `fun` | 28 | internal timelapse storage | 0 |
 | `fun` | 49 | part skip, the feature that fetches `mem:/16` | 1 |
 
-No live field says what the tunnel will serve, so bit 31 only proves it exists. Watch `fun2` bit 17 after every firmware upgrade and re-run the Verification block when it changes. bpm reads `fun` today but decodes none of these bits. Detail: the `bambu-mqtt-storage-capability-fields` topic of a knowledge store.
+No live field says what the tunnel will serve, so bit 31 only proves it exists. Watch `fun2` bit 17 after every firmware upgrade and re-run the Verification block when it changes. bpm reads `fun` today but decodes none of these bits. Detail: `skills/raw-commands/references/file-tunnel.md`.
 
 ## When to use it
+
+The calls below belong to the reference client on this page. The server has no tool for the tunnel.
 
 | You want to | Use |
 |---|---|

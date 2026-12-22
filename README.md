@@ -1,11 +1,11 @@
 # Bambu Lab MCP Server
 
-**Version: 1.2.0** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 1.5.0** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
 and keeps one live MQTT session per printer. The same process serves a REST API and live
-camera streams. No Docker or container is needed.
+camera streams. A container is optional.
 
 **Documentation:** <https://synman.github.io/bambu-printer-manager/bambu-mcp/>, with the full
 MCP tool reference and REST API reference.
@@ -24,11 +24,20 @@ MCP tool reference and REST API reference.
   through for X1, P2S and H2 series, TLS port 6000 stills encoded once for A1 and P1, played in
   the browser as fragmented MP4 (Media Source Extensions).
 - Printer credentials encrypted at rest with AES-256-GCM, keychain-backed master key.
+- Seven skills that teach an agent to use the tools and read the results: `printing`, `print-watch`,
+  `printer-state`, `filament`, `camera-and-charts`, `raw-commands` and `flow-tile-judge`. A client that
+  supports the MCP Skills extension loads them itself (mcp 2.4 or later). `get_skill` reads them on any client.
+- Flow calibration photos from any camera: the server grades the photo first, then scores the tiles or
+  the max flow tower and builds a report page.
+- One error shape: a tool that fails returns `{"error": "<reason>"}`. A call with a missing or
+  wrong-typed argument never reaches the tool: the MCP SDK refuses it with its own error.
 - 4 `bambu://rules/*` resources, a `bambu://alerts/{name}` alert feed and one prompt,
   `bambu_system_context`.
 
-> **Security:** the REST API and camera streams listen on all network interfaces with no
-> authentication. Run bambu-mcp only on a trusted network.
+> **Security:** the REST API and camera streams listen on all network interfaces. Without an
+> admin token everything is open. With one, every MCP tool call, every REST write and the log and file
+> transfer routes need it, and other REST reads and the camera pages stay open. Run bambu-mcp only on a
+> trusted network.
 
 ---
 
@@ -82,7 +91,7 @@ Run `.venv/bin/python3 server.py --transport streamable-http` and point the clie
 ## Tools
 
 <!-- gen_docs:tools:begin -->
-105 tools (52 read-only, 53 write) and 89 REST routes. Full reference: [bambu-mcp docs](https://synman.github.io/bambu-printer-manager/bambu-mcp/).
+109 tools (56 read-only, 53 write) and 89 REST routes. Full reference: [bambu-mcp docs](https://synman.github.io/bambu-printer-manager/bambu-mcp/).
 
 | Category | Tools |
 |---|---|
@@ -101,6 +110,8 @@ Run `.venv/bin/python3 server.py --transport streamable-http` and point the clie
 | [Alerts](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/notifications/) | `get_pending_alerts` |
 | [Snapshots & Monitoring Data](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/snapshots/) | `get_monitoring_data`, `get_monitoring_history`, `get_monitoring_series`, `get_snapshot` |
 | [Charts](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/charts/) | `open_charts`, `render_charts_html`, `render_charts_panels` |
+| [Calibration Photos](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/calibration-photos/) | `capture_photo`, `judge_flow_tiles`, `judge_flow_tower` |
+| [Skills](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/skills/) | `get_skill` |
 <!-- gen_docs:tools:end -->
 
 ---
@@ -127,6 +138,8 @@ bambu-mcp/
 ├── make.py              ← Cross-platform venv installer
 ├── camera/              ← camera relay, stream page, RTSPS and TCP-TLS clients, job monitor and analyzer
 ├── calibration/         ← Calibration scripts
+├── photo/               ← Calibration photo standard, tile and tower scoring, report pages
+├── skills/              ← One folder per served skill, each with a SKILL.md
 ├── tools/               ← Tool modules, plus _registry.py (registration and annotations)
 ├── resources/rules.py   ← bambu://rules/* readers (redacted)
 ├── prompts/context.py   ← bambu_system_context prompt

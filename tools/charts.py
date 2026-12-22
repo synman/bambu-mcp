@@ -617,8 +617,8 @@ def open_charts(name: str) -> dict:
 
     # Always render the static file so output_path is stable across restarts.
     html = render_charts_html(name)
-    if html.startswith("<html><body style"):
-        return {"error": "not_connected"}
+    if isinstance(html, dict):
+        return html
     out = _chart_file_path(name)
     if out is None:
         return {"error": "unsafe_output_path",
@@ -727,7 +727,7 @@ h2{{color:#f0f6fc;font-size:0.82rem;padding:9px 14px;background:#1c2128;border-b
 </html>"""
 
 
-def render_charts_html(name: str) -> str:
+def render_charts_html(name: str) -> str | dict:
     """Render and return the full telemetry dashboard HTML for a printer as a string.
 
     WHEN to use: you need the dashboard page markup itself (this is what the ``/api/charts``
@@ -750,11 +750,9 @@ def render_charts_html(name: str) -> str:
         hundred KB is typical, estimated rather than measured), so it suits the
         ``/api/charts`` HTTP route or a human-facing consumer; an agent should call
         ``open_charts`` or ``get_monitoring_series`` instead of pulling it into context.
-        This tool never returns a dict: when no telemetry collector exists for the printer
-        (the printer was not configured when the server started) it returns a short HTML
-        error page
-        (``<html><body style=...><h2>Printer '<name>' not connected</h2></body></html>``)
-        instead. It writes no file and opens no browser.
+        When no telemetry collector exists for the printer (the printer was not configured when the
+        server started) it returns ``{"error": "not_connected"}``.
+        It writes no file and opens no browser.
 
     Notes:
         History windows, reset behavior and health-data timing are the same as described in
@@ -765,7 +763,7 @@ def render_charts_html(name: str) -> str:
 
     raw_data = data_collector.get_all_data(name)
     if raw_data is None:
-        return f"<html><body style='background:#0d1117;color:#ff7b72;font-family:sans-serif;padding:40px'><h2>Printer '{name}' not connected</h2></body></html>"
+        return {"error": "not_connected"}
 
     series_data = raw_data.get("collections") or raw_data
     health_history = _jm.get_health_history(name)

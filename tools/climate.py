@@ -92,7 +92,7 @@ def set_nozzle_temp(
 
     WRITE GUARD: sends an M104 G-code over MQTT that sets the nozzle temperature target
     and starts heating the nozzle. With ``user_permission`` False the tool changes
-    nothing and returns the refusal string naming that consequence.
+    nothing and returns the refusal, ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``set_nozzle_temp`` sets the nozzle target only;
     ``set_bed_temp`` sets the heated bed target and ``set_chamber_temp`` sets the chamber
@@ -111,19 +111,20 @@ def set_nozzle_temp(
         user_permission: Must be True to execute. Default False.
 
     Returns:
-        A ``str``. Success: ``"Nozzle temp target set to <temp>°C (extruder <n>) on
+        Success is a ``str``: ``"Nozzle temp target set to <temp>°C (extruder <n>) on
         '<name>'."``, where ``<temp>`` is the value as passed, not the value sent (the
         command carries int(temp); a negative target is clamped to 0 by the printer
         library). Read the target back with ``get_temperatures`` or ``get_climate``.
-        Errors are ``"Error: ..."`` strings, never a dict: the
+        Errors are ``{"error": str}``: the
         ``_permission_denied`` refusal when ``user_permission`` is False,
-        ``"Error: Printer '<name>' not connected."``, or
-        ``"Error setting nozzle temp on '<name>': <exception>"`` when the command fails.
+        ``{"error": "Printer '<name>' not connected."}``, or
+        ``{"error": "Error setting nozzle temp on '<name>': <exception>"}`` when the command fails.
 
     Notes:
         Idle nozzle timeout warning: in IDLE, FINISH, or FAILED gcode_states, the H2D
         firmware silently resets the nozzle target to 38°C after a calibrated timeout
-        (~170s, [PROVISIONAL]). Camera scripts that heat nozzles while IDLE must use the
+        (about 300 s, ``IDLE_NOZZLE_HEAT_TIMEOUT_S`` in
+        ``calibration/corner_calibration.py``). Camera scripts that heat nozzles while IDLE must use the
         heat_and_wait() pattern: two concurrent checks — proactive timer (re-assert at 75%
         of timeout) and reactive poll (verify target via GET /api/printer every 10s). Both
         use PATCH /api/set_tool_target_temp (HTTP Tier 1) — never raw send_gcode/M104. See
@@ -161,7 +162,7 @@ def set_bed_temp(
 
     WRITE GUARD: sends an M140 G-code over MQTT that sets the bed temperature target and
     starts heating the bed (temp 0 turns bed heating off). With ``user_permission`` False
-    the tool changes nothing and returns the refusal string naming that consequence.
+    the tool changes nothing and returns the refusal, ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``set_bed_temp`` sets the heated bed target only;
     ``set_nozzle_temp`` sets a nozzle target and ``set_chamber_temp`` sets the chamber
@@ -174,13 +175,13 @@ def set_bed_temp(
         user_permission: Must be True to execute. Default False.
 
     Returns:
-        A ``str``. Success: ``"Bed temp target set to <temp>°C on '<name>'."``, where
+        Success is a ``str``: ``"Bed temp target set to <temp>°C on '<name>'."``, where
         ``<temp>`` is the value as passed, not the value sent (the command carries
         int(temp); a negative target is clamped to 0 by the printer library). Read it
         back with ``get_temperatures`` or ``get_climate``. Errors are
-        ``"Error: ..."`` strings, never a dict: the ``_permission_denied`` refusal when
-        ``user_permission`` is False, ``"Error: Printer '<name>' not connected."``, or
-        ``"Error setting bed temp on '<name>': <exception>"`` when the command fails.
+        ``{"error": str}``: the ``_permission_denied`` refusal when
+        ``user_permission`` is False, ``{"error": "Printer '<name>' not connected."}``, or
+        ``{"error": "Error setting bed temp on '<name>': <exception>"}`` when the command fails.
 
     Notes:
         With temp 0 the bed cools passively — the print is not affected unless adhesion
@@ -224,7 +225,7 @@ def set_chamber_temp(
     heating. On printers without managed chamber heating (A1, P1S) it only stores the
     target value in the server's copy of the printer state; nothing is sent to the
     printer. With ``user_permission`` False the tool changes nothing and returns the
-    refusal string naming that consequence.
+    refusal, ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``set_chamber_temp`` sets the chamber target only;
     ``set_bed_temp`` sets the heated bed target and ``set_nozzle_temp`` sets a nozzle
@@ -237,12 +238,12 @@ def set_chamber_temp(
         user_permission: Must be True to execute. Default False.
 
     Returns:
-        A ``str``. Success: ``"Chamber temp target set to <temp>°C on '<name>'."``, where
+        Success is a ``str``: ``"Chamber temp target set to <temp>°C on '<name>'."``, where
         ``<temp>`` is the value as passed, not the value sent (the command carries
         int(temp)). Read it back with ``get_climate``. Errors
-        are ``"Error: ..."`` strings, never a dict: the ``_permission_denied`` refusal when
-        ``user_permission`` is False, ``"Error: Printer '<name>' not connected."``, or
-        ``"Error setting chamber temp on '<name>': <exception>"`` when the command fails.
+        are ``{"error": str}``: the ``_permission_denied`` refusal when
+        ``user_permission`` is False, ``{"error": "Printer '<name>' not connected."}``, or
+        ``{"error": "Error setting chamber temp on '<name>': <exception>"}`` when the command fails.
 
     Notes:
         The stored target on printers without managed chamber heating is useful for
@@ -283,7 +284,7 @@ def set_chamber_light(
 
     WRITE GUARD: sends the light command over MQTT to every light node (chamber_light,
     chamber_light2, column_light), turning them all on or all off. With ``user_permission``
-    False the tool changes nothing and returns the refusal string naming that consequence.
+    False the tool changes nothing and returns the refusal, ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``set_chamber_light`` switches the lights;
     ``get_chamber_light`` only reads the state reported by the first light node.
@@ -294,10 +295,10 @@ def set_chamber_light(
         user_permission: Must be True to execute. Default False.
 
     Returns:
-        A ``str``. Success: ``"Chamber light turned on|off on '<name>'."``. Errors are
-        ``"Error: ..."`` strings, never a dict: the ``_permission_denied`` refusal when
-        ``user_permission`` is False, ``"Error: Printer '<name>' not connected."``, or
-        ``"Error setting chamber light on '<name>': <exception>"`` when the command fails.
+        Success is a ``str``: ``"Chamber light turned on|off on '<name>'."``. Errors are
+        ``{"error": str}``: the ``_permission_denied`` refusal when
+        ``user_permission`` is False, ``{"error": "Printer '<name>' not connected."}``, or
+        ``{"error": "Error setting chamber light on '<name>': <exception>"}`` when the command fails.
 
     Notes:
         A ``get_chamber_light`` read straight after this call can still return the
@@ -377,7 +378,7 @@ def set_fan_speed(
 
     WRITE GUARD: sends an M106 G-code over MQTT that changes the chosen fan's speed
     immediately, which can alter part cooling or chamber ventilation for a running print.
-    With ``user_permission`` False the tool changes nothing and returns the refusal string
+    With ``user_permission`` False the tool changes nothing and returns the refusal, ``{"error": str}``,
     naming that consequence.
 
     Sibling disambiguation: ``set_fan_speed`` changes one fan's speed; ``get_fan_speeds``
@@ -403,12 +404,12 @@ def set_fan_speed(
         user_permission: Must be True to execute. Default False.
 
     Returns:
-        A ``str``. Success: ``"<fan> fan set to <speed_percent>% on '<name>'."``. Errors are
-        ``"Error: ..."`` strings, never a dict: the ``_permission_denied`` refusal when
-        ``user_permission`` is False, ``"Error: Printer '<name>' not connected."``,
-        ``"Error: speed_percent must be between 0 and 100, got <n>."``,
-        ``"Error: Unknown fan '<fan>'. Valid values: [...]"``, or
-        ``"Error setting <fan> fan speed on '<name>': <exception>"`` when the command fails.
+        Success is a ``str``: ``"<fan> fan set to <speed_percent>% on '<name>'."``. Errors are
+        ``{"error": str}``: the ``_permission_denied`` refusal when
+        ``user_permission`` is False, ``{"error": "Printer '<name>' not connected."}``,
+        ``{"error": "speed_percent must be between 0 and 100, got <n>."}``,
+        ``{"error": "Unknown fan '<fan>'. Valid values: [...]"}``, or
+        ``{"error": "Error setting <fan> fan speed on '<name>': <exception>"}`` when the command fails.
 
     Notes:
         These fan controls send M106 G-code commands internally. Fan speed set here may be

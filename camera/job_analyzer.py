@@ -146,22 +146,24 @@ def _font(size: int) -> ImageFont.FreeTypeFont:
 # ---------------------------------------------------------------------------
 # Colour ramp helpers
 # ---------------------------------------------------------------------------
-def _lerp_colour(a: tuple, b: tuple, t: float) -> tuple:
-    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(len(a)))
+# These take a whole picture at once. One Python call per pixel held a CPU for 10 s per analysis.
+def _lerp_colour(a: tuple, b: tuple, t: np.ndarray) -> np.ndarray:
+    """The colour between a and b at each t, as whole numbers on a new last axis."""
+    a, b = np.array(a, dtype=np.float64), np.array(b, dtype=np.float64)
+    return np.trunc(a + (b - a) * np.asarray(t, dtype=np.float64)[..., None])
 
 
-def _brightness_ramp(v: float) -> tuple:
+def _brightness_ramp(v: np.ndarray) -> np.ndarray:
     """Map 0→1 brightness to C_DIM→C_HOT→C_CRIT."""
-    if v < 0.5:
-        return _lerp_colour(C_DIM, C_HOT, v * 2)
-    return _lerp_colour(C_HOT, C_CRIT, (v - 0.5) * 2)
+    v = np.asarray(v, dtype=np.float64)
+    return np.where((v < 0.5)[..., None], _lerp_colour(C_DIM, C_HOT, v * 2), _lerp_colour(C_HOT, C_CRIT, (v - 0.5) * 2))
 
 
-def _diff_ramp(v: float) -> tuple:
+def _diff_ramp(v: np.ndarray) -> np.ndarray:
     """Map -1→0→1 (cooling→none→warming) to C_INFO→C_DIM→C_CRIT."""
-    if v < 0:
-        return _lerp_colour(C_DIM, C_INFO, min(1.0, abs(v)))
-    return _lerp_colour(C_DIM, C_CRIT, min(1.0, v))
+    v = np.asarray(v, dtype=np.float64)
+    t = np.minimum(1.0, np.abs(v))
+    return np.where((v < 0)[..., None], _lerp_colour(C_DIM, C_INFO, t), _lerp_colour(C_DIM, C_CRIT, t))
 
 
 # ---------------------------------------------------------------------------
@@ -960,12 +962,9 @@ def _build_annotated_png(
         norm = np.clip(brightness / 255.0, 0, 1)
 
         heat = np.zeros((az_th, az_tw, 4), dtype=np.uint8)
-        for y in range(az_th):
-            for x in range(az_tw):
-                b = float(norm[y, x])
-                if b > 0.47:   # only overlay bright pixels
-                    c = _brightness_ramp(b)
-                    heat[y, x] = (*c, _ALPHA_HEATMAP)
+        hot = norm > 0.47   # only overlay bright pixels
+        heat[hot, :3] = _brightness_ramp(norm[hot])
+        heat[hot, 3] = _ALPHA_HEATMAP
 
         heat_img = Image.fromarray(heat, "RGBA")
         img.paste(heat_img, (az_x0, az_y0), heat_img)
@@ -1090,21 +1089,10 @@ def _build_heat_png(
 
     brightness = np.array(gray_pil, dtype=np.float32) / 255.0
 
-    az_h, az_w = air.shape[:2]
-    result = np.zeros((az_h, az_w, 3), dtype=np.uint8)
-
-    for y in range(az_h):
-        for x in range(az_w):
-            b = float(brightness[y, x])
-            s = float(strand_map[y, x])
-            base = _brightness_ramp(b)
-            # Desaturate toward grey based on (1 - strand_score)
-            desaturate = 1.0 - min(1.0, s * 5.0)
-            grey = int(b * 200)
-            r = int(base[0] * (1 - desaturate) + grey * desaturate)
-            g = int(base[1] * (1 - desaturate) + grey * desaturate)
-            bl = int(base[2] * (1 - desaturate) + grey * desaturate)
-            result[y, x] = (r, g, bl)
+    # Desaturate toward grey based on (1 - strand_score)
+    desaturate = (1.0 - np.minimum(1.0, strand_map.astype(np.float64) * 5.0))[..., None]
+    grey = np.trunc(brightness.astype(np.float64) * 200)[..., None]
+    result = (_brightness_ramp(brightness) * (1 - desaturate) + grey * desaturate).astype(np.uint8)
 
     img = Image.fromarray(result).resize((tw, th), Image.LANCZOS)
     draw = ImageDraw.Draw(img)
@@ -1173,18 +1161,11 @@ def _build_diff_png(
     mag   = np.abs(delta).mean(axis=2).astype(np.float32) / 255.0  # 0→1
     sign  = delta.mean(axis=2)                                       # signed mean
 
-    h, w = frame_rgb.shape[:2]
-    result = np.zeros((h, w, 3), dtype=np.uint8)
-
-    for y in range(h):
-        for x in range(w):
-            m = float(mag[y, x])
-            s = float(sign[y, x]) / 255.0
-            # signed: positive=warming, negative=cooling
-            col = _diff_ramp(s * m * 3.0)
-            brightness = min(255, int(m * 2.0 * 255))
-            result[y, x] = tuple(min(255, int(c * m * 3.0 + (1 - m * 3.0) * C_DIM[i]))
-                                  for i, c in enumerate(col))
+    # signed: positive=warming, negative=cooling
+    m = mag.astype(np.float64)
+    col = _diff_ramp(sign / 255.0 * m * 3.0)
+    m3 = (m * 3.0)[..., None]
+    result = np.clip(np.trunc(col * m3 + (1 - m3) * np.array(C_DIM, dtype=np.float64)), 0, 255).astype(np.uint8)
 
     img = Image.fromarray(result).resize((tw, th), Image.LANCZOS)
     draw = ImageDraw.Draw(img)
