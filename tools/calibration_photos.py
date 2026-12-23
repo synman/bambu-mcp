@@ -54,7 +54,12 @@ def _light_on(name: str) -> bool | None:
     """Whether the printer's chamber light reads on; None when there is no session or the read fails."""
     try:
         printer = session_manager.get_printer(name)
-        return None if printer is None else bool(printer.light_state)
+        if printer is None:
+            return None
+        # The library holds "" until the printer's first light report: unknown, not off.
+        if getattr(printer, "_light_state", None) == "":
+            return None
+        return bool(printer.light_state)
     except Exception as e:
         log.warning("capture_photo: light state unreadable for %s: %s", name, e)
         return None

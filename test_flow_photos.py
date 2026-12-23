@@ -235,6 +235,11 @@ def test_a_burst_drops_the_first_frame_and_every_frame_that_moved():
                     assert r["chamber_light_on"] is state and ("warning" in r) is said, r
                 assert "set_chamber_light" in tool.LIGHT_OFF and "go-ahead" in tool.LIGHT_OFF
 
+                calls.clear()
+                sm.get_printer = lambda n: types.SimpleNamespace(light_state=False, _light_state="")
+                r = tool.capture_photo("My Printer/1", 4)
+                assert r["chamber_light_on"] is None and "warning" not in r, r  # no light report yet: unknown
+
                 def boom(n):
                     raise RuntimeError("no state")
                 calls.clear()
