@@ -147,6 +147,94 @@ def _post(client, method, params=None, token=None, raw=None):
     return client.post("/mcp", headers=headers, content=body)
 
 
+def test_an_alert_reaches_a_client_listening_over_http():
+    """Published from a printer thread, through the real gate and mount. Only 2.x can push."""
+    uri = "bambu://alerts/P1"
+    if sdk.MCP_MAJOR == 1:
+        assert sdk.push_resource_updated(server.mcp, uri) is False
+        return
+    import socket
+
+    import uvicorn
+    from mcp.client import Client
+
+    # A second app in this process needs its own server object.
+    saved, server.mcp = server.mcp, sdk.make_server("t")
+    assert sdk.push_resource_updated(server.mcp, uri) is False  # nobody has listened yet
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    web = uvicorn.Server(uvicorn.Config(server._http_app("127.0.0.1", port), host="127.0.0.1", port=port,
+                                        log_level="error"))
+    serving = threading.Thread(target=web.run, daemon=True)
+    serving.start()
+
+    async def listen():
+        while not web.started:
+            await asyncio.sleep(0.05)
+        async with Client(f"http://127.0.0.1:{port}/mcp") as client:
+            async with client.listen(resource_subscriptions=[uri]) as events:
+                def publish():
+                    sdk.push_resource_updated(server.mcp, "bambu://alerts/other")
+                    assert sdk.push_resource_updated(server.mcp, uri) is True
+                threading.Thread(target=publish).start()
+                return await asyncio.wait_for(anext(events), 10)
+
+    try:
+        assert str(asyncio.run(asyncio.wait_for(listen(), 30)).uri) == uri
+    finally:
+        web.should_exit = True
+        serving.join(10)
+        server.mcp = saved
+
+
+def test_an_alert_is_wired_to_the_push():
+    from notifications import notifications as live
+
+    sent, real = [], sdk.push_resource_updated
+    sdk.push_resource_updated = lambda srv, uri: sent.append((srv, uri))
+    try:
+        live._try_push("P1")
+    finally:
+        sdk.push_resource_updated = real
+    assert sent == [(server.mcp, "bambu://alerts/P1")], sent
+
+
+def test_a_printer_added_later_is_watched_and_each_update_runs_once():
+    import types
+
+    import auth
+    import session_manager as sm
+    from camera import job_monitor
+    from data_collector import data_collector
+
+    seen, printers = [], {}
+    manager = sm.SessionManager()
+    manager.start_all = lambda: None
+    manager.get_printer = printers.get
+    swaps = [(sm, "session_manager", manager), (auth, "get_configured_printer_names", lambda: ["A", "B"]),
+             (api_server, "start", lambda **k: None),
+             (data_collector, "on_update", lambda n, p: seen.append(("data", n))),
+             (data_collector, "_collectors", {}),
+             (job_monitor, "register", lambda n: seen.append(("register", n))),
+             (job_monitor, "on_update", lambda n: seen.append(("monitor", n)))]
+    saved = [(o, k, getattr(o, k)) for o, k, _ in swaps]
+    try:
+        for o, k, v in swaps:
+            setattr(o, k, v)
+        server._startup()
+        assert set(data_collector._collectors) == {"A", "B"}
+        printers.update(A=types.SimpleNamespace(), Late=types.SimpleNamespace())
+        for name in ("A", "Late", "gone"):
+            for callback in manager._update_callbacks:
+                callback(name)
+        assert seen == [(what, n) for n in ("A", "Late") for what in ("data", "register", "monitor")], seen
+        assert set(data_collector._collectors) == {"A", "B", "Late"}
+    finally:
+        for o, k, v in saved:
+            setattr(o, k, v)
+
+
 def test_the_mount_refuses_every_tool_call_without_the_token():
     from starlette.testclient import TestClient
 

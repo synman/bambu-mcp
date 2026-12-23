@@ -52,7 +52,8 @@ def _publisher(dual=False):
     sent = []
     fake = types.SimpleNamespace(
         client=types.SimpleNamespace(publish=lambda topic, body: sent.append(json.loads(body))),
-        config=types.SimpleNamespace(serial_number="X", capabilities=types.SimpleNamespace(has_dual_extruder=dual)),
+        config=types.SimpleNamespace(serial_number="X", printer_model=bt.PrinterModel.UNKNOWN,
+                                     capabilities=types.SimpleNamespace(has_dual_extruder=dual)),
         _clear_command_error=lambda *a: None,
     )
     return fake, sent
@@ -88,7 +89,7 @@ def test_tray_numbering():
     text = _skill()
     rows = {r[0]: r for r in _rows(text, "| Tray | `tray_id` |")}
     assert rows["4-slot unit"][1].startswith("ams_id * 4 + slot (unit 0 slot 2 = 2, unit 1 slot 0 = 4)")
-    assert rows["AMS HT"][1:] == ["ams_id + slot (128)", "16"]
+    assert rows["AMS HT"][1:] == ["ams_id + slot (128, a second unit 129)", "16, a second unit 17"]
     assert rows["External holder, only one or LEFT"][1] == str(bt.VIRTUAL_TRAY_DEPUTY_ID)
     assert rows["External holder, RIGHT (two-nozzle)"][1] == str(bt.VIRTUAL_TRAY_MAIN_ID)
 
@@ -106,8 +107,7 @@ def test_tray_numbering():
     assert seen == [2, 4, 128, 254, 255], seen
 
     source = inspect.getsource(BambuPrinter)
-    assert "int(ams_id / 128 + 15)" in source, "AMS HT spool id rule changed"
-    assert int(128 / 128 + 15) == int(129 / 128 + 15) == 16
+    assert "ams_id - 128 + 16" in source, "AMS HT spool id rule changed"
 
 
 def test_ams_ht_commands_carry_ams_id_32():

@@ -83,17 +83,20 @@ def test_profiles_match_the_tool_docstring():
     assert skill == code and len(code) == 5, (skill, code)
 
 
-def test_resize_really_ignores_aspect():
+def test_resize_keeps_the_shape():
     import io
     from PIL import Image
     buf = io.BytesIO()
     Image.new("RGB", (1680, 1080)).save(buf, format="JPEG")
     out = Image.open(io.BytesIO(camera._resize_camera_frame(buf.getvalue(), "720p", 75)))
-    assert out.size == (1280, 720)
+    assert out.size == (1120, 720)
+    small = io.BytesIO()
+    Image.new("RGB", (640, 480)).save(small, format="JPEG")
+    assert Image.open(io.BytesIO(camera._resize_camera_frame(small.getvalue(), "720p", 75))).size == (640, 480)
     for label, dims in camera._RESOLUTION_MAP.items():
         if dims:
             assert abs(dims[0] / dims[1] - 16 / 9) < 0.01, label
-    _says("resizes to a fixed 16:9 size and does not keep the aspect ratio")
+    _says("1680x1080 H2D frame at `720p` comes back 1120x720")
 
 
 def test_snapshot_timeouts():

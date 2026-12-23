@@ -112,6 +112,16 @@ def test_a_calibration_typo_is_a_400_and_nothing_prints():
         assert "off, on or auto" in body["reason"], body
 
 
+def test_the_print_route_refuses_a_holder_in_the_mapping():
+    for mapping in ("[255]", "[1,254]", "[512]", "x"):
+        calls = []
+        code, body = _post_print_3mf(query=f"&ams_mapping={mapping}", calls=calls)
+        assert code == 400 and calls == [], (mapping, code, body)
+        assert "ams_mapping" in body["reason"], body
+    calls = []
+    assert _post_print_3mf(query="&ams_mapping=[1,-1,128]", calls=calls)[0] == 200 and len(calls) == 1
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

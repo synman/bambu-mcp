@@ -117,8 +117,77 @@ def test_weights_and_strand_caps():
     for series, mod in (("H2", 1.15), ("X1", 1.15), ("A1", 0.85)):
         assert abs(ja._spaghetti_weights({"nozzle_diameter_mm": 0.4, "printer_series": series})[1] - 0.5 * mod) < 1e-9
     body = inspect.getsource(ja._analyse_spaghetti)
-    for piece in ("local_var / 5000.0", "edge_density / 0.3", "max(score, 0.05)"):
-        assert piece in body, piece
+    assert "max(score, 0.05)" in body
+    assert ja._signal_ranges("P1", 0.5) == {"diff": (0.0, 1.0), "strand": (0.0, 0.5), "edge": (0.0, 0.3),
+                                            "local_var": (ja._TEXTURE_FLOOR, ja._TEXTURE_FULL), "hot_pct": (0.0, 1.0)}
+    h2 = {r[0]: (float(r[1]), float(r[2])) for r in rows(SCORING, "| H2 signal")}
+    assert ja._signal_ranges("H2", 0.5) == h2
+    says(SCORING_TEXT, f"(mean 8x8 standard deviation - {ja._TEXTURE_FLOOR:g}) / {ja._TEXTURE_FULL - ja._TEXTURE_FLOOR:g}")
+
+
+def _score(frame):
+    h, w = frame.shape[:2]
+    return ja._analyse_spaghetti(frame, None, w, h, {"progress_pct": 50})[0]
+
+
+def test_texture_counts_only_above_what_a_normal_frame_shows():
+    """A quiet frame gains nothing from the texture term, a tangled one does."""
+    import numpy as np
+    rng = np.random.default_rng(1)
+    share = ja._spaghetti_weights({"progress_pct": 50})[0]["local_var"]
+
+    def textured(sd):
+        return np.clip(rng.normal(90, sd, (200, 300)), 0, 255).astype(np.uint8)[..., None].repeat(3, axis=2)
+
+    def without_term(frame):
+        full, ja._TEXTURE_FULL = ja._TEXTURE_FULL, 1e9
+        try:
+            return _score(frame)
+        finally:
+            ja._TEXTURE_FULL = full
+
+    quiet, tangled = textured(16), textured(45)
+    assert _score(quiet) == without_term(quiet)
+    assert _score(tangled) - without_term(tangled) > share * 0.4
+
+
+def _score_signals(series, **signals):
+    """Score a flat frame whose five signals are forced, through the real scoring code."""
+    import numpy as np
+    zone = (slice(0, 80), slice(30, 270))
+    frame = np.zeros((200, 300, 3), np.uint8)
+    ref = np.zeros_like(frame)
+    ref[zone] = round(signals["diff"] * 255)
+    lit = round(signals["hot_pct"] * 80)
+    frame[:lit, 30:270] = 121
+    ref[:lit, 30:270] = 121 + round(signals["diff"] * 255)
+    kernels = ja._apply_kernel
+    n = []
+
+    def fake(_img, _kernel):
+        n.append(1)
+        s, e = signals["strand"], signals["edge"]
+        return np.full((80, 240), s if len(n) == 1 else (4 * e - s) / 3, np.float32)
+    ja._apply_kernel = fake
+    try:
+        return ja._analyse_spaghetti(frame, ref, 300, 200, {
+            "printer_series": series, "progress_pct": 50, "nozzle_diameter_mm": 0.6})[0]
+    finally:
+        ja._apply_kernel = kernels
+
+
+def test_a_normal_h2_frame_is_clean_and_a_tangle_is_not():
+    """The highest readings of a good H2D print stay under the most sensitive warning line."""
+    seen = {r[0]: float(r[3]) for r in rows(SCORING, "| H2 signal")}
+    seen.pop("local_var")
+    assert _score_signals("H2", **seen) < 0.06
+    assert _score_signals("P1", **seen) > 0.08, "other series still count from zero"
+    tangle = {"diff": 0.19, "strand": 0.293, "edge": 0.095, "hot_pct": 0.36}
+    assert _score_signals("H2", **tangle) >= 0.20
+    for key, low in (("diff", 0.0), ("strand", 0.10), ("edge", 0.03), ("hot_pct", 0.0)):
+        quiet = {"diff": 0.0, "strand": 0.10, "edge": 0.03, "hot_pct": 0.0}
+        at_start = dict(quiet, **{key: ja._SCENE_RANGES["H2"][key][0] - 0.004})
+        assert _score_signals("H2", **at_start) < 0.01, (key, low)
 
 
 def test_weight_modifiers():
@@ -187,25 +256,43 @@ def test_camera_ratio_environment_stability_settings():
         mat = {**one, "active_filament": {"type": material}}
         assert abs(fail_p(0.08, chamber_temp=temp, **mat) / fail_p(0.08, **mat) - env[cond]) < 0.01, cond
     stab = [float(r[1]) for r in rows(SCORING, "| Stable verdict")]
-    for verdict, score, want in (("clean", 0.10, stab[0]), ("warning", 0.10, stab[1]),
-                                 ("warning", 0.19, stab[2]), ("critical", 0.19, stab[3])):
+    for verdict, score, want in ((None, 0.10, stab[0]), ("clean", 0.10, stab[1]), ("warning", 0.10, stab[2]),
+                                 ("warning", 0.19, stab[3]), ("critical", 0.19, stab[4])):
         assert abs(fail_p(score, verdict) / fail_p(score, "critical") - want) < 0.01, (verdict, score)
     one["active_filament"] = {"type": "PC"}  # humidity tier 3, so the brim row's tier term shows
     plain = fail_p(0.08, **one)
-    for ps, want in (({"brim_type": "no_brim", "wall_loops": 3, "infill_density_pct": 25}, 1.10 + 3 * 0.05),
-                     ({"brim_type": "mouse_ear", "wall_loops": 3, "infill_density_pct": 25}, 0.92),
-                     ({"brim_type": "outer", "wall_loops": 1, "infill_density_pct": 25}, 1.15)):
+    for ps, want in (({"brim_type": "no_brim", "wall_loops": "3", "sparse_infill_density": "25%"}, 1.10 + 3 * 0.05),
+                     ({"brim_type": "mouse_ear", "wall_loops": "3", "sparse_infill_density": "25%"}, 0.92),
+                     ({"brim_type": "outer", "wall_loops": "1", "sparse_infill_density": "25%"}, 1.15)):
         assert abs(fail_p(0.08, print_settings=ps, **one) / plain - want) < 0.01, ps
     says(SCORING_TEXT, "| no brim | 1.10 + 0.05 x humidity tier |")
 
 
-def test_print_settings_gap_is_still_real():
-    """The keys bpm delivers for raft, support, infill and first layer are not the keys the model reads."""
-    delivered = {"brim_type": "outer", "wall_loops": "3"}
-    more = dict(delivered, enable_support="1", support_type="tree", raft_layers="3",
-                sparse_infill_density="50%", initial_layer_height="0.3")
-    assert fail_p(0.2, "critical", print_settings=delivered) == fail_p(0.2, "critical", print_settings=more)
-    says(TEXT, "Raft and support never count, infill is always taken as 15%")
+def test_every_slicer_setting_the_library_delivers_counts():
+    """Under the names and in the text form bpm's slicer_settings uses."""
+    from bpm import bambuproject
+    documented = bambuproject.ProjectInfo.__doc__ or ""
+    source = inspect.getsource(bambuproject)
+    neutral = {"brim_type": "outer_brim", "enable_support": "0", "support_type": "normal(auto)", "raft_layers": "0",
+               "sparse_infill_density": "25%", "wall_loops": "3", "initial_layer_height": "0.2"}
+    for key in neutral:
+        assert f'"{key}"' in source or f"`{key}`" in documented, key
+    table = {r[0]: float(r[1]) for r in rows(SCORING, "| Setting | Multiplier") if "+" not in r[1]}
+    base = fail_p(0.2, "critical", print_settings=neutral)
+    for label, change in (("raft (replaces the brim rows)", {"raft_layers": "3", "brim_type": "no_brim"}),
+                          ("normal supports", {"enable_support": "1"}),
+                          ("tree supports", {"enable_support": "1", "support_type": "tree(auto)"}),
+                          ("infill under 10%", {"sparse_infill_density": "0%"}),
+                          ("infill 10% to under 20%", {"sparse_infill_density": "10%"}),
+                          ("infill 40% or more", {"sparse_infill_density": "40%"}),
+                          ("first layer 0.25 mm or thicker", {"initial_layer_height": "0.3"}),
+                          ("mouse ear brim", {"brim_type": "mouse_ear"}),
+                          ("1 wall loop", {"wall_loops": "1"}), ("2 wall loops", {"wall_loops": "2"})):
+        got = fail_p(0.2, "critical", print_settings={**neutral, **change}) / base
+        assert abs(got - table.pop(label)) < 0.01, (label, got)
+    assert not table, table
+    # text that is no number falls back to the default instead of raising
+    assert fail_p(0.2, "critical", print_settings={**neutral, "wall_loops": "", "raft_layers": None}) > 0
 
 
 def test_worked_values():
@@ -226,10 +313,15 @@ def test_confidence_and_fresh_analysis_limits():
     weights = [float(r[1]) for r in rows(SCORING, "| Term | Weight")]
     assert weights == [0.30, 0.25, 0.15, 0.10, 0.10, 0.10]
     assert abs(1.0 - ja.compute_decision_confidence(5, True, full) - weights[1]) < 1e-9
-    assert ja.JobStateReport().stable_verdict == "clean"
-    assert "stable_verdict=" not in inspect.getsource(ja.analyze).split("return JobStateReport(")[1]
+    assert not hasattr(ja.JobStateReport(), "stable_verdict")
+    from tools import camera
+    fresh = inspect.getsource(camera.analyze_active_job)
+    assert "printer_context, stable_verdict=None," in fresh and '"stable_verdict":        None,' in fresh
+    says(TEXT, "`analyze_active_job` always returns `stable_verdict` null")
+    monitor = inspect.getsource(jm._PrinterMonitor._run_analyze)
+    assert "printer_context, stable_verdict=sv," in monitor, "an unknown steady verdict must stay unknown"
     assert abs(fail_p(0.10, "clean") / fail_p(0.10, "critical") - 0.65) < 0.01
-    says(TEXT, '"stable clean" discount (x0.65)')
+    says(TEXT, '"steady clean" discount (x0.65)')
     panel = inspect.getsource(ja._build_health_panel_png)
     assert "comp >= 0.70" in panel and "comp >= 0.50" in panel
     says(TEXT, "labelled CLEAN at 0.70, WARN at 0.50")

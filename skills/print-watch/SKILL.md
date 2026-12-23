@@ -47,8 +47,7 @@ printer its numbers mean nothing.
 
 ## The background monitor
 
-- One per printer configured when the server started. A printer added later has none until a restart:
-  `open_job_state` answers `no_result` and no health alerts appear.
+- One per printer, started by the printer's first update. That includes a printer added while the server runs.
 - Works only in gcode_state RUNNING or PAUSE. A loop tick runs about every 10 s.
 - Full analysis every 60 s. A hot-pixel pre-check every 10 s forces one early when at least 6% of the
   air zone is brighter than 120 (of 255).
@@ -99,14 +98,15 @@ The row applies only while the detector is enabled; disabled always uses 0.08 / 
 1. **A high `success_probability` does not clear a bad frame.** The camera multiplies a material and
    progress prior. Late in a print, or with PLA, it stays near 1.0 even on a maximum anomaly score.
    Judge failure from `verdict`, `anomaly_score` and your own look at the frame.
-2. **`analyze_active_job` always returns `stable_verdict` "clean"**, whatever `verdict` says, and its
-   `success_probability` includes the "stable clean" discount (x0.65). Use `verdict`.
+2. **`analyze_active_job` always returns `stable_verdict` null**: one frame cannot be steady. Its
+   `success_probability` leaves out the "steady clean" discount (x0.65), so it reads a little lower than the
+   monitor's. Use `verdict`; `open_job_state` has the monitor's steady one.
 3. **Its `decision_confidence` tops out at 0.76** (one sample), 0.685 without print settings. The health
    panel drawn in the images shows probability x confidence, labelled CLEAN at 0.70, WARN at 0.50,
    else CRIT. A WARN or CRIT badge there can be low confidence only. It is not `verdict`.
-4. **Print settings are only partly used.** Raft and support never count, infill is always taken as 15%,
-   and initial layer height as 0.2 mm, whatever the file says. Brim type and wall loops do count.
-   Do not tell a user that adding a raft or supports changed the score.
+4. **Print settings move `success_probability`, never `anomaly_score` or `verdict`.** Raft, brim, support, infill,
+   wall loops and first layer height count, read from the sliced file. A file that could not be read counts for
+   nothing, and a setting the file does not carry is taken at its default.
 5. **Early in a print** (under 5% progress) the diff weight is halved and confidence is lower, while
    the prior is at its highest. First layers need your eyes.
 
@@ -174,26 +174,27 @@ Read support per printer from `get_detector_settings` (`supported`); ignore `ena
 
 `get_pending_alerts(name)` returns and **removes** queued alerts. Use `clear=False` to peek. Others can
 drain the same queue, so an empty list is not proof that nothing happened. Poll it; do not count on a
-push. The queue holds 50 per printer and is lost on server restart.
+push alone. The queue holds 50 per printer and is lost on server restart. A client that supports MCP
+subscriptions can listen to `bambu://alerts/<name>`; it is told to re-read when an alert is queued.
 
 | type | severity | payload |
 |---|---|---|
-| job_started | high | empty |
-| job_finished | high | empty |
-| job_failed | high | empty |
-| job_paused | medium | stage_id, stage_name |
-| job_resumed | low | empty |
+| job_started | high | subtask_name, gcode_file, plate_num |
+| job_finished | high | the same three, elapsed_min, layer_num |
+| job_failed | high | subtask_name, gcode_file, plate_num |
+| job_paused | medium | the same three, stage_id, stage_name |
+| job_resumed | low | subtask_name, gcode_file, plate_num |
 | stage_change | medium | stage and previous stage |
 | hms_error_new | high | errors: code, description |
 | hms_error_cleared | medium | prev_error_count |
 | health_escalated | high | from_verdict, to_verdict, score |
 | health_recovered | medium | from_verdict, to_verdict, score |
 
-- `job_started` does not fire for the usual PREPARE to RUNNING start. Check `get_print_progress`.
-- Job alerts carry no job name; ask `get_job_info`.
-- Health alerts follow `stable_verdict`, at most one per 60 s. The first stable verdict after the server
-  starts never alerts, **even if it is critical**. The last verdict is remembered across jobs, so a new
-  job can open with a "recovered" or "escalated" relative to the previous one.
+- `job_started` fires when printing starts, after the preparation stages, not when the file is sent.
+- Health alerts follow `stable_verdict`, at most one per 60 s. Each job is judged on its own: its first stable
+  verdict alerts when it is warning or critical, with `from_verdict` null, and is silent when clean.
+- On H2 series the score counts only what rises above a normal frame, so a warning there means something in view
+  changed. Look at the frame before you worry the user.
 - `score` is the latest frame's `anomaly_score`, which can disagree with `to_verdict`.
 - Repeats of one stage or HMS code within 30 s are suppressed. Only active HMS faults alert.
 - A FAILED state means the last job failed, not that the printer is broken (see `printer-state`).
@@ -206,5 +207,5 @@ push. The queue holds 50 per printer and is lost on server restart.
 | `no_camera` | model has no camera; use state and HMS only |
 | `stream_failed` | frame capture failed; retry once, then check the camera connection |
 | `analysis_failed` | scoring raised; report `detail`, look at a `get_snapshot` frame instead |
-| `no_result` | monitor has nothing yet: wait, or the printer was added after startup |
+| `no_result` | monitor has nothing yet: wait |
 | `no_images` | stage gated or reloaded after restart; use `analyze_active_job` |

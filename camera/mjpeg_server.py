@@ -649,7 +649,7 @@ poll();setInterval(poll,2000);
   var EDGE={rtsps:{target:0.5,max:1.5},jpeg:{target:2.5,max:8}};
   // a TCP path that goes quiet looks like a live stream; reconnect when no bytes come for this long
   var STALL_MS={rtsps:10000,jpeg:20000};
-  var camera='rtsps',serverRate=0,ctrl=null,ms=null,sb=null,pending=[],frames=[],lastQ=null;
+  var camera='rtsps',serverRate=0,ctrl=null,ms=null,sb=null,pending=[],frames=[],lastQ=null,trimmedTo=null;
   var stopped=false,gen=0,lastByteAt=0,fpsHist=[];
   if(hasRVFC){var tick=function(now){frames.push(now);video.requestVideoFrameCallback(tick);};video.requestVideoFrameCallback(tick);}
   function ahead(){var b=video.buffered;return b&&b.length?b.end(b.length-1)-video.currentTime:null;}
@@ -714,10 +714,14 @@ poll();setInterval(poll,2000);
     var chunk=pending.shift();
     try{sb.appendBuffer(chunk);}catch(e){restart();}
   }
+  // Drop played video once per 10 s of playback, never on every append: Safari leaves a sliver at
+  // the old start after a remove, so a check on buffered.start(0) stays true for good, and its
+  // removes are slow enough that one per append fed the player at a quarter of real time.
   function trimBuffer(){
     if(!sb||sb.updating||!video.buffered.length)return;
-    var s=video.buffered.start(0);
-    if(video.currentTime-s>20){try{sb.remove(s,video.currentTime-10);}catch(e){}}
+    if(trimmedTo===null)trimmedTo=video.buffered.start(0);
+    var to=video.currentTime-10;
+    if(to-trimmedTo>10){trimmedTo=to;try{sb.remove(0,to);}catch(e){}}
   }
   function retry(g,ms_){setTimeout(function(){if(g===gen)restart();},ms_);}
   function start(){
@@ -769,7 +773,7 @@ poll();setInterval(poll,2000);
   function stop(){
     stopped=true;
     try{if(ctrl)ctrl.abort();}catch(e){}
-    pending=[];frames=[];
+    pending=[];frames=[];trimmedTo=null;
     try{if(ms&&ms.readyState==='open')ms.endOfStream();}catch(e){}
     sb=null;ms=null;
     video.removeAttribute('src');video.load();

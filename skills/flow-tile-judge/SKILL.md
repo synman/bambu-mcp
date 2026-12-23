@@ -11,6 +11,7 @@ choice, and on dark filament it can name a likely winner. When touch and photo d
 | Tool | What it does |
 |---|---|
 | `judge_flow_tiles` | grades the photo, scores the tiles it can, works out the new ratio, builds a report page |
+| `compare_flow_tile_photos` | measures the print lines in two or more tilted photos, calls each tile flat, over or under |
 | `judge_flow_tower` | turns the layer where the wall breaks into a limit, builds a report page |
 | `capture_photo` | averages a burst from the printer's camera into one still, sends nothing to the printer |
 
@@ -87,13 +88,20 @@ Lower is more closed. `dark share` is the share of a tile sitting in dark seams.
 used on a full grade. `roughness` is how much the brightness varies after the lamp's fall-off is divided out. It works on any
 colour but only finds clearly open tiles: on white filament a closed tile and a slightly open one read the same.
 
-- **Neither score sees too much flow.** A too-high tile can look just as closed, or closer to perfect. Only a fingertip finds
+- **Neither score in this step sees too much flow.** A too-high tile can look just as closed, or closer to perfect. Only a fingertip finds
   the ridges. For tiles above the pick, say the photo cannot settle it.
 - **`more_open` means less smooth, not under.** A tile above the pick can land there from the shadows of ridges or blobs. You may say
   what you see on it by eye, as your own reading. The tiles below the pick that land there are under.
 - **A pick at the top of the range** means a higher flow was not tried. On the fine pass that is normal at `0`.
 - Score raw pictures only. A contrast stretch per tile changes the order.
 - Two photos of the same print are repeats. Judge each alone and see whether they agree.
+
+## 3b. When one photo cannot pick
+
+On light filament, and on most fine passes, step 3 ends `narrow` or tied. Then read `references/two-photo-read.md` and
+use `compare_flow_tile_photos`. It needs two **tilted** photos, not the straight-down one from step 1, and the page has the
+guide to tell the user, in lines you can say aloud. It can find too much flow, which step 3 cannot. It still cannot rank the
+flat tiles, so step 4 stays.
 
 ## 4. Get the touch pick
 

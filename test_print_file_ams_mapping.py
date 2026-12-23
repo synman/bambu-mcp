@@ -285,6 +285,17 @@ def test_print_file_caller_mapping_bypasses_resolution():
     assert printer.calls[0]["use_ams"] is True
 
 
+def test_print_file_refuses_a_mapping_that_names_no_ams_tray():
+    for bad in ([255], [1, 254], "[-1, 255]", [104], [136], [512], [-2], [1.5], ["x"], [None], [True], "7", "nope", {"1": 2}):
+        printer, result = _run([], [], ams_mapping=bad, use_ams=True)
+        assert printer.calls == [] and result.get("error"), (bad, result)
+        if "25" in str(bad):
+            assert "use_ams=False" in result["error"], result
+    for good in ([0], [103, -1], "[128, 135]", ["1", "-1"]):
+        printer, result = _run([], [], ams_mapping=good, use_ams=True)
+        assert result.get("success") is True and len(printer.calls) == 1, (good, result)
+
+
 def test_print_file_empty_string_mapping_means_not_provided():
     # the print app's own URL sends ams_mapping= ; an empty override must resolve, not publish "".
     printer, result = _run([Spool(0, 1, "ABS", "black")], [F(1, "ABS", "#000000")], ams_mapping="", use_ams=True)

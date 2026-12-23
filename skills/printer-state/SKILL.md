@@ -222,7 +222,7 @@ The server holds one MQTT session per printer. Diagnose in this order:
 3. `add_printer(name, ip, serial, access_code)`. It **overwrites** an existing name. To change one
    field use `update_printer_credentials`.
 4. Confirm with `get_printer_connection_status`. History, charts and the job health monitor start
-   for a newly added printer only after the server restarts.
+   with the printer's first update.
 
 `rename_printer` renames the device itself, not the name this server uses.
 

@@ -115,12 +115,9 @@ def add_printer(
     Notes:
         The success string means a session was launched, not that the printer is reachable: an
         unreachable ip still returns it, with the session left in QUIT and no automatic retry.
-        Confirm with ``get_printer_connection_status``. A printer added at runtime gets an MQTT
-        session and the live-state tools, but telemetry collection and the job health monitor are
-        registered only at server startup. Until the MCP server restarts, the monitoring and
-        chart tools (``get_monitoring_data``, ``get_monitoring_history``, ``get_monitoring_series``,
-        ``open_charts``) report it as not connected, and ``open_job_state`` and the cached side
-        of ``analyze_active_job`` have no monitor results.
+        Confirm with ``get_printer_connection_status``. Telemetry collection and the job health
+        monitor start on the printer's first update, so until it has answered once the monitoring
+        and chart tools report it as not connected.
     """
     log.debug("add_printer: called for name=%s ip=%s serial=%s access_code=<redacted> user_permission=%s", name, ip, serial, user_permission)
     if not user_permission:
@@ -325,8 +322,7 @@ def disconnect_printer(name: str, user_permission: bool = False) -> str:
         disconnected across restarts (``~/.bambu-mcp/connection_<name>.json``) until
         ``start_printer`` or ``add_printer`` connects it again. The per-printer job
         monitor is NOT stopped: camera.job_monitor exposes only a global stop_all(), no per-printer
-        stop, so it keeps running. That applies only to printers registered at server startup; one
-        added later with ``add_printer`` has no monitor.
+        stop, so it keeps running and does nothing until the printer is back.
     """
     log.debug("disconnect_printer: called for name=%s user_permission=%s", name, user_permission)
     if not user_permission:

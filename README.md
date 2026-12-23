@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 1.5.0** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 1.6.0** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
@@ -91,7 +91,7 @@ Run `.venv/bin/python3 server.py --transport streamable-http` and point the clie
 ## Tools
 
 <!-- gen_docs:tools:begin -->
-109 tools (56 read-only, 53 write) and 89 REST routes. Full reference: [bambu-mcp docs](https://synman.github.io/bambu-printer-manager/bambu-mcp/).
+110 tools (57 read-only, 53 write) and 89 REST routes. Full reference: [bambu-mcp docs](https://synman.github.io/bambu-printer-manager/bambu-mcp/).
 
 | Category | Tools |
 |---|---|
@@ -110,7 +110,7 @@ Run `.venv/bin/python3 server.py --transport streamable-http` and point the clie
 | [Alerts](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/notifications/) | `get_pending_alerts` |
 | [Snapshots & Monitoring Data](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/snapshots/) | `get_monitoring_data`, `get_monitoring_history`, `get_monitoring_series`, `get_snapshot` |
 | [Charts](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/charts/) | `open_charts`, `render_charts_html`, `render_charts_panels` |
-| [Calibration Photos](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/calibration-photos/) | `capture_photo`, `judge_flow_tiles`, `judge_flow_tower` |
+| [Calibration Photos](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/calibration-photos/) | `capture_photo`, `compare_flow_tile_photos`, `judge_flow_tiles`, `judge_flow_tower` |
 | [Skills](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/skills/) | `get_skill` |
 <!-- gen_docs:tools:end -->
 

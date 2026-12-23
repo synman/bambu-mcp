@@ -122,7 +122,7 @@ def _cycle_bpm_log_level() -> None:
 # ── MCP server ─────────────────────────────────────────────────────────────
 # Version of record. Bumped by hand with every change to a serving file; hooks/version_bump_gate.py
 # blocks a commit that skips it, and pyproject.toml must read the same string (test_version.py).
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 
 mcp = sdk.make_server(
     "bambu-mcp",
@@ -184,6 +184,10 @@ def _get_alerts_resource(name: str) -> str:
     except Exception:
         return "[]"
 
+from notifications import notifications as _notifications  # noqa: E402
+
+_notifications.wire_push(lambda name: sdk.push_resource_updated(mcp, f"bambu://alerts/{name}"))
+
 # ── Register prompt ────────────────────────────────────────────────────────────
 @mcp.prompt(
     name="bambu_system_context",
@@ -199,53 +203,36 @@ def _bambu_system_context_prompt() -> str:
 
 # ── Lifecycle ──────────────────────────────────────────────────────────────────
 def _startup() -> None:
-    """Start MQTT sessions for all configured printers and wire data_collector + job_monitor."""
+    """Wire telemetry and the job health monitor, then start a session per configured printer."""
     try:
         from session_manager import session_manager
         from data_collector import data_collector
         from auth import get_configured_printer_names
 
+        # One callback for every printer, wired before any session starts. It registers a printer
+        # on its first update, so one added later is watched like the ones configured at startup.
+        def _watch(name: str) -> None:
+            printer = session_manager.get_printer(name)
+            if printer is None:
+                return
+            data_collector.register_printer(name)
+            data_collector.on_update(name, printer)
+            try:
+                from camera import job_monitor
+                job_monitor.register(name)
+                job_monitor.on_update(name)
+            except Exception as exc:
+                log.warning("job_monitor error for %s (monitor disabled): %s", name, exc)
+
+        session_manager.register_update_callback(_watch)
+
         printer_names = get_configured_printer_names()
         if not printer_names:
             log.info("No printers configured. Use add_printer(..., user_permission=True) to add one.")
-            return
-
-        session_manager.start_all()
-
         for name in printer_names:
             data_collector.register_printer(name)
-
-            def _data_cb(n: str = name) -> None:
-                p = session_manager.get_printer(n)
-                if p is not None:
-                    data_collector.on_update(n, p)
-
-            session_manager.register_update_callback(_data_cb)
-
-        # Wire job monitor — auto-reference + 60s analysis loop per printer.
-        try:
-            from camera import job_monitor
-            for name in printer_names:
-                job_monitor.register(name)
-                session_manager.register_update_callback(
-                    lambda n=name: job_monitor.on_update(n)
-                )
-                log.info("job_monitor: registered for %s", name)
-        except Exception as exc:
-            log.warning("job_monitor startup error (monitor disabled): %s", exc)
-
+        session_manager.start_all()
         log.info(f"Started sessions for {len(printer_names)} printer(s): {printer_names}")
-
-        # Wire notification manager — captures event loop for out-of-band resource push.
-        # _startup() runs in a non-async daemon thread, so there is no running event
-        # loop.  Create one explicitly rather than relying on get_event_loop().
-        try:
-            from notifications import notifications as _notifications
-            import asyncio
-            loop = asyncio.new_event_loop()
-            _notifications.wire_mcp_server(mcp, loop)
-        except Exception as exc:
-            log.warning("notifications wiring error (push disabled): %s", exc)
 
     except Exception as exc:
         log.warning(f"Startup error (sessions not started): {exc}")

@@ -8,12 +8,25 @@ Weighted sum, each signal scaled to 0-1, weights renormalised to sum to 1, cappe
 |---|---|---|
 | diff | 0.35 | mean absolute pixel difference / 255 |
 | strand | 0.25 | line response / strand cap |
-| local_var | 0.20 | mean 8x8 standard deviation / 5000 |
+| local_var | 0.20 | (mean 8x8 standard deviation - 20) / 40, at least 0 |
 | edge | 0.12 | edge density / 0.3 |
 | hot_pct | 0.08 | share of bright pixels |
 
-The local_var divisor is far larger than any 8x8 standard deviation can reach (at most 127.5), so that
-term adds almost nothing. With no reference frame the diff term is 0 and its weight is not handed on.
+An H2 series camera has its own ranges, because its frame, lamp glare and moving gantry read high on a good
+print. Each signal is (value - start) / (full - start), held to 0-1. The strand cap below is not used there.
+
+| H2 signal | Start | Full | Highest seen on a good print |
+|---|---|---|---|
+| diff | 0.26 | 0.60 | 0.256 |
+| strand | 0.18 | 0.30 | 0.197 |
+| local_var | 18 | 38 | 18.0 |
+| edge | 0.055 | 0.115 | 0.055 |
+| hot_pct | 0.47 | 1.0 | 0.467 |
+
+Measured on one H2D and one print, layer 1. Those frames score 0.04 or less, or 0.05 for TPU. With 40 loops of strand drawn
+over such frames, about half warn when the loops are the part's green and all warn when they are white. No real
+failure has been scored yet.
+Other series count from zero, as in the first table. With no reference frame the diff term is 0 and its weight is not handed on.
 TPU raises any score to at least 0.05.
 
 | Nozzle (mm) | Strand cap |
@@ -143,7 +156,8 @@ The external spool has no humidity reading (index 0).
 
 | Stable verdict | Multiplier |
 |---|---|
-| clean, or fewer than 3 samples | 0.65 |
+| none yet (fewer than 3 samples, or `analyze_active_job`) | 1.00 |
+| clean | 0.65 |
 | warning, score in the lower half of the band | 0.85 |
 | warning, score in the upper half | 1.05 |
 | critical | 1.00 |
@@ -154,7 +168,13 @@ The external spool has no humidity reading (index 0).
 |---|---|
 | no brim | 1.10 + 0.05 x humidity tier |
 | mouse ear brim | 0.92 |
-| infill (always read as 15%) | 1.05 |
+| raft (replaces the brim rows) | 0.72 |
+| normal supports | 1.05 |
+| tree supports | 1.12 |
+| infill under 10% | 1.15 |
+| infill 10% to under 20% | 1.05 |
+| infill 40% or more | 0.95 |
+| first layer 0.25 mm or thicker | 0.92 |
 | 1 wall loop | 1.15 |
 | 2 wall loops | 1.05 |
 

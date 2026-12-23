@@ -74,8 +74,9 @@ def get_snapshot(name: str, resolution: str = "native", quality: int = 85, inclu
         name: Printer name (see ``get_configured_printers``).
         resolution: Output image dimensions, resized before JPEG encoding. One of "native" (original camera
             resolution, varies by model, may be 1920x1080 or larger; default), "1080p" (1920x1080),
-            "720p" (1280x720), "480p" (854x480), "360p" (640x360), "180p" (320x180). Every resolution but "native"
-            forces 16:9 and does not keep the camera's aspect ratio. Any other value is
+            "720p" (1280x720), "480p" (854x480), "360p" (640x360), "180p" (320x180). Every one but "native"
+            is a box: the frame is shrunk to fit inside it, keeps its shape and is never enlarged. A 1680x1080
+            frame at "720p" comes back 1120x720. Any other value is
             rejected with ``invalid_resolution`` (see Returns).
         quality: JPEG compression, an integer from 1 to 100 (higher = less compression, larger file). Default 85.
             Typical useful range: 55-95. Any other value (out of range, not an integer, a bool) is rejected with

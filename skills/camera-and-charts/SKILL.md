@@ -74,8 +74,8 @@ errors, filament, speed, Wi-Fi). Use `status` when you need the picture and the 
 
 - Allowed: `native`, `1080p`, `720p`, `480p`, `360p`, `180p`. `quality` is a whole number from 1 to 100.
   The defaults are `native` and 85, the largest, so pass `720p` and 75 for routine looks. Sizes are rough upper guides.
-- **Every setting but `native` resizes to a fixed 16:9 size and does not keep the aspect ratio.** An H2D frame is
-  1680x1080, so it comes out stretched sideways. Use `native` for anything you measure or compare pixel by pixel.
+- Every setting but `native` is a box the frame is shrunk to fit. It keeps its shape and is never enlarged: a
+  1680x1080 H2D frame at `720p` comes back 1120x720. Use `native` for anything you measure.
   `native` with quality 85 is the camera's own bytes.
 - Never poll with `native`.
 

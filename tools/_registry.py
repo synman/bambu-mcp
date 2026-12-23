@@ -11,7 +11,7 @@ and stop the local stream server (start_stream, stop_stream), and for set_user_p
 writes only the server's local preference file. The tools that only show data are
 read-only even though they write a temp file or open a viewer or browser tab (view_stream,
 open_charts, open_job_state, open_plate_layout, open_plate_viewer, capture_photo, judge_flow_tiles,
-judge_flow_tower), as is analyze_active_job,
+compare_flow_tile_photos, judge_flow_tower), as is analyze_active_job,
 whose store_as_reference option is an opt-in mode; they are not idempotent because each repeat
 opens another window. get_pending_alerts is read-only because its purpose is to read, with the
 queue drain documented. Titles carry a "Bambu: " prefix so they stay unique across the MCP servers a client registers together.
@@ -122,6 +122,7 @@ ANNOTATIONS: dict[str, tuple[str, bool, bool, bool, bool]] = {
     "get_temperatures": ("Bambu: Get Temperatures", True, False, True, False),
     "get_user_pref": ("Bambu: Get Sticky Preference", True, False, True, False),
     "get_wifi_signal": ("Bambu: Get Wi-Fi Signal", True, False, True, False),
+    "compare_flow_tile_photos": ("Bambu: Compare Flow Tile Photos", True, False, False, False),
     "judge_flow_tiles": ("Bambu: Judge Flow Tiles", True, False, False, False),
     "judge_flow_tower": ("Bambu: Judge Max Flow Tower", True, False, False, False),
     "list_sdcard_files": ("Bambu: List SD Card Files", True, False, True, True),

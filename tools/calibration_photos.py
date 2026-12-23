@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 import public_url
-from photo import report, source, tiles as tile_scores, tower
+from photo import report, source, texture, tiles as tile_scores, tower
 
 log = logging.getLogger(__name__)
 
@@ -87,6 +87,49 @@ def judge_flow_tiles(photo: str, tiles: dict, nozzle_mm: float = 0.4, touch_pick
     log.info("judge_flow_tiles: grade=%s tiles=%d", result["grade"], len(quads))
     return result | {"pick": pick, "provisional": touch is None, "new_ratio": ratio, "report_url": public_url.generated_url(path),
                      "report_path": str(path)}
+
+
+def compare_flow_tile_photos(photos: list[dict], filament: str = "") -> dict:
+    """
+    Measure the print lines on flow tiles in two or more photos, and call each tile flat, over or under.
+
+    WHEN to use: ``judge_flow_tiles`` graded the photo ``narrow`` or tied its tiles, which is normal on light
+    filament. Load the ``flow-tile-judge`` skill first: these photos are taken in a different way.
+
+    A tile gets a call only when it is usable in two photos and both agree. Never turn ``no call`` into a pick.
+
+    Args:
+        photos: 2 to 6 photos of the same tiles: ``[{"photo": <file name>, "tiles": {label: corners}}, ...]``. Names,
+            labels and boxes are as in ``judge_flow_tiles``. Give four corners, since the photos are tilted.
+        filament: Text shown on the report page.
+
+    Returns:
+        ``calls`` (per label: ``call`` is "flat", "ridges, over", "grooves, under", "rough, way unclear" or "no
+        call", with ``why``, ``times_flattest`` per photo and mean ``skew``), ``flat`` (labels), ``warnings``,
+        ``photos`` (per photo and tile: ``lines``, ``rest``, ``total``, ``skew``, ``pitch_mm``, ``px_mm``, ``clipped`` and
+        ``fault``, empty when usable), ``report_url``, and ``sheet_url``, one picture to send.
+        ``{"error": ...}`` for a missing or unreadable photo, or a bad label or box.
+    """
+    try:
+        if not isinstance(photos, list) or not 2 <= len(photos) <= 6:
+            raise ValueError("give 2 to 6 photos of the same tiles")
+        if not all(isinstance(p, dict) and p.get("photo") and "tiles" in p for p in photos):
+            raise ValueError('each photo is {"photo": file name, "tiles": {label: corners}}')
+        names = [str(p["photo"]) for p in photos]
+        if len(set(names)) != len(names):
+            raise ValueError("the same photo is listed twice: a second photo is what makes the call")
+        imgs = [source.load(n) for n in names]
+        result, shots, quads = texture.analyse([(img, p["tiles"]) for img, p in zip(imgs, photos)])
+    except ValueError as exc:
+        return {"error": str(exc)}
+    facts = [("Filament", filament)] if filament else []
+    path = report.save("texture", report.texture_page(names, imgs, result, shots, quads, facts))
+    sheet = report.texture_sheet(names, result, shots)
+    log.info("compare_flow_tile_photos: photos=%d flat=%d", len(photos), len(result["flat"]))
+    numbers = [{"photo": n, "tiles": {k: {a: v if isinstance(v, str) else round(v, 3) for a, v in m.items() if a not in ("flat", "share", "median")}
+                                      for k, m in s.items()}} for n, s in zip(names, shots)]
+    return result | {"photos": numbers, "report_url": public_url.generated_url(path), "report_path": str(path),
+                     "sheet_url": public_url.generated_url(sheet), "sheet_path": str(sheet)}
 
 
 def judge_flow_tower(breaks: list[dict], start: float = 0.0, end: float = 0.0, step: float = 0.0, nozzle_mm: float = 0.4,

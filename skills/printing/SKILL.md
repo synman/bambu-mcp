@@ -79,6 +79,7 @@ Label each "(your preference)" or "(default)". After a successful start, save wh
 | Type Match | same material, wrong colour. It WILL print; tell the user |
 | Color Match Only | **different material**, accepted because colour distance is under 60. It WILL print; warn clearly |
 
+A list you pass is checked first: 254, 255 or a number that is no tray is refused and nothing is sent.
 A filament with no acceptable spool makes `print_file` refuse and list what is loaded. Two filaments of one material may share a tray.
 
 ### Writing `ams_mapping` yourself
@@ -110,7 +111,6 @@ Extruder 0 is RIGHT, extruder 1 is LEFT. A spool must feed the nozzle the filame
 Pass `use_ams=False` and no `ams_mapping`. The holder is derived from the plate (right holder for a right-nozzle filament, left for left) and cannot be chosen, so tell the user which holder to load. A printer with no AMS needs this too, because the default `use_ams=True` refuses.
 
 - Two-nozzle printer and a plate with no extruder map: refused rather than guessed. Re-slice.
-- Right after a restart, wait for telemetry first: until then a two-nozzle printer is treated as single-nozzle.
 - One job mixing AMS and an external holder cannot be built by this server. Start it from the slicer.
 
 ## Options for `print_file`

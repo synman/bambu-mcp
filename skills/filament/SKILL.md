@@ -59,11 +59,11 @@ Four different numbers exist. Do not swap them.
 | Tray | `tray_id` | spool `id` |
 |---|---|---|
 | 4-slot unit | `ams_id * 4 + slot` (unit 0 slot 2 = 2, unit 1 slot 0 = 4) | same |
-| AMS HT | `ams_id + slot` (128) | 16 |
+| AMS HT | `ams_id + slot` (128, a second unit 129) | 16, a second unit 17 |
 | External holder, only one or LEFT | 254 | 254 |
 | External holder, RIGHT (two-nozzle) | 255 | 255 |
 
-Trap: an AMS HT spool shows `id` 16 but its `tray_id` is 128. bpm gives every AMS HT unit spool `id` 16, so with two of them tell spools apart by `ams_id`.
+Trap: an AMS HT spool shows `id` 16 but its `tray_id` is 128. The `id` is `ams_id - 128 + 16`; never send it as a tray.
 
 ### Which nozzle a unit feeds
 

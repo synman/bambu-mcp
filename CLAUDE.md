@@ -14,7 +14,7 @@
 
 ## Architecture
 
-- 109 MCP tools, 89 HTTP routes (via `gen_docs.py`), 1 system prompt
+- 110 MCP tools, 89 HTTP routes (via `gen_docs.py`), 1 system prompt
 - Domain knowledge lives in `skills/<name>/SKILL.md`, served over the MCP Skills extension and by `get_skill`. Tool docstrings point there and never to an outside store. Each fact a skill states is pinned by its `test_skill_<name>.py`, so change the code, the skill and the test together
 - Errors: every tool failure reaches the client as `{"error": "<reason>"}`. `sdk.published()` does it for all tools, so a tool may return an `"Error: ..."` text or raise. A call with missing or wrong-typed arguments is refused by the SDK before the tool runs, in the SDK's own shape
 - Calibration photos: `photo/` grades and scores any camera's photo. It holds no device code. Limits live in `photo/standard.py` only

@@ -245,7 +245,7 @@ _ROUTE_PARAM_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("print_3mf",                       "platenum"):    "Plate number within the .3mf project (1-based).",
     ("print_3mf",                       "plate"):       "Build plate surface type.",
     ("print_3mf",                       "use_ams"):     "Print from the AMS. With no ams_mapping the mapping is resolved from the loaded spools by type and colour; the request is refused (400) when a filament has no loaded match. With use_ams=false the plate's own extruder assignment picks the external holder, and a dual-nozzle plate with no extruder map is refused (400).",
-    ("print_3mf",                       "ams_mapping"): "JSON array indexed by 1-based filament id, each an absolute tray id (4-slot AMS ams_id*4+slot, AMS HT 128+slot, -1 unused), e.g. [1,-1,128]. Omit to resolve from the loaded spools — the project file carries no usable mapping.",
+    ("print_3mf",                       "ams_mapping"): "JSON array indexed by 1-based filament id, each an absolute tray id (4-slot AMS ams_id*4+slot, AMS HT 128+slot, -1 unused), e.g. [1,-1,128]. An external holder (254, 255) is refused (400): send use_ams=false and no mapping. Omit to resolve from the loaded spools — the project file carries no usable mapping.",
     ("print_3mf",                       "bl"):          "Bed leveling before printing. auto runs a quick check and skips it when it is not needed. true and false still work. Default off.",
     ("print_3mf",                       "flow"):        "Flow dynamics calibration before printing. auto skips it when the filament was calibrated recently. true and false still work. Default off.",
     ("print_3mf",                       "nozzle_offset"): "Nozzle offset calibration before printing, on printers with two nozzles. Others ignore it. Default auto.",
@@ -748,7 +748,7 @@ _ROUTE_EXAMPLES: dict[str, dict] = {
             "success_probability": 0.95,
             "decision_confidence": 0.82,
             "factor_contributions": {"material": 0.04, "platform": 0.0, "anomaly": 0.026, "thermal": 0.0, "humidity": 0.0, "stability": 0.0, "settings": 0.0, "progress": 0.29},
-            "stable_verdict": "clean",
+            "stable_verdict": None,
             "stage": 255,
             "stage_name": "printing",
             "stage_gated": False,
@@ -1536,6 +1536,12 @@ def _build_app():
             flow = parse_calibration_mode(_rargs().get("flow") or "off")
             nozzle_offset = parse_calibration_mode(_rargs().get("nozzle_offset") or "auto")
             tl = _rargs().get("tl") == "true"
+            if ams_mapping:
+                from tools.files import _ams_mapping_refusal
+                refusal = _ams_mapping_refusal(ams_mapping)
+                if refusal:
+                    log.warning("print_3mf: refused: %s", refusal)
+                    return _err(refusal, code=HTTPStatus.BAD_REQUEST)
             if use_ams and not ams_mapping:
                 # Same resolution as the print_file MCP tool: the 3mf carries no
                 # usable mapping, so build it from the loaded spools or refuse.
@@ -2755,7 +2761,7 @@ def _build_app():
           success_probability   — Bayesian print health score (0–1; 1.0 = fully healthy)
           decision_confidence   — agent's ability to assess failure given current data (0–1)
           factor_contributions  — dict of 8 Bayesian factor scores for radar chart (0–1 each)
-          stable_verdict        — consensus verdict from recent analysis window, or null
+          stable_verdict        — always null here: one frame cannot be steady
           stage                 — current printer stage code
           stage_name            — human-readable stage name
           stage_gated           — true when analysis is skipped due to non-printing stage

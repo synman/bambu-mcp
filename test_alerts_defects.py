@@ -26,6 +26,10 @@ Why it exists: two defects in the alert detector made three alert families silen
    "frame arrived" signal: it is set only by the get_version reply, which arrives BEFORE the
    first status frame, so a gate on it evaluates that reply's default IDLE too. The gate is
    the state's own marker: `wifi_signal_strength` is written only from a print status frame.
+7. The job alerts were empty: the detector asked SessionManager for get_job_info() and get_progress(), which do
+   not exist, and swallowed the error. A normal start (PREPARE, then RUNNING) raised no job_started at all.
+8. A job's first steady verdict never alerted, even a critical one, and a verdict was carried into the next job.
+9. The push to subscribed clients never ran: its event loop was made and never started.
 6. The health alert's `score` was always null: the detector read `composite_score`, a key the
    job monitor never stores (it stores `anomaly_score`).
 
@@ -585,8 +589,9 @@ def _real_monitor():
 
 def test_health_escalated_carries_the_monitors_anomaly_score():
     with _rig(real_camera=True) as (_, step, alerts), _real_monitor() as store:
+        step(gcode_state="RUNNING")
         store(_monitor_result("clean", 0.0512))
-        step()                                    # first verdict seen: no alert
+        step()                                    # a first verdict that is clean: no alert
         store(_monitor_result("warning", 0.4321))
         step(dt=100.0)
         (got,) = alerts("health_escalated")
@@ -596,12 +601,97 @@ def test_health_escalated_carries_the_monitors_anomaly_score():
 
 def test_health_recovered_carries_the_monitors_anomaly_score():
     with _rig(real_camera=True) as (_, step, alerts), _real_monitor() as store:
+        step(gcode_state="RUNNING")
         store(_monitor_result("critical", 0.9))
         step()
         store(_monitor_result("clean", 0.0731))
         step(dt=100.0)
         (got,) = alerts("health_recovered")
         assert got["payload"]["score"] == 0.0731, got["payload"]
+
+
+# --- defect 8: the first steady verdict, and one job's verdict leaking into the next --------
+
+def test_a_first_steady_verdict_that_is_not_clean_alerts_at_once():
+    for verdict in ("warning", "critical"):
+        with _rig(real_camera=True) as (_, step, alerts), _real_monitor() as store:
+            step(gcode_state="RUNNING")
+            store(_monitor_result(verdict, 0.31))
+            step()
+            step()
+            (got,) = alerts("health_escalated")
+            assert got["payload"] == {"from_verdict": None, "to_verdict": verdict, "score": 0.31}, got
+
+
+def test_a_job_does_not_inherit_the_last_jobs_verdict():
+    """The monitor drops its result on the update that starts a job, but after the detector ran."""
+    with _rig(real_camera=True) as (_, step, alerts), _real_monitor() as store:
+        step(gcode_state="RUNNING")
+        store(_monitor_result("critical", 0.9))
+        step()
+        step(gcode_state="FINISH", dt=100.0)
+        step(gcode_state="PREPARE", dt=100.0)
+        step(gcode_state="RUNNING", dt=100.0)       # the old critical is still cached here
+        store(None)
+        step()
+        store(_monitor_result("clean", 0.01))
+        step(dt=100.0)
+        assert len(alerts("health_escalated")) == 1 and not alerts("health_recovered"), alerts()
+
+
+def test_a_finished_jobs_cached_verdict_never_alerts():
+    with _rig(real_camera=True) as (_, step, alerts), _real_monitor() as store:
+        store(_monitor_result("critical", 0.9))     # reloaded from disk after a restart
+        step(gcode_state="FINISH")
+        step(dt=100.0)
+        assert alerts() == [], alerts()
+
+
+# --- defect 7: job alerts carry the job, and a normal start alerts ---------------------------
+
+def test_a_normal_start_alerts_once_with_the_job():
+    with _rig() as (printer, step, alerts):
+        job = printer.active_job_info
+        job.subtask_name, job.gcode_file, job.plate_num = "mat", "/_jobs/mat.gcode.3mf", 1
+        step(gcode_state="FINISH")
+        step(gcode_state="PREPARE")
+        step(gcode_state="RUNNING")
+        want = {"subtask_name": "mat", "gcode_file": "/_jobs/mat.gcode.3mf", "plate_num": 1}
+        (started,) = alerts("job_started")
+        assert started["payload"] == want, started
+        job.elapsed_minutes, job.current_layer = 649, 37
+        step(gcode_state="FINISH")
+        (done,) = alerts("job_finished")
+        assert done["payload"] == {**want, "elapsed_min": 649, "layer_num": 37}, done
+
+
+def test_a_resume_is_not_a_start():
+    with _rig() as (_, step, alerts):
+        for gs in ("PREPARE", "RUNNING", "PAUSE", "RUNNING"):
+            step(gcode_state=gs)
+        assert [a["type"] for a in alerts()] == ["job_started", "job_paused", "job_resumed"], alerts()
+
+
+def test_the_detector_and_the_monitor_agree_on_what_starts_a_job():
+    from camera import job_monitor
+    assert notifications._IDLE_STATES == job_monitor._IDLE_STATES
+    assert notifications._ACTIVE_STATES == job_monitor._ACTIVE_STATES
+
+
+# --- defect 9: the push -----------------------------------------------------------------------
+
+def test_each_alert_is_pushed_and_a_failing_push_loses_nothing():
+    pushed = []
+
+    def push(name):
+        pushed.append(name)
+        raise RuntimeError("client went away")
+
+    with _rig() as (_, step, alerts):
+        alerts.mgr.wire_push(push)
+        for gs in ("IDLE", "RUNNING", "FINISH"):
+            step(gcode_state=gs)
+        assert pushed == [_NAME, _NAME] and len(alerts()) == 2, (pushed, alerts())
 
 
 def test_the_seeded_result_has_the_shape_the_monitor_stores():

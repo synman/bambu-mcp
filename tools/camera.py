@@ -203,7 +203,7 @@ def _start_relay(name: str, printer) -> mse_relay.RelayProcess:
     return relay
 
 
-# Resolution string → (width, height); "native" means passthrough (no resize).
+# Resolution string → the box a frame is shrunk to fit; "native" means passthrough (no resize).
 _RESOLUTION_MAP: dict[str, tuple[int, int] | None] = {
     "native": None,
     "1080p":  (1920, 1080),
@@ -215,7 +215,9 @@ _RESOLUTION_MAP: dict[str, tuple[int, int] | None] = {
 
 
 def _resize_camera_frame(frame_bytes: bytes, resolution: str, quality_int: int) -> bytes:
-    """Resize and re-encode a JPEG camera frame.
+    """Shrink a JPEG camera frame to fit the resolution's box, keeping its shape, and re-encode it.
+
+    A frame already smaller than the box keeps its size.
 
     Used by get_snapshot. Returns the original bytes unchanged when resolution is
     "native" and quality_int is 85.
@@ -227,7 +229,7 @@ def _resize_camera_frame(frame_bytes: bytes, resolution: str, quality_int: int) 
     import io
     img = Image.open(io.BytesIO(frame_bytes))
     if dims is not None:
-        img = img.resize(dims, Image.LANCZOS)
+        img.thumbnail(dims, Image.LANCZOS)
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=quality_int)
     return buf.getvalue()
@@ -240,7 +242,7 @@ def get_snapshot(name: str, resolution: str = "native", quality: int = 85, inclu
     Captures one JPEG frame and returns it as a base64-encoded data URI suitable for
     direct display. Does not start or stop a background streaming server.
 
-    resolution controls image dimensions (resizes before JPEG encoding):
+    resolution names a box the frame is shrunk to fit, keeping its shape (never enlarged):
       "native" — original camera resolution (varies by model; may be 1920×1080 or larger)
       "1080p"  — 1920×1080
       "720p"   — 1280×720
@@ -670,7 +672,7 @@ def analyze_active_job(
         categories: List of category letters selecting which image assets are returned (case-insensitive); default None means ["X"], the composite only. Pass several letters to include more. See Notes for the categories and their sizes.
 
     Returns:
-        On success a dict of scalar fields: ``verdict``, ``stable_verdict``, ``success_probability``, ``decision_confidence``, ``factor_contributions``, ``anomaly_score``, ``hot_pct``, ``strand_score``, ``diff_score`` (null with no live reference, and during stages where the diff signal is suppressed), ``reference_age_s`` (null without a reference), ``quality``, ``layer``, ``total_layers``, ``progress_pct`` and ``timestamp``, plus one data URI per requested category: X adds ``job_state_composite_jpg`` (JPEG); P adds ``project_thumbnail_png`` and ``project_layout_png``; C adds ``raw_png`` and ``diff_png``; D adds ``air_zone_png``, ``mask_png``, ``annotated_png``, ``heat_png``, ``edge_png`` and ``factors_radar_png``; H adds ``health_panel_png``. Asset values are null when that image was not produced. ``stable_verdict`` is NOT computed by this tool and is always "clean", even when ``verdict`` is warning or critical; use ``verdict``. ``decision_confidence`` is computed against a single-sample confidence window and a fixed "clean" stability modifier, so it is not comparable to the background monitor's value for the same frame. ``decision_confidence`` is null if its own computation raises, and it loses its 0.25 camera-data weight while the job is in a preparation or maintenance stage (bed leveling, preheating, filament change, calibration, a pause: any stage ``get_job_info`` names in ``stage_id``), although the frame is still analyzed. ``success_probability`` and ``factor_contributions`` are always set on success.
+        On success a dict of scalar fields: ``verdict``, ``stable_verdict``, ``success_probability``, ``decision_confidence``, ``factor_contributions``, ``anomaly_score``, ``hot_pct``, ``strand_score``, ``diff_score`` (null with no live reference, and during stages where the diff signal is suppressed), ``reference_age_s`` (null without a reference), ``quality``, ``layer``, ``total_layers``, ``progress_pct`` and ``timestamp``, plus one data URI per requested category: X adds ``job_state_composite_jpg`` (JPEG); P adds ``project_thumbnail_png`` and ``project_layout_png``; C adds ``raw_png`` and ``diff_png``; D adds ``air_zone_png``, ``mask_png``, ``annotated_png``, ``heat_png``, ``edge_png`` and ``factors_radar_png``; H adds ``health_panel_png``. Asset values are null when that image was not produced. ``stable_verdict`` is always null: one frame cannot be steady. The monitor's is in ``open_job_state``. ``decision_confidence`` is computed for a single sample, and ``success_probability`` takes no credit for a steady clean run, so neither equals the background monitor's value for the same frame. ``decision_confidence`` is null if its own computation raises, and it loses its 0.25 camera-data weight while the job is in a preparation or maintenance stage (bed leveling, preheating, filament change, calibration, a pause: any stage ``get_job_info`` names in ``stage_id``), although the frame is still analyzed. ``success_probability`` and ``factor_contributions`` are always set on success.
         Errors are dicts: ``{"error": "Printer '<name>' not connected"}`` or ``{"error": "not_connected", "detail": "Printer hostname is not set"}`` from the printer lookup; ``{"error": "no_camera", "detail": "This printer model does not have a camera"}``; ``{"error": "not_connected"}`` when the printer has no MQTT state; ``{"error": "stream_failed", "detail": str}`` when the frame capture fails; ``{"error": "analysis_failed", "detail": str}`` when the analyzer raises, or when the failure-probability computation raises (``detail`` then begins "failure probability computation failed"). This tool does not check gcode_state itself and never returns ``no_active_job``.
 
     Notes:
@@ -894,7 +896,7 @@ def analyze_active_job(
     try:
         _fp, _factors = compute_failure_probability(
             report.score, report.thresh_warn, report.thresh_crit,
-            printer_context, stable_verdict=report.stable_verdict or "clean",
+            printer_context, stable_verdict=None,
         )
         _success_prob: float = round(1.0 - _fp, 4)
     except Exception as e:
@@ -929,7 +931,7 @@ def analyze_active_job(
 
     result = {
         "verdict":               report.verdict,
-        "stable_verdict":        report.stable_verdict,
+        "stable_verdict":        None,  # one frame cannot be steady; open_job_state has the monitor's
         "success_probability":   _success_prob,
         "decision_confidence":   _decision_conf,
         "factor_contributions":  _factors,

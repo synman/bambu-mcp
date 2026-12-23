@@ -128,107 +128,6 @@ def _fp_trend(history: list) -> str:
     return "stable"
 
 
-def _get_config_value(text: str, key: str, default: str = "") -> str:
-    """Extract a single key=value from a BambuStudio config/INI/gcode-header string."""
-    m = re.search(rf'(?:^|;)\s*{re.escape(key)}\s*=\s*(.+?)(?:\s*;.*)?$', text, re.MULTILINE)
-    return m.group(1).strip() if m else default
-
-
-def _read_print_settings(printer_name: str, job_name: str) -> dict:
-    """Extract slicer settings from the cached .3mf for the active job.
-
-    Returns a dict with:
-      has_support, support_type, brim_type, brim_width_mm, has_raft,
-      layer_height_mm, initial_layer_height_mm, infill_density_pct, wall_loops.
-    Returns {} if the local file is unavailable.
-    """
-    from session_manager import session_manager
-
-    printer = session_manager.get_printer(printer_name)
-    job     = session_manager.get_job(printer_name)
-    if not printer or not job:
-        return {}
-
-    gcode_file = getattr(job, "gcode_file", None)
-    if not gcode_file:
-        return {}
-
-    cfg_obj = getattr(printer, "config", None)
-    cache_base = getattr(cfg_obj, "bpm_cache_path", None)
-    serial     = getattr(cfg_obj, "serial_number", None)
-    if not cache_base:
-        return {}
-
-    cache_path = Path(cache_base)
-    if serial:
-        cache_path = cache_path / serial
-    filename  = gcode_file.lstrip("/").replace("/", "-")
-    localfile = cache_path / filename
-
-    if not localfile.exists():
-        log.debug("job_monitor[%s]: 3mf not cached locally, skipping print settings", printer_name)
-        return {}
-
-    try:
-        with ZipFile(str(localfile), "r") as zf:
-            cfg_text = ""
-            if "Metadata/project_settings.config" in zf.namelist():
-                with zf.open("Metadata/project_settings.config") as f:
-                    cfg_text = f.read().decode("utf-8", errors="ignore")
-            # Also try the gcode header (; key = value comments) as fallback.
-            gcode_header = ""
-            gcode_entry = f"Metadata/plate_1.gcode"
-            try:
-                if gcode_entry in zf.namelist():
-                    with zf.open(gcode_entry) as f:
-                        # Only read the header (first 8 KB) — settings are at the top.
-                        gcode_header = f.read(8192).decode("utf-8", errors="ignore")
-            except Exception:
-                pass
-            combined = cfg_text + "\n" + gcode_header
-    except BadZipFile:
-        log.debug("job_monitor[%s]: bad 3mf zip: %s", printer_name, localfile)
-        return {}
-    except Exception as e:
-        log.debug("job_monitor[%s]: print settings read error: %s", printer_name, e)
-        return {}
-
-    def _val(key, default=""):
-        return _get_config_value(combined, key, default)
-
-    def _int(key, default=0):
-        try:
-            return int(_val(key, str(default)).split("%")[0].strip())
-        except (ValueError, AttributeError):
-            return default
-
-    def _float(key, default=0.0):
-        try:
-            return float(_val(key, str(default)))
-        except (ValueError, AttributeError):
-            return default
-
-    brim_type     = _val("brim_type", "no_brim")
-    raft_layers   = _int("raft_layers", 0)
-    infill_raw    = _val("sparse_infill_density") or _val("infill_density") or "15%"
-    try:
-        infill_pct = float(infill_raw.strip().rstrip("%").strip())
-    except ValueError:
-        infill_pct = 15.0
-
-    return {
-        "has_support":             _val("enable_support", "0") not in ("0", "false", ""),
-        "support_type":            _val("support_type", "normal"),
-        "brim_type":               brim_type,
-        "brim_width_mm":           _float("brim_width", 0.0) if brim_type != "no_brim" else 0.0,
-        "has_raft":                raft_layers > 0,
-        "layer_height_mm":         _float("layer_height", 0.2),
-        "initial_layer_height_mm": _float("initial_layer_height", 0.2),
-        "infill_density_pct":      infill_pct,
-        "wall_loops":              _int("wall_loops") or _int("perimeters") or _int("perimeter_count") or 2,
-    }
-
-
 class _PrinterMonitor:
     """Tracks one printer's job state and runs background analysis."""
 
@@ -518,9 +417,11 @@ class _PrinterMonitor:
         try:
             with self._lock:
                 _current_window_size = len(self._confidence_window)
+                _steady_so_far = _stable_verdict(self._confidence_window)
             report = _analyze(jpeg, printer_context, reference_jpeg=ref_jpeg,
                               reference_age_s=ref_age, quality="auto",
                               window_size=_current_window_size,
+                              stable_verdict=_steady_so_far,
                               project_thumbnail_uri=project_thumbnail_uri,
                               project_layout_uri=project_layout_uri)
         except Exception as e:
@@ -549,7 +450,7 @@ class _PrinterMonitor:
         try:
             fp, factors = compute_failure_probability(
                 report.score, report.thresh_warn, report.thresh_crit,
-                printer_context, stable_verdict=sv or "clean",
+                printer_context, stable_verdict=sv,
             )
         except Exception as e:
             log.debug("job_monitor[%s]: failure_probability error: %s", printer_name, e)

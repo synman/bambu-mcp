@@ -994,6 +994,37 @@ def _protocol_tray_id(spool) -> int | None:
     return None
 
 
+def _ams_mapping_refusal(mapping: "str | list") -> str | None:
+    """Why this caller-given ams_mapping cannot be printed from, or None when it can.
+
+    Tray ids are the slicer's: 0-103 in 4-slot units, 128-135 in AMS HT units, -1 unused.
+    """
+    import json
+    try:
+        trays = json.loads(mapping) if isinstance(mapping, str) else mapping
+    except ValueError:
+        trays = None
+    if not isinstance(trays, list):
+        return f"ams_mapping must be a list of tray ids such as [1, -1, 128], not {mapping!r}."
+    for index, tray in enumerate(trays, 1):
+        try:
+            number = int(tray)
+            whole = not isinstance(tray, bool) and number == float(tray)
+        except (TypeError, ValueError, OverflowError):
+            whole = False
+        if whole and number in (254, 255):
+            return (
+                f"ams_mapping sends filament {index} to {number}, the external spool holder, which is not an "
+                "AMS tray. To print from the holder pass use_ams=False and leave ams_mapping empty."
+            )
+        if not whole or not (number == -1 or 0 <= number <= 103 or 128 <= number <= 135):
+            return (
+                f"ams_mapping sends filament {index} to {tray!r}, which is not a tray id. Use ams_id * 4 + slot "
+                "for a 4-slot AMS, 128 + slot for an AMS HT, or -1 for a filament the plate does not use."
+            )
+    return None
+
+
 def _usable_spools(spools: list) -> list[tuple[int, object]]:
     """(tray_id, spool) for every AMS-backed spool that can be printed from.
 
@@ -1293,7 +1324,8 @@ def print_file(
             (right holder for a filament sliced for the right extruder, left holder for the
             left) and refuses the print with an error when the plate has no extruder map. The
             holder cannot be chosen.
-        ams_mapping: Optional override, default None. When empty (None, ``""`` or ``[]``) and
+        ams_mapping: Optional override, default None. A list naming 254 or 255 (the external
+            holder) or a number that is no tray is refused before anything is sent. When empty (None, ``""`` or ``[]``) and
             ``use_ams`` is True, the mapping is resolved from the spools the printer last
             reported loaded, and on a printer with two nozzles only from an AMS on the nozzle
             the filament was sliced for: each project filament is matched to an AMS spool by exact type
@@ -1435,6 +1467,10 @@ def print_file(
         # "" and [] are the empty forms clients send for "no mapping" (the print app's own URL
         # sends ams_mapping=); treat them as absent rather than as an empty mapping.
         if ams_mapping not in (None, "", []):
+            refusal = _ams_mapping_refusal(ams_mapping)
+            if refusal:
+                log.warning("print_file: refused for %s: %s", name, refusal)
+                return {"error": refusal}
             # Coerce list → JSON string so print_3mf_file's json.loads() works
             if isinstance(ams_mapping, list):
                 ams_mapping = __import__("json").dumps(ams_mapping)

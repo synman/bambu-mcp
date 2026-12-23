@@ -34,8 +34,8 @@ Names are exact and case-sensitive. A wrong one returns `invalid_field` with the
 - `tool` is the first nozzle, not "the active one". On an H2D, `tool` is the right nozzle and `tool_1` the left.
 - A paused or dropped MQTT session still returns a URL, and the data stays frozen with no error. Check
   `get_printer_connection_status` when freshness matters.
-- History is in memory: it is empty after a server restart. A printer added while the server is running may have none
-  (`open_charts` then says `not_connected`).
+- History is in memory: it is empty after a server restart. It starts with a printer's first update, so for one
+  just added `open_charts` says `not_connected` until it answers.
 - `gcode_state_durations` is seconds per state for the current job, idle time included. It resets only on a new job
   name, so a `FAILED` entry can be left over from an earlier run. Read the current state instead.
 - No health records while idle or during preparation stages (leveling, heating, filament change, calibration, pause).

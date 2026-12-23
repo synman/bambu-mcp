@@ -173,7 +173,6 @@ def _diff_ramp(v: np.ndarray) -> np.ndarray:
 class JobStateReport:
     # Spaghetti detection metrics
     verdict: str = "clean"
-    stable_verdict: str = "clean"
     stage_gated: bool = False
     confidence_window: list = field(default_factory=list)
     score: float = 0.0
@@ -414,12 +413,20 @@ def _hazard_remaining(progress_pct: float, curve: str) -> float:
     return fl
 
 
+def _setting_number(settings: dict, key: str, default: float) -> float:
+    """A slicer setting as a number. The library hands them over as text: "3", "0.3", "10%"."""
+    try:
+        return float(str(settings.get(key, "")).strip().rstrip("%"))
+    except ValueError:
+        return default
+
+
 def compute_failure_probability(
     score: float,
     thresh_warn: float,
     thresh_crit: float,
     context: dict,
-    stable_verdict: str = "clean",
+    stable_verdict: Optional[str] = None,
 ) -> tuple[float, dict]:
     """Estimate probability this print will fail before completion.
 
@@ -436,7 +443,8 @@ def compute_failure_probability(
       5. Environmental modifiers     — enclosure, door/lid state, nozzle temp stability,
                                        bed temp delta from target, chamber temp vs material
       6. Hygroscopic penalty         — hygro_tier × AMS humidity index (1=wet…5=dry)
-      7. Stability modifier          — non-escalating warning is less alarming
+      7. Stability modifier          — a steady clean or a non-escalating warning is less
+                                       alarming; None (not known yet) changes nothing
       8. Slicer/print settings       — raft, brim, support, infill, wall loops
 
     Returns (failure_probability: float 0.0–1.0, factor_contributions: dict).
@@ -602,12 +610,12 @@ def compute_failure_probability(
     settings_mod = 1.0
     if ps:
         brim_type   = (ps.get("brim_type") or "no_brim").lower()
-        has_raft    = bool(ps.get("has_raft", False))
-        has_support = bool(ps.get("has_support", False))
+        has_raft    = _setting_number(ps, "raft_layers", 0) > 0
+        has_support = _setting_number(ps, "enable_support", 0) > 0
         support_type = (ps.get("support_type") or "normal").lower()
-        infill_pct  = float(ps.get("infill_density_pct") or 15)
-        wall_loops  = int(ps.get("wall_loops") or 2)
-        init_lh     = float(ps.get("initial_layer_height_mm") or 0.2)
+        infill_pct  = _setting_number(ps, "sparse_infill_density", 15)
+        wall_loops  = int(_setting_number(ps, "wall_loops", 2))
+        init_lh     = _setting_number(ps, "initial_layer_height", 0.2)
 
         # Raft > brim: strongest adhesion; overrides brim modifier.
         if has_raft:
@@ -795,6 +803,38 @@ def _spaghetti_weights(context: dict) -> tuple[dict, float, float, float]:
 # ---------------------------------------------------------------------------
 # Core spaghetti analysis
 # ---------------------------------------------------------------------------
+# Mean 8x8 standard deviation of the air zone, in grey levels. An H2D frame of a normal print reads
+# 13 to 18 from the gantry and the frame alone, so texture counts only above the floor. Loops of
+# strand drawn over such a frame read 25 to 41.
+_TEXTURE_FLOOR = 20.0
+_TEXTURE_FULL = 60.0
+
+# Where each signal starts to count and where it counts in full, for a camera whose normal frames have
+# been measured. An H2D's frame, lamp glare and moving gantry alone read up to diff 0.256, strand 0.197,
+# edge 0.055, texture 18.0 and hot 0.467 (73 frames and 60 monitor records of one good print,
+# 2026-12-22), enough to hold every frame over the warning line when counted from zero.
+_SCENE_RANGES: dict[str, dict[str, tuple[float, float]]] = {
+    "H2": {
+        "diff": (0.26, 0.60),
+        "strand": (0.18, 0.30),
+        "local_var": (18.0, 38.0),
+        "edge": (0.055, 0.115),
+        "hot_pct": (0.47, 1.0),
+    },
+}
+
+
+def _signal_ranges(series: str, strand_cap: float) -> dict[str, tuple[float, float]]:
+    """(start, full) per signal: the measured range for the series, else counted from zero."""
+    return _SCENE_RANGES.get(series) or {
+        "diff": (0.0, 1.0),
+        "strand": (0.0, max(strand_cap, 1e-6)),
+        "local_var": (_TEXTURE_FLOOR, _TEXTURE_FULL),
+        "edge": (0.0, 0.3),
+        "hot_pct": (0.0, 1.0),
+    }
+
+
 def _analyse_spaghetti(
     frame_rgb: np.ndarray,
     ref_rgb: Optional[np.ndarray],
@@ -855,20 +895,19 @@ def _analyse_spaghetti(
         diff_air = diff[az_y0:az_y1, az_x0:az_x1]
         diff_score = float(diff_air.mean() / 255.0)
 
-    # 5. Composite weighted score (normalize each signal to [0,1] before weighting)
-    n_strand   = min(strand_score / max(strand_cap, 1e-6), 1.0)
-    n_local    = min(local_var / 5000.0, 1.0)
-    n_edge     = min(edge_density / 0.3, 1.0)
-    n_diff     = diff_score if diff_score is not None else 0.0
-    n_hot      = hot_pct
-
-    score = (
-        weights["diff"]      * n_diff    +
-        weights["strand"]    * n_strand  +
-        weights["local_var"] * n_local   +
-        weights["edge"]      * n_edge    +
-        weights["hot_pct"]   * n_hot
-    )
+    # 5. Composite weighted score (scale each signal to [0,1] over its range before weighting)
+    ranges = _signal_ranges((ctx.get("printer_series") or "UNKNOWN").upper(), strand_cap)
+    signals = {
+        "diff": diff_score if diff_score is not None else 0.0,
+        "strand": strand_score,
+        "local_var": local_var,
+        "edge": edge_density,
+        "hot_pct": hot_pct,
+    }
+    score = 0.0
+    for key, value in signals.items():
+        start, full = ranges[key]
+        score += weights[key] * min(max(value - start, 0.0) / (full - start), 1.0)
     score = min(score, 1.0)
 
     # TPU floor — flexible material can produce benign air extrusions
@@ -1605,6 +1644,7 @@ def analyze(
     project_thumbnail_uri: Optional[str] = None,
     project_layout_uri: Optional[str] = None,
     window_size: int = 0,
+    stable_verdict: Optional[str] = None,
 ) -> JobStateReport:
     """
     Produce a JobStateReport from a raw JPEG frame.
@@ -1623,13 +1663,13 @@ def analyze(
                             is_chamber_light_on (bool), nozzle_diameter_mm (float),
                             nozzle_flow_type (str), speed_level (str),
                             active_filament (dict: type, color, tray_info_idx),
-                            print_settings (dict: support, brim, raft, infill_pct,
-                                            wall_loops, layer_height)
+                            print_settings (dict: the library's slicer_settings, text values)
         reference_jpeg    : prior captured frame for diff computation (optional)
         reference_age_s   : seconds since reference was captured (optional)
         quality           : "auto" | "preview" | "standard" | "full"
         project_thumbnail_uri : base64 data URI for plate isometric thumbnail (optional)
         project_layout_uri    : base64 data URI for annotated plate layout (optional)
+        stable_verdict    : the monitor's steady verdict so far, None when there is none
     """
     log.debug("analyze: frame=%d bytes quality=%s", len(frame_jpeg), quality)
 
@@ -1698,7 +1738,7 @@ def analyze(
     # Bayesian failure probability — same model used by background monitor.
     try:
         _fp, _factors = compute_failure_probability(
-            score, thresh_warn, thresh_crit, printer_context, stable_verdict="clean",
+            score, thresh_warn, thresh_crit, printer_context, stable_verdict=stable_verdict,
         )
         _ph = round(1.0 - _fp, 4)
     except Exception:

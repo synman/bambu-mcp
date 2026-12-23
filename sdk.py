@@ -13,6 +13,7 @@ is registered through. It gives every tool the same three things:
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import functools
 import inspect
@@ -27,14 +28,16 @@ try:
     from mcp.server.fastmcp.exceptions import ToolError
     from mcp.server.fastmcp.resources import FunctionResource
     MCP_MAJOR = 1
+    _MemoryBus = object
 except ImportError:
     from mcp.server import MCPServer as _Server
     from mcp.server.mcpserver.exceptions import ToolError
     from mcp.server.mcpserver.resources import FunctionResource
+    from mcp.server.subscriptions import InMemorySubscriptionBus as _MemoryBus
     MCP_MAJOR = 2
 
 __all__ = ["MCP_MAJOR", "SKILLS_DIR", "FunctionResource", "ToolError", "annotation", "http_app", "input_schema",
-           "make_server", "published", "server_version", "write_turn"]
+           "make_server", "published", "push_resource_updated", "server_version", "write_turn"]
 
 calls = logging.getLogger("bambu-mcp.calls")
 
@@ -61,6 +64,34 @@ def _skills_extension(folder):
     return [Skills(folder)]
 
 
+class _Bus(_MemoryBus):
+    """The SDK's subscription bus, plus the event loop its listeners live on.
+
+    Printer updates arrive on a library thread, and a listener may only be called on the server's
+    loop. Subscribing happens on that loop, so the bus learns it there. No listener, no loop.
+    """
+
+    loop = None
+
+    def subscribe(self, listener):
+        self.loop = asyncio.get_running_loop()
+        return super().subscribe(listener)
+
+
+def push_resource_updated(server, uri: str) -> bool:
+    """Tell every client listening to `uri` that it changed. Safe from any thread; never waits.
+
+    False when nobody has listened yet. Always False on mcp 1.x: its stateless HTTP mount keeps no
+    session to push to, so those clients poll.
+    """
+    bus = getattr(server, "_subscriptions", None)
+    if not isinstance(bus, _Bus) or bus.loop is None or bus.loop.is_closed():
+        return False
+    from mcp.server.subscriptions import ResourceUpdated
+    asyncio.run_coroutine_threadsafe(bus.publish(ResourceUpdated(uri=uri)), bus.loop)
+    return True
+
+
 def make_server(name: str, instructions: str | None = None, version: str = "", skills=None):
     """The server object, reporting `version` and not the SDK's own. `skills` is a folder to serve."""
     extensions = _skills_extension(skills) if skills else []
@@ -71,7 +102,7 @@ def make_server(name: str, instructions: str | None = None, version: str = "", s
         return server
     # The SDK logs a refusal's text at INFO, and that text can quote an argument.
     logging.getLogger("mcp.server.mcpserver.server").setLevel(logging.WARNING)
-    return _Server(name=name, instructions=instructions, version=version, subscriptions=False,
+    return _Server(name=name, instructions=instructions, version=version, subscriptions=_Bus(),
                    extensions=extensions)
 
 

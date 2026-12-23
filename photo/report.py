@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 import public_url
+from photo import texture
 
 MINUS = "\u2212"
 PAGE_W, PHOTO_H, BAR_PX = 1000, 760, 110
@@ -146,6 +147,55 @@ def tiles_page(img, result, seen, quads, touch=None, facts=()):
             f'<section><h2>Photo grade: {result["grade"]}</h2><p class="sub">The first three checks set the grade. The rest are cautions.</p><div class="wide"><table><tr><th>Check</th><th>Result</th><th>Measured</th></tr>{checks}</table></div></section>')
     return _page(head, line, [*facts, ("Photo grade", result["grade"].capitalize())], body,
                  "The score does not see too much flow. A tile with too much can look just as closed. Ridges under a fingertip mean too much flow.")
+
+
+def texture_page(names_, imgs, result, shots, quads, facts=()):
+    """The calls, then each photo with its outlines, close-ups and numbers."""
+    flat = result["flat"]
+    head = f"Flat in every photo: {names(flat)}" if flat else "These photos make no pick"
+    rows = "".join(f"<tr><td>{signed(k)}</td><td>{esc(c['call'])}</td><td>{', '.join(map(str, c['times_flattest']))}</td>"
+                   f"<td>{'' if c['skew'] is None else format(c['skew'], '+.2f')}</td><td>{esc(c['why'])}</td></tr>" for k, c in result["calls"].items())
+    body = ('<section><h2>The calls</h2><p class="sub">A call needs a tile usable in two photos, and both must agree.</p><div class="wide"><table><tr><th>Tile</th><th>Call</th>'
+            f'<th>Times the flattest</th><th>Skew</th><th>Why not</th></tr>{rows}</table></div>'
+            f'<ul>{"".join(f"<li>{esc(w[0].upper() + w[1:])}.</li>" for w in result["warnings"])}</ul></section>')
+    for name, img, seen, quad in zip(names_, imgs, shots, quads):
+        small, scale, px = _shown(img)
+        draw, font = ImageDraw.Draw(small), ImageFont.load_default(size=22 * px)
+        for k, q in quad.items():
+            pts = [(x * scale, y * scale) for x, y in q]
+            draw.line([*pts, pts[0]], fill="#ffffff", width=round(2 * px))
+            at, text = tuple(sum(axis) / 4 for axis in zip(*pts)), signed(k).replace(MINUS, "-")
+            draw.text(at, text, font=font, fill="#ffffff", anchor="mm", stroke_width=round(3 * px), stroke_fill=INK)
+        cells = "".join(f'<div class="tile"><img src="{_uri(texture.close_up(m))}" alt="Centre of tile {signed(k)}"><div class="lab">{signed(k)}</div>'
+                        f'<div class="tag">{esc(m["fault"])}</div></div>' for k, m in seen.items())
+        nums = "".join(f"<tr><td>{signed(k)}</td><td>{m['lines']:.1f}</td><td>{m['rest']:.1f}</td><td>{m['total']:.1f}</td><td>{m['skew']:+.2f}</td>"
+                       f"<td>{m['pitch_mm']:.2f}</td><td>{m['px_mm']:.0f}</td><td>{m['clipped'] * 100:.1f}%</td><td>{esc(m['fault'] or 'yes')}</td></tr>" for k, m in seen.items())
+        body += (f'<section><h2>{esc(name)}</h2><img class="photo" src="{_uri(small)}" alt="Photo with each tile outlined and labelled">'
+                 f'<div class="strip" style="margin-top:16px">{cells}</div><div class="wide"><table><tr><th>Tile</th><th>Lines</th><th>Rest</th><th>Total</th><th>Skew</th>'
+                 f'<th>Pitch mm</th><th>Pixels per mm</th><th>Blown out</th><th>Usable</th></tr>{nums}</table></div></section>')
+    return _page(head, "Print line texture, in percent of brightness. Lower is flatter. Compare only inside one photo.", facts, body,
+                 "It reads light, not height, and it cannot rank the flat tiles. A fingertip does that.")
+
+
+def texture_sheet(names_, result, shots):
+    """One picture to send: every tile's close-up under one stretch, with its numbers below."""
+    wide, high = texture.close_up(next(iter(shots[0].values()))).size
+    gap, top, foot = 16, 44, 60
+    sheet = Image.new("RGB", (gap + max(map(len, shots)) * (wide + gap), gap + len(shots) * (top + high + foot)), "white")
+    draw, big, font = ImageDraw.Draw(sheet), ImageFont.load_default(size=26), ImageFont.load_default(size=20)
+    for i, (name, seen) in enumerate(zip(names_, shots)):
+        y = gap + i * (top + high + foot)
+        draw.text((gap, y), name, font=big, fill=INK)
+        for j, (k, m) in enumerate(seen.items()):
+            x = gap + j * (wide + gap)
+            sheet.paste(texture.close_up(m), (x, y + top))
+            lines = (f"{signed(k).replace(MINUS, '-')}   lines {m['lines']:.1f}  rest {m['rest']:.1f}  total {m['total']:.1f}  skew {m['skew']:+.2f}",
+                     m["fault"] or result["calls"][k]["call"])
+            for n, text in enumerate(lines):
+                draw.text((x, y + top + high + 4 + 24 * n), text, font=font, fill=INK)
+    path = public_url.GENERATED_DIR / f"flow_sheet_{time.strftime('%Y%m%d-%H%M%S')}_{uuid.uuid4().hex[:6]}.png"
+    sheet.save(path)
+    return path
 
 
 def tower_page(result, table, margin, source, img=None, read=None, check=None, facts=()):
