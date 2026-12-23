@@ -13,7 +13,9 @@ read-only even though they write a temp file or open a viewer or browser tab (vi
 open_charts, open_job_state, open_plate_layout, open_plate_viewer, capture_photo, judge_flow_tiles,
 compare_flow_tile_photos, judge_flow_tower), as is analyze_active_job,
 compare_gcode_stops and read_temperature_tower only read an uploaded file and rank_temperature_tower only does
-arithmetic, so all three are idempotent;
+arithmetic, so all three are idempotent; so are plan_calibration_tower (arithmetic) and read_flow_tower (reads an
+uploaded file), while apply_slice_settings, ramp_flow_tower and build_flow_rate_tiles write a new file in the uploads
+folder and refuse to write it twice, so they are neither read-only nor idempotent;
 whose store_as_reference option is an opt-in mode; they are not idempotent because each repeat
 opens another window. get_pending_alerts is read-only because its purpose is to read, with the
 queue drain documented. Titles carry a "Bambu: " prefix so they stay unique across the MCP servers a client registers together.
@@ -129,6 +131,11 @@ ANNOTATIONS: dict[str, tuple[str, bool, bool, bool, bool]] = {
     "compare_gcode_stops": ("Bambu: Compare G-code Stops By Area", True, False, True, False),
     "read_temperature_tower": ("Bambu: Read Temperature Tower Steps", True, False, True, False),
     "rank_temperature_tower": ("Bambu: Rank Temperature Tower Steps", True, False, True, False),
+    "plan_calibration_tower": ("Bambu: Plan Calibration Tower", True, False, True, False),
+    "apply_slice_settings": ("Bambu: Apply Slice Settings", False, False, False, False),
+    "ramp_flow_tower": ("Bambu: Ramp Flow Tower", False, False, False, False),
+    "read_flow_tower": ("Bambu: Read Flow Tower", True, False, True, False),
+    "build_flow_rate_tiles": ("Bambu: Build Flow Rate Tiles", False, False, False, False),
     "compare_flow_tile_photos": ("Bambu: Compare Flow Tile Photos", True, False, False, False),
     "judge_flow_tiles": ("Bambu: Judge Flow Tiles", True, False, False, False),
     "judge_flow_tower": ("Bambu: Judge Max Flow Tower", True, False, False, False),

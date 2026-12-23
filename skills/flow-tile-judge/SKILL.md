@@ -15,7 +15,27 @@ choice, and on dark filament it can name a likely winner. When touch and photo d
 | `judge_flow_tower` | turns the layer where the wall breaks into a limit, builds a report page |
 | `capture_photo` | averages a burst from the printer's camera into one still, sends nothing to the printer |
 
-For the tower, read `references/max-flow-tower.md` now. The rest of this page is about tiles.
+For the tower, read `references/max-flow-tower.md` now. It also shows how to build the tower's file with
+`plan_calibration_tower`, `apply_slice_settings`, `ramp_flow_tower` and `read_flow_tower`. The rest of this page is about tiles.
+
+## Build the tiles with no slicer window
+
+1. POST two files to `/api/upload_file_to_host`: an unsliced project `.3mf` with one object and the right printer, nozzle
+   and filament preset, and the slicer's own test model from its resources folder,
+   `calib/filament_flow/flowrate-test-pass1.3mf` for coarse or `flowrate-test-pass2.3mf` for fine.
+2. `build_flow_rate_tiles("mat.3mf", "flowrate-test-pass1.3mf", 0.4, 12)` takes the project, the model, the nozzle and the
+   filament's max volumetric speed. It writes `mat.flow_tiles.3mf`. Each tile prints at the project object's filament,
+   at flow ratio 1 + label / 100 of the preset's. It does not change the filament's own values: when the test needs
+   another nozzle temperature or max volumetric speed than the project holds, set them on `mat.flow_tiles.3mf` with
+   `apply_slice_settings` before slicing, or the slicer keeps the project's.
+3. Copy that file from the server's uploads folder, since no route sends it back. Slice it on a workstation with Bambu
+   Studio. The server has no slicer.
+   `BambuStudio --slice 1 --outputdir OUT --export-3mf tiles.gcode.3mf mat.flow_tiles.3mf`
+4. If the command line left `printer_model_id` empty in `Metadata/slice_info.config` of the sliced file, set the
+   printer's model id there.
+5. Take the labels from the tool's `layout`: rows from back to front, each left to right, seen from the front of the
+   printer.
+6. Print it with the `printing` skill, with flow dynamics calibration off.
 
 ## 1. Get one photo
 

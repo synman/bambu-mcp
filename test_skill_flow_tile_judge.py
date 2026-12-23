@@ -12,8 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from photo import source, standard as std, tiles, tower  # noqa: E402
-from tools import calibration_photos as tool  # noqa: E402
+from photo import source, standard as std, tiles, tower, tower_build  # noqa: E402
+from tools import _registry, calibration_photos as tool, print_tuning  # noqa: E402
 
 FOLDER = ROOT / "skills" / "flow-tile-judge"
 MAIN = (FOLDER / "SKILL.md").read_text()
@@ -70,6 +70,55 @@ def test_the_calls_shown_match_the_tools():
         call = re.search(rf"`{fn.__name__}\((.*)\)`", text).group(1)
         names = set(re.findall(r"(?<![\w\"])(\w+)=", call))
         assert len(names) >= 4 and names <= set(inspect.signature(fn).parameters), names
+
+
+BUILD = ("plan_calibration_tower", "apply_slice_settings", "ramp_flow_tower", "read_flow_tower")
+
+
+def test_the_build_section_names_tools_that_exist_with_calls_that_fit():
+    section = TOWER.split("## Build the tower with no slicer window")[1].split("\n## ")[0]
+    registered = {fn.__name__ for fn in _registry.registered_tools()}
+    for name in BUILD:
+        assert name in registered and f"`{name}`" in _flat(MAIN), name
+        calls = re.findall(rf"`{name}\((.*?)\)`", section)
+        assert calls, name
+        for call in calls:
+            args = [a.strip() for a in call.split(",")]
+            inspect.signature(getattr(print_tuning, name)).bind(*args)
+    assert "BambuStudio --slice 1 --outputdir OUT --export-3mf tower.gcode.3mf flow.planned.3mf" in section
+    assert "`flow.planned.3mf`" in _flat(section) and "`tower.ramped.gcode.3mf`" in section
+
+
+def test_the_build_section_states_what_the_code_does():
+    section = TOWER.split("## Build the tower with no slicer window")[1].split("\n## ")[0]
+    call = re.search(r"`plan_calibration_tower\((.*?)\)`", section).group(1)
+    got = print_tuning.plan_calibration_tower(*(eval(a) for a in call.split(", ")))  # noqa: S307
+    assert (got["layers"], got["height_mm"], got["start_mm3s"], got["end_mm3s"]) == (63, 30.24, 3, 12), got
+    table = section.split("| Field | Must be |")[1].split("\n\n")[0]
+    fields = re.findall(r"^\| `(\w+)` \|", table, re.M)
+    assert fields == ["straight", "start_mm3s", "end_mm3s", "clump_check", "prime_tower", "timelapse"], fields
+    for name in fields:
+        assert f'"{name}"' in inspect.getsource(tower_build.check), name
+    assert f"at layer {tower_build.CHECK_FROM}" in table
+
+
+def test_the_tile_build_section_states_what_the_code_does():
+    section = MAIN.split("## Build the tiles with no slicer window")[1].split("\n## ")[0]
+    text = _flat(section)
+    call = re.search(r"`build_flow_rate_tiles\((.*?)\)`", section).group(1)
+    inspect.signature(print_tuning.build_flow_rate_tiles).bind(*(a.strip() for a in call.split(",")))
+    assert "build_flow_rate_tiles" in {fn.__name__ for fn in _registry.registered_tools()}
+    doc = _flat(inspect.getdoc(print_tuning.build_flow_rate_tiles))
+    for want in ("calib/filament_flow/flowrate-test-pass1.3mf", "flowrate-test-pass2.3mf", "from back to front"):
+        assert want in text and want in doc, want
+    assert "with one object" in text and "one object" in inspect.getsource(tower_build.flow_tiles)
+    assert "`mat.flow_tiles.3mf`" in text and '.flow_tiles.3mf"' in inspect.getsource(print_tuning.build_flow_rate_tiles)
+    assert "1 + label / 100" in text and "1 + tile['percent'] / 100" in inspect.getsource(tower_build.flow_tiles)
+    assert "BambuStudio --slice 1 --outputdir OUT --export-3mf tiles.gcode.3mf mat.flow_tiles.3mf" in section
+    assert "`Metadata/slice_info.config`" in text and "flow dynamics calibration off" in text
+    assert "`apply_slice_settings`" in text and "apply_slice_settings" in {fn.__name__ for fn in _registry.registered_tools()}
+    source = inspect.getsource(tower_build.flow_tiles)
+    assert "nozzle_temperature" not in source and "filament_max_volumetric_speed" not in source
 
 
 def test_the_example_box_has_the_shape_of_a_face():

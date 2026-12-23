@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from photo import source, stops, temp_tower as tt  # noqa: E402
+from photo import source, stops, temp_tower as tt, tower_build as tb  # noqa: E402
 from tools import print_tuning as tool  # noqa: E402
 
 MAIN = (ROOT / "skills" / "temperature-tower" / "SKILL.md").read_text()
@@ -147,7 +147,8 @@ def test_the_calls_shown_match_the_tools():
         for key, value in re.findall(r"(\w+)=(\w+)", call):
             assert key in params and repr(params[key].default) == value, (name, key, value)
     table = MAIN.split("| Tool |")[1].split("\n\n")[0]
-    assert re.findall(r"^\| `(\w+)`", table, re.M) == ["read_temperature_tower", "rank_temperature_tower"]
+    assert re.findall(r"^\| `(\w+)`", table, re.M) == ["plan_calibration_tower", "apply_slice_settings",
+                                                     "read_temperature_tower", "rank_temperature_tower"]
 
 
 def test_the_error_words_are_the_ones_raised():
@@ -190,6 +191,24 @@ def test_the_tools_answer_with_an_error_dict():
     assert "two or more steps" in tool.rank_temperature_tower([])["error"]
     good = tool.rank_temperature_tower(_case(), flexible=True)
     assert good["pick_c"] == 210 and "error" not in good
+
+
+def test_the_plan_shown_is_the_plan_made():
+    text = _flat(MAIN)
+    call = re.search(r"`plan_calibration_tower\((.*?)\)`", MAIN).group(1)
+    got = tool.plan_calibration_tower(*(eval(a) for a in call.split(", ")))  # noqa: S307
+    assert (got["bottom_c"], got["top_c"]) == (195, 210), got
+    assert got["layer_change_gcode"] == re.search(r"`(M104 S\{.+?\})`", MAIN).group(1)
+    table = MAIN.split("| Setting | Value | Why |")[1].split("\n\n")[0]
+    for key, value in re.findall(r"^\| `(\w+)` \| `(\w+)` \|", table, re.M):
+        assert got["settings"][key] == value, key
+    assert f"in steps of {tb.DEFAULT_STEP_C} C unless you pass `step`" in text
+    assert got["settings"]["brim_type"] == "outer_only" and f"a {got['settings']['brim_width']} mm outer brim" in text
+    params = list(inspect.signature(tool.apply_slice_settings).parameters)
+    assert "`apply_slice_settings(\"tower.3mf\", settings, layer_change_gcode)`" in MAIN
+    assert params == ["project_file", "settings", "layer_change_gcode"]
+    assert "`tower.planned.3mf`" in MAIN and "`missing`" in MAIN
+    assert "BambuStudio --slice 1 --outputdir OUT --export-3mf tower.gcode.3mf tower.planned.3mf" in MAIN
 
 
 def test_the_gcode_line_shown_sets_the_steps_it_says():

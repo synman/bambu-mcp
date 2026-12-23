@@ -11,6 +11,8 @@ Looking at the part and giving the marks is still a judgment.
 
 | Tool | What it does |
 |---|---|
+| `plan_calibration_tower` | gives the settings and the temperature line for a tower |
+| `apply_slice_settings` | writes them into a copy of the project file |
 | `read_temperature_tower` | reads the sliced file and lists the temperature and height of every step |
 | `rank_temperature_tower` | ranks the rated steps by a fixed rule and names the temperature to use |
 
@@ -46,6 +48,21 @@ the blob it brings back looks like a temperature fault.
 | `enable_wrapping_detection` | `0` | the nozzle clump check parks the nozzle |
 | `enable_prime_tower` | `0` | one filament needs no wipe tower |
 | `timelapse_type` | `0` | a smooth timelapse parks the nozzle every layer |
+
+To set up a restacked tower with no slicer window:
+
+1. `plan_calibration_tower("temperature", 0.6, 195, 210)` takes the nozzle, the bottom and the top temperature, in steps
+   of 5 C unless you pass `step`. It returns `settings` (the three above, both nozzle temperatures and a 5 mm outer brim) and
+   the `layer_change_gcode` line.
+2. POST a project `.3mf` that holds the tower model, with the right printer, nozzle and filament preset, to
+   `/api/upload_file_to_host`.
+3. `apply_slice_settings("tower.3mf", settings, layer_change_gcode)` writes a new `tower.planned.3mf`. It reads and writes
+   on the server. Check that `missing` is empty.
+4. Fetch that file and slice it on a workstation with Bambu Studio. The server has no slicer.
+   `BambuStudio --slice 1 --outputdir OUT --export-3mf tower.gcode.3mf tower.planned.3mf`
+
+No route sends an uploaded file back: copy the new file from the server's uploads folder. If you cannot reach that folder,
+change the three settings and the line in the slicer window instead.
 
 ## 3. Check the sliced file before it prints
 

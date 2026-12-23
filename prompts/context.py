@@ -316,12 +316,17 @@ Judge a flow calibration print from a photo, whatever camera took it.
 - compare_flow_tile_photos(photos, ...): measures the print lines across two or more photos, calls each tile flat, over or under
 - judge_flow_tower(breaks, ...): turns the layer where a max flow tower breaks into a speed limit
 
-Find why one spot of a finished print came out worse than the rest, and pick a nozzle temperature from a tower.
+Find why one spot of a finished print came out worse than the rest, pick a nozzle temperature from a tower, and build the file of a calibration tower or of the flow rate tiles.
 
 ### Print Tuning (tools/print_tuning.py)
 - compare_gcode_stops(gcode_file, box, ...): nozzle stops and filament laid in one area of a sliced file against the rest
 - read_temperature_tower(gcode_file, plate): the nozzle temperature of every step of a sliced temperature tower
 - rank_temperature_tower(ratings, flexible): ranks rated tower steps by a fixed rule and names the temperature to use
+- plan_calibration_tower(kind, nozzle_mm, start, end): the settings for a temperature tower or a max flow tower
+- apply_slice_settings(project_file, settings): writes those settings into a copy of a project 3MF
+- ramp_flow_tower(gcode_file, start, end): sets each layer's wall speed in a sliced vase so flow rises with height
+- read_flow_tower(gcode_file, plate): the flow a sliced max flow tower really asks for, by height
+- build_flow_rate_tiles(project_file, model_file, ...): the project file of the flow rate test tiles
 
 ### Skills
 Load a skill by name, or read it with get_skill(name) when your client does not load served skills.

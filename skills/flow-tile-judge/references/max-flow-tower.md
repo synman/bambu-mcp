@@ -13,6 +13,32 @@ The slicer's default, 5 to 20 in steps of 0.5, is far too low for a high flow no
 
 Line width is nozzle x 1.75, layer height is nozzle x 0.8, and the tower is (end - start + 1) / step mm tall.
 
+## Build the tower with no slicer window
+
+The model is the structure of Studio's own speed test. These tools set it up and ramp it; they do not make the mesh.
+
+1. `plan_calibration_tower("max_flow", 0.6, 3, 12)` takes the nozzle, the start and the end flow. It returns `settings`.
+2. POST a project `.3mf` that holds the tower model, with the right printer, nozzle and filament preset, to
+   `/api/upload_file_to_host`. Then `apply_slice_settings("flow.3mf", settings)` writes `flow.planned.3mf`. Check that
+   `missing` is empty.
+3. Copy that file from the server's uploads folder, since no route sends it back. Slice it on a workstation with Bambu
+   Studio. The server has no slicer.
+   `BambuStudio --slice 1 --outputdir OUT --export-3mf tower.gcode.3mf flow.planned.3mf`
+4. Upload the sliced file, then `ramp_flow_tower("tower.gcode.3mf", 3, 12)`. It writes `tower.ramped.gcode.3mf`. The slicer
+   shows one speed for every layer, so its time estimate no longer holds.
+5. `read_flow_tower("tower.ramped.gcode.3mf")` and check:
+
+| Field | Must be |
+|---|---|
+| `straight` | true |
+| `start_mm3s` | a little over the planned start: it is read at layer 3 |
+| `end_mm3s` | the planned end |
+| `clump_check` | false |
+| `prime_tower` | false |
+| `timelapse` | false |
+
+6. Print it with the `printing` skill.
+
 ## While it prints
 
 The layer counter sits at 0 or 1 for the first ten minutes, through prepare, base and brim. That is normal. The chamber camera

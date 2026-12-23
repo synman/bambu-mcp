@@ -1,10 +1,11 @@
-"""tools/print_tuning.py: read a sliced file for a bad spot or a temperature tower, and rank a tower's steps."""
+"""tools/print_tuning.py: read a sliced file for a bad spot or a tower, rank a tower's steps, and build the file of a
+tower or of the flow rate test tiles."""
 
 from __future__ import annotations
 
 import logging
 
-from photo import source, stops, temp_tower
+from photo import source, stops, temp_tower, tower_build
 
 log = logging.getLogger(__name__)
 
@@ -113,3 +114,184 @@ def rank_temperature_tower(ratings: list[dict], flexible: bool = False) -> dict:
     log.info("rank_temperature_tower: steps=%d pick_c=%s close=%s at_edge=%s", len(result["ranked"]),
              result["pick_c"], result["close"], result["at_edge"])
     return result
+
+
+def _write_new(name: str, data: bytes) -> str:
+    """Write a new file into the uploads folder. An existing one is never overwritten."""
+    from api_server import _safe_upload_path
+    path = _safe_upload_path(name)
+    if path is None:
+        raise ValueError(f"'{name}' is not a name this server can write")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with open(path, "xb") as out:
+            out.write(data)
+    except FileExistsError:
+        raise ValueError(f"{path.name} already exists: remove it or upload under another name") from None
+    return path.name
+
+
+def _stem(name: str) -> str:
+    for end in (".gcode.3mf", ".3mf"):
+        if name.lower().endswith(end):
+            return name[:-len(end)]
+    return name
+
+
+def plan_calibration_tower(kind: str, nozzle_mm: float, start: float, end: float, step: float = 0) -> dict:
+    """
+    Plan a temperature tower or a max flow tower: the slicer settings it needs and its size.
+
+    WHEN to use: before building a calibration tower. Then ``apply_slice_settings`` writes the settings into
+    the project file. For temperature load the ``temperature-tower`` skill first, for max flow the
+    ``flow-tile-judge`` skill. This tool only does arithmetic. It reads no file and sends nothing to a printer.
+
+    Args:
+        kind: "temperature" or "max_flow".
+        nozzle_mm: Nozzle diameter. It sets the layer height and line width of a max flow tower.
+        start: Temperature in C of the bottom step, or flow in mm3/s at the bottom.
+        end: Temperature of the top step, or flow at the top. A temperature may go down, a flow may not.
+        step: Degrees C per step. Default 0, which means 5. Not used for max_flow.
+
+    Returns:
+        ``kind``, ``settings`` (setting name to value) and ``notes``. A temperature tower adds
+        ``layer_change_gcode`` (the line that sets the temperature by height), ``steps``, ``height_mm``,
+        ``bottom_c``, ``top_c`` and ``order``. A max flow tower adds ``layers``, ``height_mm``,
+        ``start_mm3s``, ``end_mm3s`` and ``rise_per_mm``. ``{"error": ...}`` for another kind, equal ends,
+        a range that is not a whole number of steps, fewer than two steps, or a flow that does not rise
+        from above 0.
+    """
+    try:
+        result = tower_build.plan(kind, nozzle_mm, start, end, None if step == 0 else step)
+    except (ValueError, TypeError) as exc:
+        return {"error": str(exc)}
+    log.info("plan_calibration_tower: kind=%s height_mm=%s", result["kind"], result["height_mm"])
+    return result
+
+
+def apply_slice_settings(project_file: str, settings: dict, layer_change_gcode: str = "") -> dict:
+    """
+    Write slicer settings into a copy of a project 3MF, so it can be sliced with no slicer window.
+
+    WHEN to use: after ``plan_calibration_tower``, on a project that already holds the tower model with the
+    printer, nozzle and filament preset. It changes a project file, not a sliced one. It makes a new file on
+    this server and sends nothing to a printer.
+
+    Args:
+        project_file: File name of an unsliced ``.3mf`` project, uploaded to ``/api/upload_file_to_host``.
+        settings: Setting name to one value. Where the project holds one value per extruder or filament,
+            all of them get it.
+        layer_change_gcode: A line to add to the project's layer change G-code, once. Default "", none.
+
+    Returns:
+        ``file``, the new ``<name>.planned.3mf``. ``changed`` maps each key to ``[old, new]``, ``unchanged``
+        lists keys that already had the value, and ``missing`` keys the project does not have, which are
+        not added: check that list. ``{"error": ...}`` for a missing file, a file that is not a project, a
+        sliced file, a value that is not a text or number, or a ``.planned.3mf`` that already exists.
+    """
+    try:
+        path = source.find(project_file)
+        data, result = tower_build.apply_settings(path.read_bytes(), settings, layer_change_gcode)
+        name = _write_new(f"{_stem(path.name)}.planned.3mf", data)
+    except (ValueError, TypeError, AttributeError, OSError) as exc:
+        return {"error": str(exc)}
+    log.info("apply_slice_settings: changed=%d missing=%d", len(result["changed"]), len(result["missing"]))
+    return {"file": name, **result}
+
+
+def ramp_flow_tower(gcode_file: str, start: float, end: float, plate: int = 1) -> dict:
+    """
+    Turn a sliced one-wall vase into a max flow tower: each layer's wall speed is set so flow rises with height.
+
+    WHEN to use: after slicing the planned max flow project. Then check the new file with ``read_flow_tower``.
+    Load the ``flow-tile-judge`` skill first. It makes a new file on this server and sends nothing to a printer.
+
+    Args:
+        gcode_file: File name of the sliced ``.3mf``, uploaded to ``/api/upload_file_to_host``. It is sliced
+            with one wall and spiral mode, every layer at one wall speed.
+        start: Flow in mm3/s at height 0.
+        end: Flow in mm3/s at the top.
+        plate: Plate number inside the 3MF. Default 1.
+
+    Returns:
+        ``file``, the new ``<name>.ramped.gcode.3mf``, with ``layers``, ``speed_lines_changed``,
+        ``mm3_per_mm`` (measured from the wall), ``start_mm3s``, ``end_mm3s`` and ``wall_minutes`` (above
+        the first layer). The first layer is not changed. The slicer's time estimate is not updated.
+        ``{"error": ...}`` for a missing file, no such plate, an end not above start, a file with no wall
+        speed line (not a spiral vase, or already ramped), or a ``.ramped.gcode.3mf`` that already exists.
+    """
+    try:
+        if isinstance(plate, bool) or not isinstance(plate, int) or plate < 1:
+            raise ValueError("plate is a whole number from 1")
+        path = source.find(gcode_file)
+        data, info = tower_build.ramp(path.read_bytes(), start, end, plate)
+        name = _write_new(f"{_stem(path.name)}.ramped.gcode.3mf", data)
+    except (ValueError, TypeError, OSError) as exc:
+        return {"error": str(exc)}
+    log.info("ramp_flow_tower: layers=%d speed_lines=%d", info["layers"], info["speed_lines_changed"])
+    return {"file": name, **info}
+
+
+def read_flow_tower(gcode_file: str, plate: int = 1) -> dict:
+    """
+    Read a sliced max flow tower and report the flow it really asks for, by height.
+
+    WHEN to use: on the ramped file before it is printed, to prove the flow rises in a straight line over the
+    range you meant and nothing takes the nozzle off the part. To turn a printed tower's break into a limit
+    use ``judge_flow_tower``. This tool reads a file. It sends nothing to a printer.
+
+    Args:
+        gcode_file: File name of the sliced tower, a ``.gcode`` or a sliced ``.3mf``, uploaded to
+            ``/api/upload_file_to_host``.
+        plate: Plate number inside a sliced 3MF. Default 1. Not used for a ``.gcode`` file.
+
+    Returns:
+        ``layers``, ``start_mm3s`` (at layer 3, over the base), ``end_mm3s``, ``straight``,
+        ``worst_off_mm3s``, ``rise_per_layer``, and ``table`` (``layer``, ``height_mm``, ``mm3s`` for every
+        10th layer and the last). ``clump_check``, ``prime_tower`` and ``timelapse`` are true when the slice
+        has them on, false when off, null when the file does not say. ``{"error": ...}`` for a missing file,
+        no such plate, no extruding layers, or a flow that does not rise with height.
+    """
+    try:
+        if isinstance(plate, bool) or not isinstance(plate, int) or plate < 1:
+            raise ValueError("plate is a whole number from 1")
+        result = tower_build.check(stops.gcode_text(source.find(gcode_file).read_bytes(), plate))
+    except (ValueError, TypeError, OSError) as exc:
+        return {"error": str(exc)}
+    log.info("read_flow_tower: layers=%d straight=%s", result["layers"], result["straight"])
+    return result
+
+
+def build_flow_rate_tiles(project_file: str, model_file: str, nozzle_mm: float, max_flow_mm3s: float) -> dict:
+    """
+    Build the project file of the flow rate test tiles, so it can be sliced with no slicer window.
+
+    WHEN to use: to run a coarse or fine flow rate calibration without opening the slicer. Load the
+    ``flow-tile-judge`` skill first. It makes a new file on this server and sends nothing to a printer.
+
+    Args:
+        project_file: File name of an unsliced ``.3mf`` project with one object and the right printer, nozzle
+            and filament preset, uploaded to ``/api/upload_file_to_host``. Its object is replaced.
+        model_file: File name of the slicer's own test model, uploaded the same way. It is in the slicer's
+            resources folder: ``calib/filament_flow/flowrate-test-pass1.3mf`` for coarse,
+            ``flowrate-test-pass2.3mf`` for fine.
+        nozzle_mm: Nozzle diameter of the project's preset, 0.1 to 1.2. It sets layer height and tile size.
+        max_flow_mm3s: The filament's max volumetric speed. It caps the top and solid infill speed.
+
+    Returns:
+        ``file``, the new ``<name>.flow_tiles.3mf``. ``tiles`` lists each ``label``, ``flow_ratio`` and centre
+        ``x`` and ``y``. ``layout`` is rows of labels from back to front, each left to right, seen from the
+        front of the printer. With them ``layer_height``, ``first_layer``, ``z_scale``, ``xy_scale`` and
+        ``top_speed``. ``{"error": ...}`` for a missing file, a file that is not a project or is sliced, a
+        project without one object, a model with no flowrate objects or an unreadable name, a nozzle or max
+        flow out of range, or a ``.flow_tiles.3mf`` that already exists.
+    """
+    try:
+        path = source.find(project_file)
+        model = source.find(model_file).read_bytes()
+        data, info = tower_build.flow_tiles(path.read_bytes(), model, nozzle_mm, max_flow_mm3s)
+        name = _write_new(f"{_stem(path.name)}.flow_tiles.3mf", data)
+    except (ValueError, TypeError, OSError) as exc:
+        return {"error": str(exc)}
+    log.info("build_flow_rate_tiles: tiles=%d top_speed=%d", len(info["tiles"]), info["top_speed"])
+    return {"file": name, **info}
