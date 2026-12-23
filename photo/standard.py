@@ -33,6 +33,7 @@ TOO_DARK = 0.005       # linear light: below it an 8-bit photo has only a few st
 SHEEN_RATIO = 3.0      # brightest tile over darkest
 SOFT = 0.3
 DARK_WORKS = 0.10       # share of dark seam some tile must show before dark share can rank tiles
+CLOSED_DARK = 0.10      # most dark seam a closed tile shows: closed tiles read 0.02 to 0.05, open ones 0.19 and up
 MAX_TILT = 2.0         # pixels per mm on the better seen side over the other
 
 

@@ -34,7 +34,7 @@ def analyse(img, tiles, nozzle_mm):
     result = {"grade": level, "checks": checks, "left_out": faults, "measure": None,
               "tiles": {k: {"brightness": round(m["median"], 3), "clipped": round(m["clipped"], 3),
                             "line_px": round(m["line_px"], 1)} for k, m in seen.items()},
-              "leads": None, "cannot_separate": [], "more_open": [], "warnings": []}
+              "leads": None, "none_closed": False, "cannot_separate": [], "more_open": [], "warnings": []}
     if level == "refused":
         return result, seen, quads
     usable = {k: m for k, m in seen.items() if k not in faults}
@@ -52,6 +52,11 @@ def analyse(img, tiles, nozzle_mm):
                   more_open=[k for k in usable if k not in tied], leads=low if level == "full" and len(tied) == 1 else None)
     for k, m in usable.items():
         result["tiles"][k].update(score=round(m[by], 4), noise=round(m["noise"][by], 4))
+    if level == "full" and best["dark"] > std.CLOSED_DARK:
+        # Ranking open tiles against each other names the least open one, which is not a closed one.
+        result.update(none_closed=True, leads=None)
+        result["warnings"].append(f"no tile is closed: even {low} has {best['dark'] * 100:.0f}% of its face in open seams, so the "
+                                  "right flow is outside this range. Find by eye which end is more filled and test past it")
     if len(tied) == len(usable):
         result["warnings"].append("this photo cannot tell these tiles apart: only a fingertip can pick")
     if faults:

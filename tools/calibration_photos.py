@@ -89,7 +89,7 @@ def judge_flow_tiles(photo: str, tiles: dict, nozzle_mm: float = 0.4, touch_pick
     Returns:
         ``grade``, ``checks`` (what was measured and whether it is good enough), ``left_out`` (label to
         reason), ``measure`` ("dark share" or "roughness"), ``tiles`` (numbers per label, lower score is
-        more closed), ``leads`` (only on a full grade, and only when no other tile ties with it), ``cannot_separate`` (report this set, not one
+        more closed), ``leads`` (only on a full grade, and only when no other tile ties with it and that tile is closed), ``none_closed`` (true when even the best tile shows open seams: the right flow is outside the range, so there is no pick), ``cannot_separate`` (report this set, not one
         tile), ``more_open``, ``warnings``, ``pick`` and ``new_ratio`` (null until a pick and
         ``old_ratio`` exist), ``provisional`` (true until a fingertip picked), ``report_url``.
         ``{"error": ...}`` for a missing or unreadable photo, or a bad label, box, nozzle or ratio.

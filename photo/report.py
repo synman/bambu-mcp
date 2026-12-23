@@ -100,6 +100,8 @@ def _headline(result, touch):
         return head, f"The fingertip and the photo disagree: the photo has {names(tied)} more closed. The fingertip decides."
     if result["grade"] == "refused":
         return "This photo proves nothing", "Take another one. The checks below say what to change."
+    if result.get("none_closed"):
+        return "No tile is closed", "Even the best tile shows open seams, so the right flow is outside this range. Test past the more filled end." + untested
     if lead is None:
         head = f"It is between {names(tied)}" if len(tied) > 1 else f"The photo leans to {signed(tied[0])}"
         return head, "This photo only narrows the choice. A fingertip has to pick." + untested

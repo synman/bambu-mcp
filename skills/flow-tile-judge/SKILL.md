@@ -112,6 +112,8 @@ colour but only finds clearly open tiles: on white filament a closed tile and a 
   the ridges. For tiles above the pick, say the photo cannot settle it.
 - **`more_open` means less smooth, not under.** A tile above the pick can land there from the shadows of ridges or blobs. You may say
   what you see on it by eye, as your own reading. The tiles below the pick that land there are under.
+- **`none_closed` true means no pick at all.** Even the best tile has over 10% of its face in open seams, so ranking the tiles only names
+  the least open one. The right flow is outside the range. Find by eye which end is more filled, and print a range past it.
 - **A pick at the top of the range** means a higher flow was not tried. On the fine pass that is normal at `0`.
 - Score raw pictures only. A contrast stretch per tile changes the order.
 - Two photos of the same print are repeats. Judge each alone and see whether they agree.

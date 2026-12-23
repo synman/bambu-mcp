@@ -78,8 +78,24 @@ def test_a_good_dark_photo_grades_full_and_names_the_closed_tile():
     assert r["more_open"] == ["-5", "0", "10"], r
 
 
+def test_when_every_tile_is_open_no_tile_leads_and_the_page_says_the_range_is_wrong():
+    img, boxes = plate({k: face(v, seed=i) for i, (k, v) in enumerate({"-5": 0.45, "0": 0.3, "5": 0.4}.items())})
+    r, seen, quads = T.analyse(img, boxes, 0.4)
+    low = min(r["tiles"], key=lambda k: r["tiles"][k]["score"])
+    assert r["grade"] == "full" and r["tiles"][low]["score"] > std.CLOSED_DARK, r
+    assert r["none_closed"] is True and r["leads"] is None, r
+    assert any("no tile is closed" in w and "outside this range" in w for w in r["warnings"]), r["warnings"]
+    assert "No tile is closed" in report.tiles_page(img, r, seen, quads)
+    with _dirs() as d:
+        img.save(d.up / "open.png")
+        r = tool.judge_flow_tiles("open.png", boxes, 0.4, old_ratio=1.0)
+        assert r["pick"] is None and r["new_ratio"] is None and r["none_closed"] is True, r
+    img, boxes = plate(DARK)
+    assert T.analyse(img, boxes, 0.4)[0]["none_closed"] is False
+
+
 def test_a_tie_names_no_winner_and_no_ratio():
-    img, boxes = plate({"-5": face(0.3), "5": face(0.3), "0": face(0.45, seed=1)})
+    img, boxes = plate({"-5": face(0.05), "5": face(0.05), "0": face(0.45, seed=1)})
     r, seen, quads = T.analyse(img, boxes, 0.4)
     assert r["grade"] == "full" and r["cannot_separate"] == ["-5", "5"] and r["leads"] is None, r
     assert "between \u22125 and +5" in report.tiles_page(img, r, seen, quads)
