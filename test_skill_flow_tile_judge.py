@@ -37,6 +37,7 @@ def test_the_limits_are_the_codes_own():
         f"it has under {std.MIN_LINE_PX:g} pixel per printed line",
         f"{std.FACE_MM[0]:g} x {std.FACE_MM[1]:g} mm rectangle",
         f"Even the best tile has over {std.CLOSED_DARK * 100:g}% of its face in open seams",
+        f"a rank correlation of {std.TREND:g} or more over {std.TREND_TILES} or more tiles",
     ):
         assert want in text, want
 

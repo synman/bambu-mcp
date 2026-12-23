@@ -94,6 +94,21 @@ def test_when_every_tile_is_open_no_tile_leads_and_the_page_says_the_range_is_wr
     assert T.analyse(img, boxes, 0.4)[0]["none_closed"] is False
 
 
+def test_an_all_open_plate_says_which_way_only_on_a_steady_trend():
+    falling = {str(k): face(v, seed=i) for i, (k, v) in enumerate(zip((-10, -5, 0, 5, 10), (0.45, 0.40, 0.35, 0.30, 0.25)))}
+    r = T.analyse(*plate(falling), 0.4)[0]
+    assert (r["none_closed"], r["test_next"], r["leads"]) == (True, "higher", None) and r["trend"] <= -std.TREND, r
+    assert any("test higher than 10" in w for w in r["warnings"]), r["warnings"]
+    rising = {k: falling[str(-int(k))] for k in falling}
+    assert T.analyse(*plate(rising), 0.4)[0]["test_next"] == "lower"
+    mixed = {str(k): face(v, seed=i) for i, (k, v) in enumerate(zip((-10, -5, 0, 5, 10), (0.42, 0.3, 0.45, 0.28, 0.4)))}
+    r = T.analyse(*plate(mixed), 0.4)[0]
+    assert r["none_closed"] is True and r["test_next"] is None and any("does not show which way" in w for w in r["warnings"]), r
+    few = {k: falling[k] for k in ("-10", "0", "10")}
+    assert T.analyse(*plate(few), 0.4)[0]["test_next"] is None
+    assert T.trend({"0": {"dark": 0.3}, "5": {"dark": 0.2}}, "dark") == (None, None)
+
+
 def test_a_tie_names_no_winner_and_no_ratio():
     img, boxes = plate({"-5": face(0.05), "5": face(0.05), "0": face(0.45, seed=1)})
     r, seen, quads = T.analyse(img, boxes, 0.4)

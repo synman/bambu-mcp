@@ -34,7 +34,7 @@ def analyse(img, tiles, nozzle_mm):
     result = {"grade": level, "checks": checks, "left_out": faults, "measure": None,
               "tiles": {k: {"brightness": round(m["median"], 3), "clipped": round(m["clipped"], 3),
                             "line_px": round(m["line_px"], 1)} for k, m in seen.items()},
-              "leads": None, "none_closed": False, "cannot_separate": [], "more_open": [], "warnings": []}
+              "leads": None, "none_closed": False, "trend": None, "test_next": None, "cannot_separate": [], "more_open": [], "warnings": []}
     if level == "refused":
         return result, seen, quads
     usable = {k: m for k, m in seen.items() if k not in faults}
@@ -54,9 +54,13 @@ def analyse(img, tiles, nozzle_mm):
         result["tiles"][k].update(score=round(m[by], 4), noise=round(m["noise"][by], 4))
     if level == "full" and best["dark"] > std.CLOSED_DARK:
         # Ranking open tiles against each other names the least open one, which is not a closed one.
-        result.update(none_closed=True, leads=None)
+        rho, way = trend(usable, by)
+        result.update(none_closed=True, leads=None, trend=rho, test_next=way)
+        where = (f"The tiles close as flow goes {'up' if way == 'higher' else 'down'} (rank correlation {rho:+.2f}), so test {way} than "
+                 f"{max(usable, key=float) if way == 'higher' else min(usable, key=float)}" if way else
+                 "This photo does not show which way: have the most and least filled tile found by eye, and test past the more filled end")
         result["warnings"].append(f"no tile is closed: even {low} has {best['dark'] * 100:.0f}% of its face in open seams, so the "
-                                  "right flow is outside this range. Find by eye which end is more filled and test past it")
+                                  f"right flow is outside this range. {where}")
     if len(tied) == len(usable):
         result["warnings"].append("this photo cannot tell these tiles apart: only a fingertip can pick")
     if faults:
@@ -65,6 +69,17 @@ def analyse(img, tiles, nozzle_mm):
         result["warnings"].append(f"{low} is the highest flow in this photo, so a higher one was not tested")
     result["warnings"].append("too much flow can look just as closed: only a fingertip finds the ridges")
     return result, seen, quads
+
+
+def trend(usable, by):
+    """(rank correlation of score with flow, 'higher', 'lower' or None). 'higher' means the tiles close as flow rises."""
+    keys = sorted(usable, key=float)
+    if len(keys) < std.TREND_TILES:
+        return None, None
+    order = sorted(keys, key=lambda k: usable[k][by])
+    n = len(keys)
+    rho = 1 - 6 * sum((i - order.index(k)) ** 2 for i, k in enumerate(keys)) / (n * (n * n - 1))
+    return round(rho, 2), "higher" if rho <= -std.TREND else "lower" if rho >= std.TREND else None
 
 
 def new_ratio(old, pick):

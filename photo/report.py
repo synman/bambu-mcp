@@ -101,7 +101,9 @@ def _headline(result, touch):
     if result["grade"] == "refused":
         return "This photo proves nothing", "Take another one. The checks below say what to change."
     if result.get("none_closed"):
-        return "No tile is closed", "Even the best tile shows open seams, so the right flow is outside this range. Test past the more filled end." + untested
+        way = result.get("test_next")
+        where = f"The tiles close as flow goes {'up' if way == 'higher' else 'down'}, so test {way}." if way else "Test past the more filled end, found by eye."
+        return "No tile is closed", "Even the best tile shows open seams, so the right flow is outside this range. " + where + untested
     if lead is None:
         head = f"It is between {names(tied)}" if len(tied) > 1 else f"The photo leans to {signed(tied[0])}"
         return head, "This photo only narrows the choice. A fingertip has to pick." + untested
