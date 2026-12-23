@@ -225,6 +225,23 @@ def test_a_burst_drops_the_first_frame_and_every_frame_that_moved():
             assert (r["frames_taken"], r["frames_averaged"]) == (4, 3), r
             assert set(calls) == {("My Printer/1", "native", 85)}
             assert source.load(r["photo"]).getpixel((5, 5)) == (102, 102, 102)
+            assert r["chamber_light_on"] is None and "warning" not in r, r  # no session: unknown, no claim
+            sm, keep_get = tool.session_manager, tool.session_manager.get_printer
+            try:
+                for state, said in ((False, True), (True, False)):
+                    calls.clear()
+                    sm.get_printer = lambda n, state=state: types.SimpleNamespace(light_state=state)
+                    r = tool.capture_photo("My Printer/1", 4)
+                    assert r["chamber_light_on"] is state and ("warning" in r) is said, r
+                assert "set_chamber_light" in tool.LIGHT_OFF and "go-ahead" in tool.LIGHT_OFF
+
+                def boom(n):
+                    raise RuntimeError("no state")
+                calls.clear()
+                sm.get_printer = boom
+                assert tool.capture_photo("My Printer/1", 4)["chamber_light_on"] is None
+            finally:
+                sm.get_printer = keep_get
             cam.get_snapshot = lambda *a, **k: {"error": "not_connected"}
             assert tool.capture_photo("P") == {"error": "not_connected"}
             for bad in (0, 17, True, 2.5):

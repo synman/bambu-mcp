@@ -13,7 +13,7 @@ choice, and on dark filament it can name a likely winner. When touch and photo d
 | `judge_flow_tiles` | grades the photo, scores the tiles it can, works out the new ratio, builds a report page |
 | `compare_flow_tile_photos` | measures the print lines in two or more tilted photos, calls each tile flat, over or under |
 | `judge_flow_tower` | turns the layer where the wall breaks into a limit, builds a report page |
-| `capture_photo` | averages a burst from the printer's camera into one still, sends nothing to the printer |
+| `capture_photo` | averages a burst from the printer's camera into one still, sends nothing to the printer, and says whether the chamber light was on |
 
 For the tower, read `references/max-flow-tower.md` now. It also shows how to build the tower's file with
 `plan_calibration_tower`, `apply_slice_settings`, `ramp_flow_tower` and `read_flow_tower`. The rest of this page is about tiles.

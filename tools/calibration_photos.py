@@ -6,6 +6,7 @@ import logging
 
 import public_url
 from photo import report, source, texture, tiles as tile_scores, tower
+from session_manager import session_manager
 
 log = logging.getLogger(__name__)
 
@@ -28,13 +29,35 @@ def capture_photo(name: str, frames: int = 8) -> dict:
 
     Returns:
         ``{"photo": <name to pass on>, "url": <link to the PNG>, "width", "height", "frames_averaged",
-        "frames_taken", "blown_out": <share of the picture that is pure white>}``. Fewer averaged than
+        "frames_taken", "blown_out": <share of the picture that is pure white>, "chamber_light_on":
+        true, false, or null when the light state could not be read}``. When the light is off the answer
+        also holds ``"warning"``: a photo taken in the dark does not score. Fewer averaged than
         taken means something moved. ``{"error": ...}`` when the printer has no session or no camera,
         the camera fails, or ``frames`` is out of range.
     """
     if isinstance(frames, bool) or not isinstance(frames, int) or not 1 <= frames <= source.MAX_FRAMES:
         return {"error": f"frames is a whole number from 1 to {source.MAX_FRAMES}"}
-    return source.capture(name, frames)
+    result = source.capture(name, frames)
+    if "error" in result:
+        return result
+    result["chamber_light_on"] = light = _light_on(name)
+    if light is False:
+        result["warning"] = LIGHT_OFF
+    return result
+
+
+LIGHT_OFF = ("The chamber light is off, so this photo was taken in the dark and will not score. Ask the "
+             "user for the go-ahead, turn the light on with set_chamber_light, wait 6 seconds and capture again.")
+
+
+def _light_on(name: str) -> bool | None:
+    """Whether the printer's chamber light reads on; None when there is no session or the read fails."""
+    try:
+        printer = session_manager.get_printer(name)
+        return None if printer is None else bool(printer.light_state)
+    except Exception as e:
+        log.warning("capture_photo: light state unreadable for %s: %s", name, e)
+        return None
 
 
 def judge_flow_tiles(photo: str, tiles: dict, nozzle_mm: float = 0.4, touch_pick: str = "",

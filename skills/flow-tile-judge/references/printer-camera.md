@@ -9,6 +9,8 @@ its photos grade `narrow`: it finds the clearly open tiles and cannot rank the c
 3. **No daylight.** Sun through the door raised every score two to three times and made repeats disagree. Shoot after dark or cover
    the door.
 4. `capture_photo(name)`. If `frames_averaged` is well under `frames_taken`, something moved: do it again.
+   Its answer holds `chamber_light_on`. When that is false it also holds a `warning`: the photo was taken in the dark and
+   does not score, so get the light on and capture again before you judge.
 5. The tiles look tilted from here, so give four corners per tile, not a flat box.
 6. If `left_out` says glare, the bed height can be changed so the glare band moves. That is a write too: `send_gcode` with `G90`
    then `G1 Z50 F1200`, one height per go-ahead, printer idle, homed since it was switched on, and nothing in

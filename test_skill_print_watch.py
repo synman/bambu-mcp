@@ -362,6 +362,20 @@ def test_documented_errors_exist():
         assert f'"{code}"' in src, code
 
 
+def test_layer_stall_count_is_as_the_skill_says():
+    import tools.state as state_tool
+    says(TEXT, "`layer_stall_minutes` | minutes the running print has stayed on one layer")
+    says(TEXT, f"null = no telemetry for {jm.TELEMETRY_STALE_S / 60:.0f} minutes, so unknown, not zero")
+    says(TEXT, "Also in `get_print_progress`")
+    assert '"layer_stall_minutes"' in state_tool.get_print_progress.__doc__
+    for fn in (jm._PrinterMonitor._store_gated_result, jm._PrinterMonitor._run_analyze):
+        assert '"layer_stall_minutes": self.layer_stall_minutes()' in inspect.getsource(fn), fn.__name__
+    mon = jm._PrinterMonitor("skill-test-stall")
+    assert mon.layer_stall_minutes() is None
+    src = inspect.getsource(jm._PrinterMonitor.layer_stall_minutes)
+    assert 'self._last_gcode_state != "RUNNING"' in src and "return 0.0" in src
+
+
 if __name__ == "__main__":
     import traceback
 

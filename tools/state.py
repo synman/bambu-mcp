@@ -599,7 +599,7 @@ def get_print_progress(name: str) -> dict:
     Returns:
         ``{"gcode_state", "print_percentage", "current_layer", "total_layers",
         "elapsed_minutes", "remaining_minutes", "stage_name", "subtask_name",
-        "skipped_objects"}``. Elapsed and remaining time are in minutes. When the printer is
+        "skipped_objects", "layer_stall_minutes"}``. Elapsed and remaining time are in minutes. When the printer is
         connected but has no job record, the job-derived fields read 0 (or "" for stage_name and
         subtask_name). Error shape: ``{"error": "Printer '<name>' not connected"}``.
 
@@ -616,6 +616,10 @@ def get_print_progress(name: str) -> dict:
         - skipped_objects: list of identify_id integers skipped in the current print job
           (objects skipped via skip_objects()). Empty list when no objects have been
           skipped or no print is active.
+        - layer_stall_minutes: minutes the running print has stayed on its current layer. 0 when
+          not RUNNING and right after a start, a resume or a layer change. null when no
+          telemetry arrived for 5 minutes: unknown, not zero. One large layer can take long,
+          so judge it against the layer times of this print.
 
         Values are the last telemetry received; they go stale, with no error, while the MQTT
         session is paused (pause_mqtt_session) or the connection has dropped.
@@ -638,7 +642,13 @@ def get_print_progress(name: str) -> dict:
         "stage_name": job.stage_name if job else "",
         "subtask_name": job.subtask_name if job else "",
         "skipped_objects": printer._skipped_objects if printer else [],
+        "layer_stall_minutes": _layer_stall_minutes(name),
     }
+
+
+def _layer_stall_minutes(name: str) -> float | None:
+    from camera import job_monitor
+    return job_monitor.layer_stall_minutes(name)
 
 
 def get_capabilities(name: str) -> dict:

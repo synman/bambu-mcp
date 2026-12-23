@@ -82,6 +82,9 @@ _ACTIVE_STATES = {"RUNNING", "PAUSE"}
 # States a job starts from: a change from one of these (or from no state seen yet) into an active
 # state is a new job, and on_update resets the per-job state. PREPARE is here because a print goes
 # PREPARE -> RUNNING; PAUSE is not, so a resume inside a job never resets anything.
+# Telemetry older than this cannot say whether the print still moves, so the stall count reads None.
+TELEMETRY_STALE_S = 300.0
+
 _IDLE_STATES = {"IDLE", "FINISH", "FAILED", "SLICING", "INIT", "", "PREPARE"}
 
 # Stage gating: full camera analysis runs only while the job is printing. The stage is
@@ -148,6 +151,11 @@ class _PrinterMonitor:
         # Bumped by the job-start reset, under self._lock. An analysis remembers the generation it
         # started in and writes nothing once it has moved on (see _run_analyze).
         self._job_generation: int = 0
+        # Stall count inputs, all on the monotonic clock: when telemetry last arrived, the layer it
+        # named, and when that layer or the print state last changed.
+        self._last_update_time: Optional[float] = None
+        self._layer: Optional[int] = None
+        self._layer_since: float = 0.0
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -158,6 +166,21 @@ class _PrinterMonitor:
     def get_health_history(self) -> list:
         with self._lock:
             return list(self._health_history)
+
+    def layer_stall_minutes(self) -> Optional[float]:
+        """Minutes the running print has stayed on one layer.
+
+        0.0 whenever the printer is not RUNNING, and from the moment a print starts, resumes or
+        moves to a new layer. None when no telemetry arrived for TELEMETRY_STALE_S: the count is
+        then unknown, never zero.
+        """
+        now = time.monotonic()
+        with self._lock:
+            if self._last_update_time is None or now - self._last_update_time > TELEMETRY_STALE_S:
+                return None
+            if self._last_gcode_state != "RUNNING":
+                return 0.0
+            return round((now - self._layer_since) / 60.0, 1)
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -185,11 +208,19 @@ class _PrinterMonitor:
             new_state = state.gcode_state or ""
             prev_state = self._last_gcode_state
 
+            job = session_manager.get_job(self.name)
+            layer = job.current_layer if job else None
+            now = time.monotonic()
+            with self._lock:
+                self._last_update_time = now
+                if layer != self._layer or new_state != prev_state:
+                    self._layer, self._layer_since = layer, now
+                self._last_gcode_state = new_state
+
             if prev_state == new_state:
                 return
 
             log.debug("job_monitor[%s]: gcode_state %s → %s", self.name, prev_state, new_state)
-            self._last_gcode_state = new_state
 
             # A new job started: drop everything the previous job left behind.
             if new_state in _ACTIVE_STATES and (prev_state is None or prev_state in _IDLE_STATES):
@@ -339,6 +370,7 @@ class _PrinterMonitor:
             "success_probability": None,
             "decision_confidence": dc,
             "factor_contributions": None,
+            "layer_stall_minutes": self.layer_stall_minutes(),
         }
         with self._lock:
             self._latest_result = result
@@ -508,6 +540,7 @@ class _PrinterMonitor:
             "layer":         printer_context.get("layer", 0),
             "total_layers":  printer_context.get("total_layers", 0),
             "progress_pct":  printer_context.get("progress_pct", 0),
+            "layer_stall_minutes": self.layer_stall_minutes(),
             "timestamp":     datetime.now(timezone.utc).isoformat(),
             # image assets
             "job_state_composite_png": _uri(report.job_state_composite_png),
@@ -561,6 +594,12 @@ def get_latest_result(printer_name: str) -> Optional[dict]:
     """Return the most recent cached analysis result, or None if not yet available."""
     m = _monitors.get(printer_name)
     return m.get_latest_result() if m else None
+
+
+def layer_stall_minutes(printer_name: str) -> Optional[float]:
+    """Minutes the printer's running print has stayed on one layer; None when unknown."""
+    m = _monitors.get(printer_name)
+    return m.layer_stall_minutes() if m else None
 
 
 def get_health_history(printer_name: str) -> list:

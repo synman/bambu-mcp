@@ -1649,6 +1649,73 @@ def test_the_picture_colours_match_the_per_pixel_formula_and_stay_fast():
     assert time.process_time() - start < 3, "a picture is coloured one pixel at a time again"
 
 
+# --------------------------------------------------------------------------- layer stall count
+
+def _stall_monitor(name, gcode_state="RUNNING", layer=3):
+    state = BambuState(gcode_state=gcode_state)
+    job = _job(0, current_layer=layer)
+    return state, job, job_monitor._PrinterMonitor(name)
+
+
+def test_stall_count_is_unknown_before_any_telemetry_and_once_telemetry_is_old():
+    state, job, mon = _stall_monitor("camdef-stall-old")
+    with _env(state, job):
+        assert mon.layer_stall_minutes() is None, "no telemetry yet must read unknown, not zero"
+        mon.on_update()
+        assert mon.layer_stall_minutes() == 0.0
+        mon._layer_since -= 600
+        mon._last_update_time -= job_monitor.TELEMETRY_STALE_S + 1
+        assert mon.layer_stall_minutes() is None, "old telemetry must read unknown, not a count"
+    assert job_monitor.layer_stall_minutes("camdef-no-such-printer") is None
+
+
+def test_stall_count_grows_on_one_layer_and_restarts_on_a_new_layer():
+    state, job, mon = _stall_monitor("camdef-stall-run")
+    with _env(state, job):
+        mon.on_update()
+        mon._layer_since -= 12 * 60
+        mon.on_update()
+        assert mon.layer_stall_minutes() == 12.0, mon.layer_stall_minutes()
+        job.current_layer = 4
+        mon.on_update()
+        assert mon.layer_stall_minutes() == 0.0, "a new layer must restart the count"
+
+
+def test_stall_count_is_zero_when_not_running_and_restarts_on_resume():
+    for quiet in ("PAUSE", "PREPARE", "IDLE", "FINISH", "FAILED"):
+        state, job, mon = _stall_monitor("camdef-stall-" + quiet.lower(), gcode_state=quiet)
+        with _env(state, job):
+            mon.on_update()
+            mon._layer_since -= 30 * 60
+            assert mon.layer_stall_minutes() == 0.0, quiet
+    state, job, mon = _stall_monitor("camdef-stall-resume", gcode_state="PAUSE")
+    with _env(state, job):
+        mon.on_update()
+        mon._layer_since -= 30 * 60
+        state.gcode_state = "RUNNING"
+        mon.on_update()
+        assert mon.layer_stall_minutes() == 0.0, "a long pause must not read as a stall on resume"
+
+
+def test_stall_count_is_in_the_health_file_and_the_progress_tool():
+    import tools.state as state_tool
+    state, job, mon = _stall_monitor("camdef-stall-file")
+    job.stage_id, job.stage_name = 1, parseStage(1)
+    printer = _printer()
+    printer._skipped_objects = []
+    with _env(state, job, printer=printer):
+        mon.on_update()
+        mon._layer_since -= 6 * 60
+        mon._tick()
+        saved = json.loads(job_monitor._persist_path("camdef-stall-file").read_text())
+        assert saved["layer_stall_minutes"] == 6.0, saved
+        job_monitor._monitors["camdef-stall-file"] = mon
+        try:
+            assert state_tool.get_print_progress("camdef-stall-file")["layer_stall_minutes"] == 6.0
+        finally:
+            del job_monitor._monitors["camdef-stall-file"]
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

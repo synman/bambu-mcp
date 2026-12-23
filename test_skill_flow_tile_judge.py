@@ -138,6 +138,13 @@ def test_the_photo_skill_ties_to_no_device():
         assert "adb" not in text.lower() and "pixel phone" not in text.lower()
 
 
+def test_the_photo_step_reports_the_light_as_the_skill_says():
+    from tools import calibration_photos as photos
+    assert "`chamber_light_on`" in CAMERA and "`warning`" in CAMERA
+    assert '"chamber_light_on"' in photos.capture_photo.__doc__
+    assert "says whether the chamber light was on" in MAIN
+
+
 if __name__ == "__main__":
     import traceback
 
