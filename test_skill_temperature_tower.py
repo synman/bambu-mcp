@@ -68,6 +68,17 @@ def test_the_check_table_names_the_fields_the_reader_returns():
         assert f"`{word}`" in table and f'"{word}"' in inspect.getsource(tt.steps), word
 
 
+def test_the_clump_check_is_read_from_the_slice_settings():
+    text = _gcode([195, 200])
+    assert tt.steps(text)["clump_check"] is None
+    assert tt.steps("; enable_wrapping_detection = 1\n" + text)["clump_check"] is True
+    assert tt.steps("; enable_wrapping_detection = 0\n" + text)["clump_check"] is False
+    assert "| `clump_check` | false." in MAIN
+    table = MAIN.split("| Setting | Value | Why |")[1].split("\n\n")[0]
+    assert re.findall(r"^\| `(\w+)` \| `0` \|", table, re.M) == ["enable_wrapping_detection", "enable_prime_tower", "timelapse_type"]
+    assert "enable_wrapping_detection" in inspect.getdoc(tool.read_temperature_tower)
+
+
 def test_uneven_steps_are_flagged():
     text = "M83\n" + "".join(f"; Z_HEIGHT: {z}\nM104 S{t}\nG1 X1 E1\n" for z, t in ((1, 200), (2, 200), (3, 205), (9, 205)))
     assert tt.steps(text)["even_heights"] is False

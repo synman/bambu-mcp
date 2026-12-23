@@ -66,7 +66,10 @@ def read_temperature_tower(gcode_file: str, plate: int = 1) -> dict:
         ``steps``, bottom first, each ``{"temp_c", "z_from", "z_to", "layers", "height_mm"}``. ``bottom_c``
         and ``top_c`` are the first and last step. ``order`` is "warmer up", "cooler up" or "mixed".
         ``step_c`` is the change per step, null when the steps differ. ``even_heights`` is false when the
-        tallest and shortest step differ by more than 0.5 mm. ``{"error": ...}`` for a missing file, a 3MF
+        tallest and shortest step differ by more than 0.5 mm. ``clump_check`` is true when the slice
+        has the nozzle clump check on (``enable_wrapping_detection``), false when off, null when the file
+        does not say: the check parks the nozzle, and soft filament leaves blobs that are not from the
+        temperature. ``{"error": ...}`` for a missing file, a 3MF
         with no such plate, a file with no layer heights, or a file that prints at one temperature.
     """
     try:

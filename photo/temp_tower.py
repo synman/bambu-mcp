@@ -11,6 +11,7 @@ FLEX_TRUST_MM = 20.0  # on flexible filament the WOBBLE_MARKS of a step that sta
 CLOSE_SCORE = 1  # a runner-up this near the pick is too close to call from ratings
 
 _TEMP = re.compile(r"M10[49] S(\d+(?:\.\d+)?)")
+_CLUMP = re.compile(r"^; enable_wrapping_detection = (\d)", re.M)
 
 
 def steps(text: str) -> dict:
@@ -43,6 +44,7 @@ def steps(text: str) -> dict:
     temps = [s["temp_c"] for s in out]
     moves = {round(b - a, 2) for a, b in zip(temps, temps[1:])}
     heights = [s["height_mm"] for s in out]
+    clump = _CLUMP.search(text)
     return {
         "steps": out,
         "bottom_c": temps[0],
@@ -50,6 +52,7 @@ def steps(text: str) -> dict:
         "order": "warmer up" if min(moves) > 0 else "cooler up" if max(moves) < 0 else "mixed",
         "step_c": abs(moves.pop()) if len(moves) == 1 else None,
         "even_heights": max(heights) - min(heights) <= 0.5,
+        "clump_check": clump.group(1) == "1" if clump else None,
     }
 
 

@@ -38,6 +38,15 @@ Either way works:
 
 The molded number on each step must be the temperature that step prints at. A tower that reads backwards will be misjudged.
 
+**Slice a calibration tower with nothing that takes the nozzle off the part.** Every trip away lets the filament ooze, and
+the blob it brings back looks like a temperature fault.
+
+| Setting | Value | Why |
+|---|---|---|
+| `enable_wrapping_detection` | `0` | the nozzle clump check parks the nozzle |
+| `enable_prime_tower` | `0` | one filament needs no wipe tower |
+| `timelapse_type` | `0` | a smooth timelapse parks the nozzle every layer |
+
 ## 3. Check the sliced file before it prints
 
 POST the sliced file to `/api/upload_file_to_host` (form field `myFile`) and use the file name it returns. That route is a
@@ -45,7 +54,7 @@ write, so it needs the user's go-ahead and, on a shared server, the admin token.
 
 `read_temperature_tower("tower.gcode.3mf", plate=1)`
 
-Check four things, and do not print until all four are right:
+Check five things, and do not print until all five are right:
 
 | Field | Must be |
 |---|---|
@@ -53,6 +62,7 @@ Check four things, and do not print until all four are right:
 | `order` | `warmer up` or `cooler up` as planned, never `mixed` |
 | `step_c` | your step, not null |
 | `even_heights` | true |
+| `clump_check` | false. True means slice again with it off. Null means the file does not say, so check the slicer |
 
 Errors come back as `{"error": ...}`. The words to match: `no file named`, `has no Metadata/plate_`, `neither G-code nor a 3MF`,
 `has no Z_HEIGHT lines`, `this is not a temperature tower`, `plate is a whole number`.
@@ -115,5 +125,5 @@ A soft TPU, 0.6 mm nozzle, tower from 230 C at the bottom to 200 C at the top, s
 | 200 | 59.4 | 1 | 0 | 3 | 2 |
 
 With `flexible=False` the pick is 210 with score 4 and the runner-up is 215 with score 9, not close. With `flexible=True`
-the pick is 210 with score 3 and the runner-up is 200 with score 3, close. The top steps looked worse only on the marks that
-sway spoils, so the next print was a short tower with 195 C at the bottom and 210 C at the top.
+the pick is 210 with score 3 and the runner-up is 200 with score 3, close. The top steps score worse only on the marks that
+sway spoils, so the next print is a short tower with 195 C at the bottom and 210 C at the top.
