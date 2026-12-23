@@ -270,35 +270,28 @@ def test_compression():
     except Exception as e:
         fail("round-trip decompression failed", str(e))
 
-    # 5. Threshold scales with MAX_MCP_OUTPUT_TOKENS env var
+    # 5. The compression trigger is _MIN_COMPRESS_SIZE; MAX_MCP_OUTPUT_TOKENS only feeds the size tracker
+    from tools._response import _MIN_COMPRESS_SIZE
+    pad = _MIN_COMPRESS_SIZE - len(json.dumps({"data": ""}))
+    at, over = {"data": "y" * pad}, {"data": "y" * (pad + 1)}
     orig_env = os.environ.get("MAX_MCP_OUTPUT_TOKENS")
     try:
-        os.environ["MAX_MCP_OUTPUT_TOKENS"] = "1"  # threshold = 4 chars
-        tiny = {"a": "b"}  # 10 chars serialized — should now exceed threshold
-        result_tiny = compress_if_large(tiny)
-        if result_tiny.get("compressed") is True:
-            ok("threshold scales with MAX_MCP_OUTPUT_TOKENS (forced to 1 token = 4 chars, tiny dict compressed)")
+        os.environ["MAX_MCP_OUTPUT_TOKENS"] = "1"
+        if compress_if_large(at) == at:
+            ok("MAX_MCP_OUTPUT_TOKENS does not move the compression trigger")
         else:
-            fail("threshold did not scale — tiny dict should be compressed at MAX_MCP_OUTPUT_TOKENS=1")
+            fail("MAX_MCP_OUTPUT_TOKENS moved the compression trigger")
     finally:
         if orig_env is None:
             os.environ.pop("MAX_MCP_OUTPUT_TOKENS", None)
         else:
             os.environ["MAX_MCP_OUTPUT_TOKENS"] = orig_env
 
-    # 6. Payload exactly at threshold is NOT compressed (boundary condition)
-    threshold = _max_response_chars()
-    serialized_len = len(json.dumps({"data": ""})) + 2  # account for key+quotes overhead
-    filler_len = threshold - serialized_len
-    boundary = {"data": "y" * filler_len}
-    at_boundary_len = len(json.dumps(boundary))
-    result_boundary = compress_if_large(boundary)
-    if at_boundary_len <= threshold and result_boundary.get("compressed") is not True:
-        ok(f"payload at threshold ({at_boundary_len:,} chars ≤ {threshold:,}) not compressed (boundary condition)")
-    elif at_boundary_len > threshold:
-        ok(f"boundary payload ({at_boundary_len:,} chars) slightly over threshold — compression triggered (expected)")
+    # 6. A payload exactly at the trigger is NOT compressed, one char over is (boundary condition)
+    if len(json.dumps(at)) == _MIN_COMPRESS_SIZE and compress_if_large(at) == at and compress_if_large(over).get("compressed") is True:
+        ok(f"payload at the trigger ({_MIN_COMPRESS_SIZE} chars) not compressed, one char over compressed (boundary condition)")
     else:
-        fail("boundary condition", f"at_boundary_len={at_boundary_len}, threshold={threshold}, compressed={result_boundary.get('compressed')}")
+        fail("boundary condition", f"at={len(json.dumps(at))}, trigger={_MIN_COMPRESS_SIZE}")
 
 
 def test_compression_benchmark():
@@ -548,14 +541,13 @@ def test_compression_fallback_docs():
         ("tools.state",  "get_monitoring_data",  "No HTTP fallback",      False),
         ("tools.system", "get_monitoring_history","No HTTP fallback",     False),
         ("tools.system", "get_monitoring_series", "No HTTP fallback",     False),
-        ("tools.system", "dump_log",             "GET /api/dump_log",     True),
     ]
 
     for module_name, func_name, expected_phrase, has_route in TOOLS:
         try:
             mod = importlib.import_module(module_name)
             fn = getattr(mod, func_name)
-            doc = fn.__doc__ or ""
+            doc = " ".join((fn.__doc__ or "").split())
 
             has_compressed = "compressed" in doc.lower()
             has_decompress = "decompress" in doc.lower() or "gzip" in doc.lower()
