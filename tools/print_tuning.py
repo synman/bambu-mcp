@@ -1,10 +1,10 @@
-"""tools/print_tuning.py: read a sliced file to find why one spot of a finished print came out worse."""
+"""tools/print_tuning.py: read a sliced file for a bad spot or a temperature tower, and rank a tower's steps."""
 
 from __future__ import annotations
 
 import logging
 
-from photo import source, stops
+from photo import source, stops, temp_tower
 
 log = logging.getLogger(__name__)
 
@@ -46,4 +46,67 @@ def compare_gcode_stops(gcode_file: str, box: list[float], z_low: float = 0.0, z
         return {"error": str(exc)}
     log.info("compare_gcode_stops: area_stops=%d stop_ratio=%s plastic_ratio=%s", result["area"]["stops"],
              result["stop_ratio"], result["plastic_ratio"])
+    return result
+
+
+def read_temperature_tower(gcode_file: str, plate: int = 1) -> dict:
+    """
+    Read a sliced temperature tower and report the nozzle temperature of every step, from the bed up.
+
+    WHEN to use: before printing a temperature tower, to prove the file changes temperature where and how
+    you meant, and after it, to know which height is which temperature. Load the ``temperature-tower`` skill
+    first. This tool reads a file. It sends nothing to a printer.
+
+    Args:
+        gcode_file: File name of the sliced tower, a ``.gcode`` or a sliced ``.3mf``, uploaded to
+            ``/api/upload_file_to_host``.
+        plate: Plate number inside a sliced 3MF. Default 1. Not used for a ``.gcode`` file.
+
+    Returns:
+        ``steps``, bottom first, each ``{"temp_c", "z_from", "z_to", "layers", "height_mm"}``. ``bottom_c``
+        and ``top_c`` are the first and last step. ``order`` is "warmer up", "cooler up" or "mixed".
+        ``step_c`` is the change per step, null when the steps differ. ``even_heights`` is false when the
+        tallest and shortest step differ by more than 0.5 mm. ``{"error": ...}`` for a missing file, a 3MF
+        with no such plate, a file with no layer heights, or a file that prints at one temperature.
+    """
+    try:
+        if isinstance(plate, bool) or not isinstance(plate, int) or plate < 1:
+            raise ValueError("plate is a whole number from 1")
+        result = temp_tower.steps(stops.gcode_text(source.find(gcode_file).read_bytes(), plate))
+    except (ValueError, TypeError, OSError) as exc:
+        return {"error": str(exc)}
+    log.info("read_temperature_tower: steps=%d order=%s step_c=%s", len(result["steps"]), result["order"],
+             result["step_c"])
+    return result
+
+
+def rank_temperature_tower(ratings: list[dict], flexible: bool = False) -> dict:
+    """
+    Rank the rated steps of a printed temperature tower by a fixed rule and name the temperature to use.
+
+    WHEN to use: after someone has looked at a printed temperature tower and given each step four marks.
+    Load the ``temperature-tower`` skill first: it says how to give the marks. The same marks always give
+    the same pick. This tool only does arithmetic. It reads no file and sends nothing to a printer.
+
+    Args:
+        ratings: One dict per step: ``temp_c`` and ``z_from`` (the step's start height in mm, both from
+            ``read_temperature_tower``), and ``stringing``, ``bridge``, ``overhang`` and ``walls``, each a
+            whole number from 0 (clean) to 3 (bad).
+        flexible: True for a soft filament such as TPU. A tall soft tower sways, so the ``overhang`` and
+            ``walls`` marks of a step that starts 20 mm up or higher are not counted. Default False.
+
+    Returns:
+        ``ranked``, best first, each ``{"temp_c", "z_from", "score", "not_counted"}``. The score is 3 x
+        stringing + 3 x bridge + 2 x overhang + walls, lowest wins, and the hotter step wins a tie.
+        ``pick_c`` and ``runner_up_c``. ``close`` is true when the runner-up is within 1 point: print a
+        short tower of those steps before trusting the pick. ``at_edge`` is true when the pick is the
+        bottom or top step: the best temperature may lie outside the tower. ``{"error": ...}`` for fewer
+        than two steps, a missing field, a mark outside 0 to 3, or a temperature rated twice.
+    """
+    try:
+        result = temp_tower.rank(ratings, bool(flexible))
+    except (ValueError, TypeError) as exc:
+        return {"error": str(exc)}
+    log.info("rank_temperature_tower: steps=%d pick_c=%s close=%s at_edge=%s", len(result["ranked"]),
+             result["pick_c"], result["close"], result["at_edge"])
     return result

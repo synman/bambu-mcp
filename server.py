@@ -122,7 +122,7 @@ def _cycle_bpm_log_level() -> None:
 # ── MCP server ─────────────────────────────────────────────────────────────
 # Version of record. Bumped by hand with every change to a serving file; hooks/version_bump_gate.py
 # blocks a commit that skips it, and pyproject.toml must read the same string (test_version.py).
-__version__ = "1.7.0"
+__version__ = "1.8.0"
 
 mcp = sdk.make_server(
     "bambu-mcp",
@@ -135,7 +135,7 @@ mcp = sdk.make_server(
         "stages, faults, pauses, temperatures), filament (AMS, spools, drying, K values, nozzles), print-watch (is the "
         "print failing, detectors, alerts), camera-and-charts (snapshots, streams, dashboards), flow-tile-judge (flow "
         "calibration tiles and max flow tower from a photo), print-flaw-tune (one rough or stringy spot on a finished "
-        "print), raw-commands (G-code, MQTT, protocol and enum facts).\n"
+        "print), temperature-tower (pick a nozzle temperature from a tower), raw-commands (G-code, MQTT, protocol and enum facts).\n"
         "If a skill does not load, call get_skill(name), or read skill://<name>/SKILL.md as a resource."
     ),
     version=__version__,

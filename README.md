@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 1.7.0** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 1.8.0** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
@@ -24,8 +24,8 @@ MCP tool reference and REST API reference.
   through for X1, P2S and H2 series, TLS port 6000 stills encoded once for A1 and P1, played in
   the browser as fragmented MP4 (Media Source Extensions).
 - Printer credentials encrypted at rest with AES-256-GCM, keychain-backed master key.
-- Eight skills that teach an agent to use the tools and read the results: `printing`, `print-watch`,
-  `printer-state`, `filament`, `camera-and-charts`, `raw-commands`, `flow-tile-judge` and `print-flaw-tune`. A client that
+- Nine skills that teach an agent to use the tools and read the results: `printing`, `print-watch`,
+  `printer-state`, `filament`, `camera-and-charts`, `raw-commands`, `flow-tile-judge`, `print-flaw-tune` and `temperature-tower`. A client that
   supports the MCP Skills extension loads them itself (mcp 2.4 or later). `get_skill` reads them on any client.
 - Flow calibration photos from any camera: the server grades the photo first, then scores the tiles or
   the max flow tower and builds a report page.
@@ -91,7 +91,7 @@ Run `.venv/bin/python3 server.py --transport streamable-http` and point the clie
 ## Tools
 
 <!-- gen_docs:tools:begin -->
-111 tools (58 read-only, 53 write) and 89 REST routes. Full reference: [bambu-mcp docs](https://synman.github.io/bambu-printer-manager/bambu-mcp/).
+113 tools (60 read-only, 53 write) and 89 REST routes. Full reference: [bambu-mcp docs](https://synman.github.io/bambu-printer-manager/bambu-mcp/).
 
 | Category | Tools |
 |---|---|
@@ -111,7 +111,7 @@ Run `.venv/bin/python3 server.py --transport streamable-http` and point the clie
 | [Snapshots & Monitoring Data](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/snapshots/) | `get_monitoring_data`, `get_monitoring_history`, `get_monitoring_series`, `get_snapshot` |
 | [Charts](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/charts/) | `open_charts`, `render_charts_html`, `render_charts_panels` |
 | [Calibration Photos](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/calibration-photos/) | `capture_photo`, `compare_flow_tile_photos`, `judge_flow_tiles`, `judge_flow_tower` |
-| [Print Tuning](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/print-tuning/) | `compare_gcode_stops` |
+| [Print Tuning](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/print-tuning/) | `compare_gcode_stops`, `rank_temperature_tower`, `read_temperature_tower` |
 | [Skills](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/skills/) | `get_skill` |
 <!-- gen_docs:tools:end -->
 

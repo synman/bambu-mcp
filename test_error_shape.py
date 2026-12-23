@@ -110,7 +110,7 @@ def test_an_error_passes_the_published_return_type_of_a_text_or_list_tool():
 def test_get_skill_lists_and_reads_every_file_and_nothing_else():
     listed = get_skill()["skills"]
     folders = {p.parent.name for p in sdk.SKILLS_DIR.glob("*/SKILL.md")}
-    assert set(listed) == folders and len(folders) == 8, listed.keys()
+    assert set(listed) == folders and len(folders) == 9, listed.keys()
     for name, row in listed.items():
         assert len(row["description"]) > 80, name
         for file in row["files"]:

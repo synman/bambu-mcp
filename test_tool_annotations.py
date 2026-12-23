@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sdk  # noqa: E402
 from tools import _registry  # noqa: E402
 
-EXPECTED_TOOLS = 111
+EXPECTED_TOOLS = 113
 EXPECTED_GUARDED = 50
 GUARD = "user_permission"
 PRIOR: dict[str, dict] = {}

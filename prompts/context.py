@@ -316,10 +316,12 @@ Judge a flow calibration print from a photo, whatever camera took it.
 - compare_flow_tile_photos(photos, ...): measures the print lines across two or more photos, calls each tile flat, over or under
 - judge_flow_tower(breaks, ...): turns the layer where a max flow tower breaks into a speed limit
 
-Find why one spot of a finished print came out worse than the rest.
+Find why one spot of a finished print came out worse than the rest, and pick a nozzle temperature from a tower.
 
 ### Print Tuning (tools/print_tuning.py)
 - compare_gcode_stops(gcode_file, box, ...): nozzle stops and filament laid in one area of a sliced file against the rest
+- read_temperature_tower(gcode_file, plate): the nozzle temperature of every step of a sliced temperature tower
+- rank_temperature_tower(ratings, flexible): ranks rated tower steps by a fixed rule and names the temperature to use
 
 ### Skills
 Load a skill by name, or read it with get_skill(name) when your client does not load served skills.
@@ -330,6 +332,7 @@ Load a skill by name, or read it with get_skill(name) when your client does not 
 - camera-and-charts: snapshots, live view, light, dashboards, compressed replies
 - flow-tile-judge: flow calibration tiles and the max flow tower
 - print-flaw-tune: why one spot of a finished print is rough or stringy, and which slicer settings to change
+- temperature-tower: build, check, rate and rank a temperature tower to pick a nozzle temperature
 - raw-commands: G-code, MQTT, protocol, enums, ports, internal storage
 - Live HTTP route reference: bambu-mcp Swagger/OpenAPI at `/api/docs` (the source of truth).
 
