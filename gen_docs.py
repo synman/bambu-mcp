@@ -72,6 +72,7 @@ CATEGORIES = {
     "tools.url_factory": ("snapshots", "Snapshots & Monitoring Data"),
     "tools.charts": ("charts", "Charts"),
     "tools.calibration_photos": ("calibration-photos", "Calibration Photos"),
+    "tools.print_tuning": ("print-tuning", "Print Tuning"),
     "tools.skills": ("skills", "Skills"),
 }
 
