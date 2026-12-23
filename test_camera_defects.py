@@ -1666,6 +1666,8 @@ def test_stall_count_is_unknown_before_any_telemetry_and_once_telemetry_is_old()
         mon._layer_since -= 600
         mon._last_update_time -= job_monitor.TELEMETRY_STALE_S + 1
         assert mon.layer_stall_minutes() is None, "old telemetry must read unknown, not a count"
+        assert mon.telemetry_age_s() > job_monitor.TELEMETRY_STALE_S, mon.telemetry_age_s()
+    assert job_monitor._PrinterMonitor("camdef-stall-none").telemetry_age_s() is None
     assert job_monitor.layer_stall_minutes("camdef-no-such-printer") is None
 
 
@@ -1709,6 +1711,7 @@ def test_stall_count_is_in_the_health_file_and_the_progress_tool():
         mon._tick()
         saved = json.loads(job_monitor._persist_path("camdef-stall-file").read_text())
         assert saved["layer_stall_minutes"] == 6.0, saved
+        assert 0.0 <= saved["telemetry_age_s"] < 5.0, saved
         job_monitor._monitors["camdef-stall-file"] = mon
         try:
             assert state_tool.get_print_progress("camdef-stall-file")["layer_stall_minutes"] == 6.0

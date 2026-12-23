@@ -370,8 +370,12 @@ def test_layer_stall_count_is_as_the_skill_says():
     assert '"layer_stall_minutes"' in state_tool.get_print_progress.__doc__
     for fn in (jm._PrinterMonitor._store_gated_result, jm._PrinterMonitor._run_analyze):
         assert '"layer_stall_minutes": self.layer_stall_minutes()' in inspect.getsource(fn), fn.__name__
+        assert '"telemetry_age_s": self.telemetry_age_s()' in inspect.getsource(fn), fn.__name__
+    says(TEXT, "`telemetry_age_s` | seconds since the printer last sent telemetry")
+    says(TEXT, f"over {jm.TELEMETRY_STALE_S:.0f} = the stall count is unknown")
     mon = jm._PrinterMonitor("skill-test-stall")
     assert mon.layer_stall_minutes() is None
+    assert mon.telemetry_age_s() is None
     src = inspect.getsource(jm._PrinterMonitor.layer_stall_minutes)
     assert 'self._last_gcode_state != "RUNNING"' in src and "return 0.0" in src
 

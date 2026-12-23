@@ -85,6 +85,7 @@ the zone may not line up with the space above the bed (inference).
 | `success_probability` | prior for material, printer, progress, settings, scaled by the camera | not a measurement of this part |
 | `decision_confidence` | how much input data there was | says nothing about correctness |
 | `layer_stall_minutes` | minutes the running print has stayed on one layer. 0 when not RUNNING and after a start, resume or layer change. Also in `get_print_progress` | null = no telemetry for 5 minutes, so unknown, not zero. One large layer can take long |
+| `telemetry_age_s` | seconds since the printer last sent telemetry | null = none yet. over 300 = the stall count is unknown and the other state values are old |
 
 | Spaghetti detector setting | warning at | critical at |
 |---|---|---|

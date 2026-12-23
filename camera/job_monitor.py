@@ -182,6 +182,13 @@ class _PrinterMonitor:
                 return 0.0
             return round((now - self._layer_since) / 60.0, 1)
 
+    def telemetry_age_s(self) -> Optional[float]:
+        """Seconds since telemetry last arrived. None before the first telemetry."""
+        with self._lock:
+            if self._last_update_time is None:
+                return None
+            return round(time.monotonic() - self._last_update_time, 1)
+
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
@@ -371,6 +378,7 @@ class _PrinterMonitor:
             "decision_confidence": dc,
             "factor_contributions": None,
             "layer_stall_minutes": self.layer_stall_minutes(),
+            "telemetry_age_s": self.telemetry_age_s(),
         }
         with self._lock:
             self._latest_result = result
@@ -541,6 +549,7 @@ class _PrinterMonitor:
             "total_layers":  printer_context.get("total_layers", 0),
             "progress_pct":  printer_context.get("progress_pct", 0),
             "layer_stall_minutes": self.layer_stall_minutes(),
+            "telemetry_age_s": self.telemetry_age_s(),
             "timestamp":     datetime.now(timezone.utc).isoformat(),
             # image assets
             "job_state_composite_png": _uri(report.job_state_composite_png),
