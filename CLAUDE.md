@@ -9,7 +9,7 @@
 
 - Per-file: `python -m py_compile <file>.py`
 - Tests: `.venv/bin/python3 run_tests.py` runs every `test_*.py`, several files at once, with a limit of 120 s per test and one pass and fail line at the end. Name files to run only those, `-v` shows the time of each test. Each file also runs directly, `.venv/bin/python3 <file>`, no pytest needed. Smoke test: `.venv/bin/python3 smoke_test.py`
-- Published docs: after any tool, docstring, route or `docs/site/overview.md` change, run `.venv/bin/python3 gen_docs.py [OUT_DIR]` (default: the `BAMBU_MCP_DOCS_OUT` setting, else `docs/site/generated`). It also refreshes the README Tools block. `.venv/bin/python3 test_gen_docs.py` checks the generator.
+- Published docs: after any tool, docstring, route or `docs/site/overview.md` change, run `.venv/bin/python3 gen_docs.py ../bambu-printer-manager/docs/bambu-mcp`, the pages the site is built from, and stage them there (with no path it writes to the `BAMBU_MCP_DOCS_OUT` setting, else `docs/site/generated`). `test_gen_docs.py` fails while that copy differs from the code. It also refreshes the README Tools block. `.venv/bin/python3 test_gen_docs.py` checks the generator.
 - Daemon administration (supervision, restart, log levels, debug logging): `docs/operators-guide.md`. Do NOT rely on `bambu-mcp-daemon.sh restart` for env changes.
 
 ## Architecture
