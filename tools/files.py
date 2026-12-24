@@ -1001,6 +1001,7 @@ def _ams_mapping_refusal(mapping: "str | list") -> str | None:
     """Why this caller-given ams_mapping cannot be printed from, or None when it can.
 
     Tray ids are the slicer's: 0-103 in 4-slot units, 128-135 in AMS HT units, -1 unused.
+    254 (left holder) and 255 (right holder) are accepted beside them.
     """
     import json
     try:
@@ -1018,16 +1019,24 @@ def _ams_mapping_refusal(mapping: "str | list") -> str | None:
             log.debug("ams_mapping entry is not a whole number: %s", type(exc).__name__)
             whole = False
         if whole and number in (254, 255):
-            return (
-                f"ams_mapping sends filament {index} to {number}, the external spool holder, which is not an "
-                "AMS tray. To print from the holder pass use_ams=False and leave ams_mapping empty."
-            )
+            continue
         if not whole or not (number == -1 or 0 <= number <= 103 or 128 <= number <= 135):
             return (
                 f"ams_mapping sends filament {index} to {tray!r}, which is not a tray id. Use ams_id * 4 + slot "
                 "for a 4-slot AMS, 128 + slot for an AMS HT, or -1 for a filament the plate does not use."
             )
     return None
+
+
+def _holders_only(mapping: "str | list") -> bool:
+    """True when a checked ams_mapping names an external holder and no AMS tray.
+
+    Such a mapping prints without the AMS. Call only after _ams_mapping_refusal returned None.
+    """
+    import json
+    trays = json.loads(mapping) if isinstance(mapping, str) else mapping
+    ids = {int(tray) for tray in trays}
+    return bool(ids & {254, 255}) and ids <= {-1, 254, 255}
 
 
 def _usable_spools(spools: list) -> list[tuple[int, object]]:
@@ -1330,8 +1339,11 @@ def print_file(
             (right holder for a filament sliced for the right extruder, left holder for the
             left) and refuses the print with an error when the plate has no extruder map. The
             holder cannot be chosen.
-        ams_mapping: Optional override, default None. A list naming 254 or 255 (the external
-            holder) or a number that is no tray is refused before anything is sent. When empty (None, ``""`` or ``[]``) and
+        ams_mapping: Optional override, default None. A number that is no tray and no holder is
+            refused before anything is sent. A holder, 254 or 255, may stand beside AMS trays:
+            ``[128, -1, -1, 255]``. A list of holders and ``-1`` only prints without the AMS. On
+            a two-nozzle printer a holder must be the one the filament was sliced for, else bpm
+            refuses it. When empty (None, ``""`` or ``[]``) and
             ``use_ams`` is True, the mapping is resolved from the spools the printer last
             reported loaded, and on a printer with two nozzles only from an AMS on the nozzle
             the filament was sliced for: each project filament is matched to an AMS spool by exact type
@@ -1347,7 +1359,8 @@ def print_file(
             provide a JSON array string or a list of integers indexed by 1-based filament id
             (index 0 = filament 1), each element an absolute tray_id, -1 for a filament id the
             plate does not use. When ``ams_mapping`` is provided, ``use_ams`` is automatically
-            set to True. See Notes for the tray_id encoding.
+            set to True, unless the list names only holders: then ``use_ams`` is False. See Notes
+            for the tray_id encoding.
         timelapse: Record a timelapse (default False).
         bed_leveling: ``"off"``, ``"on"`` or ``"auto"``; True is on and False is off (default
             True). ``"auto"`` runs a quick check and skips the calibration when it is not
@@ -1389,7 +1402,8 @@ def print_file(
         hardcode:
           4-slot AMS (ams_id 0..127):  tray_id = ams_id * 4 + slot_id   -> 0..103
           AMS HT / N3S (ams_id >= 128): tray_id = ams_id + slot_id      -> 128..
-          Unused filament id = -1. External spool: not part of this array, use use_ams=False.
+          Unused filament id = -1. External spool: 254 (left) or 255 (right) may stand in this
+          array beside AMS trays; for a job from the holder alone, use use_ams=False, no mapping.
         NEVER use the 0-based unit_index in place of ams_id, and NEVER apply the 4-slot formula
         to an AMS HT (ams_id 128 -> 512 is wrong; 128 is right).
 
@@ -1481,7 +1495,7 @@ def print_file(
             if isinstance(ams_mapping, list):
                 ams_mapping = __import__("json").dumps(ams_mapping)
             resolved_ams_mapping = ams_mapping
-            use_ams = True
+            use_ams = not _holders_only(ams_mapping)
             log.debug("print_file: using caller-provided ams_mapping: %s", ams_mapping)
         else:
             resolved_ams_mapping = ""

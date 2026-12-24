@@ -112,8 +112,12 @@ def test_a_calibration_typo_is_a_400_and_nothing_prints():
         assert "off, on or auto" in body["reason"], body
 
 
-def test_the_print_route_refuses_a_holder_in_the_mapping():
-    for mapping in ("[255]", "[1,254]", "[512]", "x"):
+def test_the_print_route_takes_a_holder_and_refuses_what_is_no_tray():
+    for mapping in ("[255]", "[1,254]"):
+        calls = []
+        code, body = _post_print_3mf(query=f"&ams_mapping={mapping}", calls=calls)
+        assert code == 200 and len(calls) == 1, (mapping, code, body)
+    for mapping in ("[512]", "[253]", "x"):
         calls = []
         code, body = _post_print_3mf(query=f"&ams_mapping={mapping}", calls=calls)
         assert code == 400 and calls == [], (mapping, code, body)

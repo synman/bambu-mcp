@@ -21,6 +21,7 @@ fails because the placeholder '["1", "3"]' is sent instead of '[1, -1, 128]'.
 Run directly (no pytest needed):  .venv/bin/python3 test_print_file_ams_mapping.py
 """
 
+import json
 import sys
 import types
 from dataclasses import dataclass
@@ -286,14 +287,50 @@ def test_print_file_caller_mapping_bypasses_resolution():
 
 
 def test_print_file_refuses_a_mapping_that_names_no_ams_tray():
-    for bad in ([255], [1, 254], "[-1, 255]", [104], [136], [512], [-2], [1.5], ["x"], [None], [True], "7", "nope", {"1": 2}):
+    for bad in ([253], [256], [104], [136], [512], [-2], [1.5], ["x"], [None], [True], "7", "nope", {"1": 2}):
         printer, result = _run([], [], ams_mapping=bad, use_ams=True)
         assert printer.calls == [] and result.get("error"), (bad, result)
-        if "25" in str(bad):
-            assert "use_ams=False" in result["error"], result
     for good in ([0], [103, -1], "[128, 135]", ["1", "-1"]):
         printer, result = _run([], [], ams_mapping=good, use_ams=True)
         assert result.get("success") is True and len(printer.calls) == 1, (good, result)
+
+
+def test_print_file_takes_a_holder_beside_an_ams_tray():
+    for mapping in ([1, 254], [128, -1, 255], "[0, 255]"):
+        for caller_use_ams in (True, False):
+            printer, result = _run([], [], ams_mapping=mapping, use_ams=caller_use_ams)
+            assert result.get("success") is True, (mapping, result)
+            sent = printer.calls[0]
+            assert sent["use_ams"] is True and result["use_ams"] is True, (mapping, sent, result)
+            assert sent["ams_mapping"] == (mapping if isinstance(mapping, str) else json.dumps(mapping)), sent
+
+
+def test_a_list_of_holders_only_turns_the_ams_off():
+    for mapping in ([255], [254, -1, 255], "[-1, 255]"):
+        printer, result = _run([], [], ams_mapping=mapping)
+        assert result.get("success") is True, (mapping, result)
+        assert printer.calls[0]["use_ams"] is False and result["use_ams"] is False, (mapping, result)
+
+
+def test_print_file_keeps_the_ams_on_for_a_list_of_unused_ids():
+    printer, result = _run([], [], ams_mapping=[-1, -1], use_ams=False)
+    assert printer.calls[0]["use_ams"] is True and result["use_ams"] is True, result
+
+
+def test_print_file_reports_the_wrong_holder():
+    printer, restore = _stubbed([], [])
+
+    def refuse(**kw):
+        raise ValueError("holder 254 is not on the nozzle that filament 1 was sliced for")
+
+    printer.print_3mf_file = refuse
+    try:
+        result = files_mod.print_file(
+            "h2d", "/x.gcode.3mf", ams_mapping=[254, -1, 255], user_permission=True)
+    finally:
+        restore()
+    assert "error" in result and "filament 1" in result["error"], result
+    assert "Error starting print" in result["error"], result
 
 
 def test_print_file_empty_string_mapping_means_not_provided():

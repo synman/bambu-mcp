@@ -79,19 +79,19 @@ Label each "(your preference)" or "(default)". After a successful start, save wh
 | Type Match | same material, wrong colour. It WILL print; tell the user |
 | Color Match Only | **different material**, accepted because colour distance is under 60. It WILL print; warn clearly |
 
-A list you pass is checked first: 254, 255 or a number that is no tray is refused and nothing is sent.
+A list you pass is checked first: a number that is no tray and no holder is refused and nothing is sent. A list of holders only prints without the AMS.
 A filament with no acceptable spool makes `print_file` refuse and list what is loaded. Two filaments of one material may share a tray.
 
 ### Writing `ams_mapping` yourself
 
-A list indexed by filament id (first element is filament 1), one tray id each, `-1` for an id the plate does not use. Passing it forces `use_ams=True`. It is sent as written: nothing checks material, colour or nozzle.
+A list indexed by filament id (first element is filament 1), one tray id each, `-1` for an id the plate does not use. A holder may stand in the list beside an AMS tray, and the job then uses the AMS. It is sent as written: nothing checks material or colour. On two nozzles a holder that is not the one the filament was sliced for is refused, but an AMS tray is not checked against the slice.
 
 | Source | Tray id |
 |---|---|
 | 4-slot AMS (`ams_id` 0 and up) | `ams_id * 4 + slot_id` |
 | AMS HT (`ams_id` 128 and up, one slot each) | `ams_id + slot_id`: first HT 128, second 129 |
-| External holder, right or only | 255 (never put it in the list; use `use_ams=False`) |
-| External holder, left on two nozzles | 254 (never put it in the list; use `use_ams=False`) |
+| External holder, right or only | 255 (may stand in the list beside AMS trays; alone, use `use_ams=False`) |
+| External holder, left on two nozzles | 254 (may stand in the list beside AMS trays; alone, use `use_ams=False`) |
 | Unused filament id | `-1` |
 
 Take `ams_id` from `get_ams_units` or `get_spool_info`, never a unit's position in the list. An HT id times 4 gives 512, which is wrong. A single-nozzle printer's telemetry calls its one holder 254.
@@ -102,16 +102,16 @@ Extruder 0 is RIGHT, extruder 1 is LEFT. A spool must feed the nozzle the filame
 
 - Automatic mapping only uses AMS units on the right side for the filament (`assigned_to_extruder` in `get_ams_units`).
 - If the file or the unit does not say which side, the filter rules nothing out: check the preview yourself.
-- In your own mapping you must apply this rule.
+- In your own mapping you must apply this rule to the AMS trays too: the tool does not check them.
 - `metadata.filament_extruders` holds the slicer's logical numbers, not 0/1 sides. Use it to see whether the used filaments share one nozzle; use `external_spool_trays` (255 right, 254 left) to name the side.
 - The vendor's Filament Track Switch accessory removes the fixed AMS-to-nozzle binding and does not support external spools; this server has not been checked against it.
 
 ### External spool
 
-Pass `use_ams=False` and no `ams_mapping`. The holder is derived from the plate (right holder for a right-nozzle filament, left for left) and cannot be chosen, so tell the user which holder to load. A printer with no AMS needs this too, because the default `use_ams=True` refuses.
+Pass `use_ams=False` and no `ams_mapping` for a job from the holder alone. The holder is derived from the plate (right holder for a right-nozzle filament, left for left) and cannot be chosen, so tell the user which holder to load. A printer with no AMS needs this too, because the default `use_ams=True` refuses.
 
 - Two-nozzle printer and a plate with no extruder map: refused rather than guessed. Re-slice.
-- One job mixing AMS and an external holder cannot be built by this server. Start it from the slicer.
+- A job mixing AMS trays and an external holder: write the list yourself, e.g. `[128, -1, -1, 255]`, and tell the user it has not yet been tried on a printer.
 
 ## Options for `print_file`
 

@@ -92,6 +92,14 @@ def test_tray_id_formulas():
     assert f"gives {128 * 4}" in _skill()
 
 
+def test_holders_in_the_mapping():
+    s = _skill()
+    assert "A holder may stand in the list beside an AMS tray" in s
+    assert "A list of holders only prints without the AMS" in s
+    assert "On two nozzles a holder that is not the one the filament was sliced for is refused" in s
+    assert "use_ams=False" in s and "[128, -1, -1, 255]" in s
+
+
 def test_external_holder_ids_and_sides():
     right = int(_line("| External holder, right or only").split("|")[2].split()[0])
     left = int(_line("| External holder, left").split("|")[2].split()[0])

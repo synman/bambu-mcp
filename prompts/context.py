@@ -225,8 +225,9 @@ Manage files on the printer's SD card and prepare print jobs. Upload .3mf files 
   mapping from the spools the printer last reported (exact type, then closest colour — the print app's
   scoring; a same-material wrong-colour spool IS accepted as "Type Match") and REFUSES if a filament has
   no loaded match. The .3mf carries no slot assignment; get_project_info()'s ams_mapping is a filament-id
-  placeholder. tray_id: 4-slot AMS = ams_id*4+slot, AMS HT = 128+slot, -1 = unused id. An external spool
-  is not in ams_mapping: pass use_ams=False and bpm derives the holder from the plate (255 right, 254 left).
+  placeholder. tray_id: 4-slot AMS = ams_id*4+slot, AMS HT = 128+slot, -1 = unused id. A holder (255 right,
+  254 left) may stand in ams_mapping beside AMS trays. A list of holders only prints without the AMS: for a
+  job from the holder alone pass use_ams=False and no ams_mapping, and bpm derives the holder from the plate.
   Always call get_project_info() first to understand what filaments the file requires.
   bed_leveling, flow_calibration and nozzle_offset_calibration each take "off", "on" or "auto"
   (check first, skip when not needed).
