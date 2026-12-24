@@ -285,6 +285,35 @@ def test_a_busy_rest_server_reads_as_up_and_a_stopped_one_as_down():
     assert api_server.is_answering() is False
 
 
+def test_a_port_taken_after_the_pool_check_moves_the_rest_server_to_the_next_one():
+    import socket
+    import urllib.request
+
+    from port_pool import port_pool
+
+    taken = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    taken.bind(("0.0.0.0", 0))
+    taken.listen(1)
+    lost = taken.getsockname()[1]
+    real, announced = port_pool._is_available_locked, []
+    # The pool's check passes for the lost port, as it did the moment before the other program took it.
+    port_pool._is_available_locked = lambda port: port == lost or real(port)
+    mdns, api_server._register_mdns = api_server._register_mdns, announced.append
+    try:
+        port = api_server.start(port=lost)
+        try:
+            assert port != lost, "start() gave back a port another program holds"
+            assert announced == [port], announced
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/server_info", timeout=5) as resp:
+                assert resp.status == 200
+            assert lost not in port_pool.get_state()["pool_claimed"]
+        finally:
+            api_server.stop()
+    finally:
+        port_pool._is_available_locked, api_server._register_mdns = real, mdns
+        taken.close()
+
+
 def test_a_proxy_host_name_is_let_in_without_a_port():
     from starlette.testclient import TestClient
 

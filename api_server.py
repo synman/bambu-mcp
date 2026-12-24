@@ -3290,8 +3290,9 @@ def start(port: int | None = None, log_level_setter=None) -> int:
     If the server is already running, returns the current port immediately without
     starting a second instance. On first call, builds the Flask app, allocates a
     port from the shared ephemeral pool (IANA RFC 6335 range 49152–65535), binds a
-    wsgiref WSGI server to 0.0.0.0:{port}, and starts the serve_forever loop in a
-    named thread ("bambu-mcp-api").
+    wsgiref WSGI server to 0.0.0.0:{port} before it returns, and starts the serve_forever
+    loop in a named thread ("bambu-mcp-api"). A port that another process took after the
+    pool's check is skipped and the next pool port is tried.
 
     Port selection:
       - If BAMBU_API_PORT env var is set, it is used as a preferred-port hint (tried
@@ -3328,59 +3329,77 @@ def start(port: int | None = None, log_level_setter=None) -> int:
         env_port = os.environ.get("BAMBU_API_PORT")
         port = int(env_port) if env_port else None
 
-    from port_pool import port_pool as _pp
-    _port = _pp.allocate(preferred=port)
-    log.debug("start: allocated port %d from pool", _port)
     _flask_app = _build_app()
     if _flask_app is None:
         log.error("start: failed to build Flask app")
         raise RuntimeError("bambu-mcp-api: Flask unavailable")
 
+    import logging as _logging
+    from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
+    from wsgiref.simple_server import make_server as _make_server
+    _logging.getLogger("werkzeug").setLevel(_logging.WARNING)
+    _app = _flask_app  # capture reference at start time
+
+    def _safe_app(environ, start_response):
+        try:
+            return _app(environ, start_response)
+        except Exception as exc:
+            log.error("wsgi: unhandled app exception: %s", exc, exc_info=True)
+            try:
+                start_response("500 Internal Server Error",
+                               [("Content-Type", "text/plain"), ("Content-Length", "21")])
+            except Exception as err:
+                log.debug("wsgi: could not start the 500 response: %s", type(err).__name__)
+            return [b"Internal Server Error"]
+
+    class _QuietHandler(WSGIRequestHandler):
+        def log_message(self, fmt, *args):
+            template = "http: " + fmt  # the server's own format; args stay lazy
+            log.debug(template, *args)
+        def log_error(self, fmt, *args):
+            template = "http error: " + fmt  # the server's own format; args stay lazy
+            log.warning(template, *args)
+        def get_stderr(self):
+            import io
+            class _LogWriter(io.RawIOBase):
+                def write(self, b):
+                    log.warning("wsgiref stderr: %s", b.decode("utf-8", "replace").rstrip())
+                    return len(b)
+            return _LogWriter()
+
+    # Bind here, not on the server thread: the pool only probes a port, so another process can take
+    # it before the bind. A port that will not bind stays claimed while the next one is tried.
+    from port_pool import port_pool as _pp
+    lost: list[int] = []
+    try:
+        while True:
+            _port = _pp.allocate(preferred=port)
+            try:
+                bound = _make_server("0.0.0.0", _port, _safe_app,
+                                     server_class=WSGIServer, handler_class=_QuietHandler)
+                break
+            except OSError as exc:
+                log.warning("start: port %d would not bind (%s); trying the next", _port, type(exc).__name__)
+                lost.append(_port)
+                port = None
+    except OSError:
+        _port = 0
+        raise
+    finally:
+        for taken in lost:
+            _pp.release(taken)
+    _werkzeug_server = bound
+    log.debug("start: bound port %d from pool", _port)
+
     def _run():
-        global _werkzeug_server
         log.info("start: _run: serving on http://0.0.0.0:%s", _port)
         try:
-            import logging as _logging
-            _logging.getLogger("werkzeug").setLevel(_logging.WARNING)
-            from wsgiref.simple_server import make_server as _make_server, WSGIServer, WSGIRequestHandler
-
-            _app = _flask_app  # capture reference at thread-start time
-
-            def _safe_app(environ, start_response):
-                try:
-                    return _app(environ, start_response)
-                except Exception as exc:
-                    log.error("wsgi: unhandled app exception: %s", exc, exc_info=True)
-                    try:
-                        start_response("500 Internal Server Error",
-                                       [("Content-Type", "text/plain"), ("Content-Length", "21")])
-                    except Exception as err:
-                        log.debug("wsgi: could not start the 500 response: %s", type(err).__name__)
-                    return [b"Internal Server Error"]
-
-            class _QuietHandler(WSGIRequestHandler):
-                def log_message(self, fmt, *args):
-                    template = "http: " + fmt  # the server's own format; args stay lazy
-                    log.debug(template, *args)
-                def log_error(self, fmt, *args):
-                    template = "http error: " + fmt  # the server's own format; args stay lazy
-                    log.warning(template, *args)
-                def get_stderr(self):
-                    import io
-                    class _LogWriter(io.RawIOBase):
-                        def write(self, b):
-                            log.warning("wsgiref stderr: %s", b.decode("utf-8", "replace").rstrip())
-                            return len(b)
-                    return _LogWriter()
-
-            _werkzeug_server = _make_server("0.0.0.0", _port, _safe_app,
-                                            server_class=WSGIServer,
-                                            handler_class=_QuietHandler)
-            log.info("start: _run: wsgiref server created, entering serve_forever")
-            _werkzeug_server.serve_forever()
+            bound.serve_forever()
             log.info("start: _run: serve_forever returned (server stopped normally)")
         except Exception as exc:
             log.error("start: _run: FATAL: %s", exc, exc_info=True)
+        finally:
+            bound.server_close()
 
     _server_thread = threading.Thread(target=_run, name="bambu-mcp-api", daemon=False)
     _server_thread.start()
