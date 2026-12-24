@@ -31,7 +31,7 @@ import threading
 import time
 from pathlib import Path
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 # The relay is camera/mse_relay_server.py, a byte copy of server.py at this commit. To bump it, copy
 # the new server.py over the file and update both values; test_mse_relay.py checks the hash.

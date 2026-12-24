@@ -40,7 +40,7 @@ import os
 import socket
 import threading
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 _POOL_START_DEFAULT = 49152
 _POOL_END_DEFAULT   = 49351

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 
 def check_active_print_guard(printer, name: str, operation: str) -> dict | None:

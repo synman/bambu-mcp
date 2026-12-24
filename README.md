@@ -148,6 +148,28 @@ bambu-mcp/
 └── config/              ← Example client configs and settings template
 ```
 
+## Logging
+
+Every module logs under one name, `bambu_mcp`. Lines go to the log file (`BAMBU_MCP_LOG_FILE`), and
+warnings and errors also go to stderr. No line holds an access code, a printer serial or a camera url.
+
+| Setting | What it does | Default |
+|---|---|---|
+| `BAMBU_MCP_LOG_LEVEL` | the level at start: `DEBUG`, `INFO` or `WARNING` | `INFO` |
+| `BAMBU_MCP_LOG_SWITCH` | path of the switch file that changes the level on a running server | `~/.bambu-mcp/log-switch` |
+
+Flip the level with no restart:
+
+```bash
+echo DEBUG > "$BAMBU_MCP_LOG_SWITCH"            # the server's own lines, for 60 minutes
+echo "DEBUG bpm until=2026-01-31T18:00" > "$BAMBU_MCP_LOG_SWITCH"   # one library, until a set time (UTC)
+rm "$BAMBU_MCP_LOG_SWITCH"                      # back to the start level
+```
+
+The server reads the file on the next tool call or HTTP request. The switch can never hide a warning
+or an error, and it writes one WARNING line for every change. `POST /api/set_log_level` and the
+`SIGUSR1` and `SIGUSR2` signals still work: see `docs/operators-guide.md`.
+
 ---
 
 ## Versioning

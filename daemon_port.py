@@ -28,7 +28,7 @@ import socket
 import tempfile
 from pathlib import Path
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 _BAMBU_DAEMON_PORT_MIN = 25000
 _BAMBU_DAEMON_PORT_MAX = 25099

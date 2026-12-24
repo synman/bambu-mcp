@@ -8,7 +8,7 @@ import public_url
 from photo import report, source, texture, tiles as tile_scores, tower
 from session_manager import session_manager
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 FILE_OFF = 0.15  # a flow ratio over 1 moves a tower a few percent off the typed range, never this much
 

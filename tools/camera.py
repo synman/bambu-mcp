@@ -28,7 +28,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 from session_manager import session_manager
 from camera import mse_relay

@@ -11,7 +11,7 @@ import json
 import logging
 from enum import Enum
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 from session_manager import session_manager
 

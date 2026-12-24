@@ -13,7 +13,7 @@ from enum import Enum
 import webcolors
 from bpm.bambucommands import FILAMENT_CATALOG
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 from session_manager import session_manager
 from data_collector import data_collector

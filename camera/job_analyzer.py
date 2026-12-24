@@ -32,7 +32,7 @@ from typing import Optional
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 # ---------------------------------------------------------------------------
 # Design system — colours sourced exactly from camera/mjpeg_server.py HUD CSS

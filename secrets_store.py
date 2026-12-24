@@ -34,7 +34,7 @@ from typing import Any
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 _STORE_PATH = Path.home() / ".bambu-mcp" / "secrets.enc"
 _KEY_PATH = Path.home() / ".bambu-mcp" / "master.key"

@@ -33,7 +33,7 @@ from collections import Counter, deque
 from pathlib import Path
 from typing import Optional
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 from camera.status_helpers import build_active_filament
 

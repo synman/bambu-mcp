@@ -38,7 +38,7 @@ from typing import Iterator
 
 import av
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 # Regex to strip embedded access codes from RTSPS URLs in log messages.
 _RTSPS_CRED_RE = __import__("re").compile(r"(rtsps://bblp:)[^@]+(@)")

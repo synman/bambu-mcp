@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 from session_manager import remember_connection, session_manager
 import auth
@@ -119,7 +119,7 @@ def add_printer(
         monitor start on the printer's first update, so until it has answered once the monitoring
         and chart tools report it as not connected.
     """
-    log.debug("add_printer: called for name=%s ip=%s serial=%s access_code=<redacted> user_permission=%s", name, ip, serial, user_permission)
+    log.debug("add_printer: called for name=%s ip=%s serial=<redacted> access_code=<redacted> user_permission=%s", name, ip, user_permission)
     if not user_permission:
         log.debug("add_printer: permission denied for %s", name)
         return _permission_denied(

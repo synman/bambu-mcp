@@ -36,7 +36,7 @@ from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 # ── Stages ────────────────────────────────────────────────────────────────────
 # Stage codes and names are bpm's: the printer reports the raw code as stg_cur, bpm stores

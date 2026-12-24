@@ -37,7 +37,7 @@ import threading
 import time
 from typing import Iterator
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 
 def _make_ssl_context() -> ssl.SSLContext:

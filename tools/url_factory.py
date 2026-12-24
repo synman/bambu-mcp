@@ -25,7 +25,7 @@ import public_url
 # next to the routes that serve them; importing it (not copying it) keeps tool and route in agreement.
 from api_server import _HEALTH_FIELDS, _SNAPSHOT_QUALITY_MAX, _SNAPSHOT_QUALITY_MIN
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 
 def _q(value) -> str:

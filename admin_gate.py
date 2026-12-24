@@ -23,7 +23,7 @@ import logging
 import os
 import re
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 LOOPBACK = frozenset({"127.0.0.1", "::1", "localhost"})
 REFUSAL = "This call needs the admin token. Send it as 'Authorization: Bearer <token>'."

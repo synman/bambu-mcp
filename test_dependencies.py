@@ -41,7 +41,7 @@ KNOWN_UNDECLARED = {
     "matplotlib": "camera/coord_transform.py imports matplotlib.path inside a function",
 }
 # files that do not parse, and why (a test that skipped them silently would hide the gap)
-UNPARSEABLE = {"calibration/corner_calibration.py": "IndentationError at line 483"}
+UNPARSEABLE: dict[str, str] = {}
 
 
 def _norm(name: str) -> str:

@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import os
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 import public_url
 from session_manager import session_manager
@@ -686,8 +686,10 @@ def dump_log(tail_lines: int = 200) -> dict:
         The log file is ``bambu-mcp.log`` in the bambu-mcp install directory (the repository
         root); ``log_path`` in the result gives its absolute path.
 
-        The log file captures entries at the current runtime log level (both root and bpm boot
-        fixed at ERROR; no env var sets this). Use POST /api/set_log_level?level=DEBUG&bpm_level=DEBUG
+        The log file captures entries at the current log level. The server's own lines start at
+        ``BAMBU_MCP_LOG_LEVEL`` (default INFO) and bpm's at ERROR. To flip the level on a running
+        server, write ``DEBUG`` to the switch file named by ``BAMBU_MCP_LOG_SWITCH``, or use
+        POST /api/set_log_level?level=DEBUG&bpm_level=DEBUG
         for full debug output, then POST /api/set_bpm_verbose?printer=<name>&verbose=true to also
         capture raw MQTT message payloads from bpm — see docs/operators-guide.md Debug-logging SOP.
 
@@ -703,7 +705,7 @@ def dump_log(tail_lines: int = 200) -> dict:
     try:
         if not log_path.exists():
             log.debug("dump_log: log file does not exist at %s", log_path)
-            return {"lines": [], "total_lines": 0, "log_path": str(log_path), "note": "Log file does not exist yet — entries will appear once the server logs at its current level (boots at ERROR; raise via /api/set_log_level)."}
+            return {"lines": [], "total_lines": 0, "log_path": str(log_path), "note": "Log file does not exist yet — entries will appear once the server logs at its current level (see BAMBU_MCP_LOG_LEVEL and BAMBU_MCP_LOG_SWITCH)."}
         with open(log_path, encoding="utf-8", errors="replace") as f:
             all_lines = f.readlines()
         lines = [l.rstrip("\n") for l in all_lines[-tail_lines:]]

@@ -17,7 +17,7 @@ from typing import Callable
 
 import auth
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("bambu_mcp." + __name__)
 
 # Lazy imports to avoid import-time MQTT connection attempts
 _BambuPrinter = None
@@ -237,7 +237,7 @@ class SessionManager:
         """
         logger.debug("_start_printer: called for name=%s", name)
         creds = auth.get_printer_credentials(name)
-        logger.debug("_start_printer: creating config ip=%s serial=%s access_code=<redacted>", creds["ip"], creds["serial"])
+        logger.debug("_start_printer: creating config ip=%s serial=<redacted> access_code=<redacted>", creds["ip"])
         overrides = _bpm_config_overrides()
         if overrides:
             logger.info("_start_printer: BambuConfig overrides for '%s': %s", name, overrides)

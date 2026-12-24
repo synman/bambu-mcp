@@ -7,7 +7,7 @@ import logging
 
 from photo import source, stops, temp_tower, tower_build
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 
 def compare_gcode_stops(gcode_file: str, box: list[float], z_low: float = 0.0, z_high: float = 0.0,

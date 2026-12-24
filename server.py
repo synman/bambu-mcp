@@ -21,6 +21,7 @@ import setproctitle
 from pathlib import Path
 
 import admin_gate
+import logs
 import public_url
 import sdk
 
@@ -36,93 +37,32 @@ from prompts.context import bambu_system_context
 # ── Tool modules ───────────────────────────────────────────────────────────────
 from tools._registry import register_tools
 
-_log_level = logging.ERROR
 _log_file = Path(os.environ.get("BAMBU_MCP_LOG_FILE") or Path(__file__).parent / "bambu-mcp.log")
-_file_handler = logging.FileHandler(_log_file, encoding="utf-8")
-_file_handler.setLevel(_log_level)
-_file_handler.setFormatter(logging.Formatter(
-    "%(asctime)s %(levelname)-8s %(name)s: %(message)s",
-    datefmt="%Y-%m-%dT%H:%M:%S",
-))
-# Stderr capped at WARNING regardless of log level — prevents Copilot stdio pipe overflow
-_stream_handler = logging.StreamHandler()
-_stream_handler.setLevel(logging.WARNING)
-_stream_handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
-_root = logging.getLogger()
-_root.setLevel(_log_level)
-_root.addHandler(_file_handler)
-_root.addHandler(_stream_handler)
-logging.getLogger("bpm").setLevel(logging.ERROR)
-log = logging.getLogger("bambu-mcp")
-
-# One line per tool call reaches the log file whatever the root level is.
-_calls_handler = logging.FileHandler(_log_file, encoding="utf-8")
-_calls_handler.setFormatter(_file_handler.formatter)
-sdk.calls.setLevel(logging.INFO)
-sdk.calls.addHandler(_calls_handler)
-sdk.calls.propagate = False
+logs.start(_log_file)
+log = logging.getLogger("bambu_mcp.server")
 
 # ── Runtime log-level management ───────────────────────────────────────────────
 _LOG_LEVEL_CYCLE = [logging.DEBUG, logging.INFO, logging.WARNING]
 
 
-def set_log_level(level_name: str, bpm_level_name: str | None = None) -> str:
-    """Update the root logger and file handler to *level_name* (case-insensitive).
-
-    The stderr handler is intentionally left at WARNING to avoid flooding the
-    Copilot stdio MCP transport.  The bpm logger is never implicitly changed
-    by a root-level change — pass *bpm_level_name* to set it explicitly (it
-    is left alone when omitted). Both loggers boot at ERROR; live control
-    is this function (and the /api/set_log_level, /api/set_bpm_verbose
-    routes it backs) — no env var seeds either level anymore.
-    """
-    level = getattr(logging, level_name.upper(), None)
-    if level is None:
-        raise ValueError(f"Unknown log level: {level_name!r}")
-    _root.setLevel(level)
-    _bpm_logger = logging.getLogger("bpm")
-    if bpm_level_name is not None:
-        bpm_level = getattr(logging, bpm_level_name.upper(), None)
-        if bpm_level is None:
-            raise ValueError(f"Unknown bpm log level: {bpm_level_name!r}")
-        _bpm_logger.setLevel(bpm_level)
-    # The file handler is shared by every logger that propagates to root, so it
-    # must admit whichever of root/bpm currently wants more detail — otherwise
-    # a bpm level set lower than root's is silently discarded at the handler
-    # even though the bpm logger itself would emit the record.
-    _bpm_effective = _bpm_logger.level or _bpm_logger.getEffectiveLevel()
-    _file_handler.setLevel(min(level, _bpm_effective))
-    log.warning(
-        "Log level changed to %s (bpm=%s)",
-        logging.getLevelName(level),
-        logging.getLevelName(_bpm_logger.level),
-    )
-    return logging.getLevelName(level)
+def _next_level(current: int) -> str:
+    idx = _LOG_LEVEL_CYCLE.index(current) if current in _LOG_LEVEL_CYCLE else 2
+    return logging.getLevelName(_LOG_LEVEL_CYCLE[(idx + 1) % len(_LOG_LEVEL_CYCLE)])
 
 
 def _cycle_log_level() -> None:
-    """Cycle the root logger through DEBUG → INFO → WARNING → DEBUG (SIGUSR1 handler)."""
-    current = _root.level
-    idx = _LOG_LEVEL_CYCLE.index(current) if current in _LOG_LEVEL_CYCLE else 2
-    next_level = _LOG_LEVEL_CYCLE[(idx + 1) % len(_LOG_LEVEL_CYCLE)]
-    set_log_level(logging.getLevelName(next_level))
+    """Cycle the server's own level through DEBUG → INFO → WARNING → DEBUG (SIGUSR1 handler)."""
+    logs.set_level(_next_level(logging.getLogger(logs.PACKAGE).level))
 
 
 def _cycle_bpm_log_level() -> None:
-    """Cycle the bpm logger ONLY through DEBUG → INFO → WARNING → DEBUG (SIGUSR2 handler).
-
-    Root/file level is left untouched — passed back to set_log_level unchanged.
-    """
-    bpm_logger = logging.getLogger("bpm")
-    current = bpm_logger.level
-    idx = _LOG_LEVEL_CYCLE.index(current) if current in _LOG_LEVEL_CYCLE else 2
-    next_level = _LOG_LEVEL_CYCLE[(idx + 1) % len(_LOG_LEVEL_CYCLE)]
-    set_log_level(logging.getLevelName(_root.level), bpm_level_name=logging.getLevelName(next_level))
+    """Cycle the bpm logger only through DEBUG → INFO → WARNING → DEBUG (SIGUSR2 handler)."""
+    logs.set_level(logs.level(), bpm_level_name=_next_level(logging.getLogger("bpm").level))
 
 # ── MCP server ─────────────────────────────────────────────────────────────
 # Version of record. Bumped by hand with every change to a serving file; hooks/version_bump_gate.py
 # blocks a commit that skips it, and pyproject.toml must read the same string (test_version.py).
-__version__ = "1.9.5"
+__version__ = "1.10.0"
 
 mcp = sdk.make_server(
     "bambu-mcp",
@@ -241,7 +181,7 @@ def _startup() -> None:
     try:
         import api_server
         api_server.SERVER_VERSION = __version__
-        api_server.start(log_level_setter=set_log_level)
+        api_server.start(log_level_setter=logs.set_level)
     except Exception as exc:
         log.warning(f"API server startup error: {exc}")
 

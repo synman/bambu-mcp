@@ -30,7 +30,7 @@ from typing import Callable
 
 import public_url
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 _HTML_PAGE = """\
 <!DOCTYPE html>

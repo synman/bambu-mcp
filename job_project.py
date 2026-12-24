@@ -25,7 +25,7 @@ import os
 import tempfile
 from pathlib import Path
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 _DIR = Path.home() / ".bambu-mcp"
 _IDENTITY_TOLERANCE_S = 1.0

@@ -44,6 +44,8 @@ SERVING = (
     "daemon_port.py",
     "data_collector.py",
     "job_project.py",
+    "log_switch.py",
+    "logs.py",
     "notifications.py",
     "port_pool.py",
     "secrets_store.py",

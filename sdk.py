@@ -23,6 +23,8 @@ import threading
 import time
 from pathlib import Path
 
+import logs
+
 try:
     from mcp.server.fastmcp import FastMCP as _Server
     from mcp.server.fastmcp.exceptions import ToolError
@@ -39,7 +41,9 @@ except ImportError:
 __all__ = ["MCP_MAJOR", "SKILLS_DIR", "FunctionResource", "ToolError", "annotation", "http_app", "input_schema",
            "make_server", "published", "push_resource_updated", "server_version", "write_turn"]
 
-calls = logging.getLogger("bambu-mcp.calls")
+# One line per tool call reaches the log even when the server's level is WARNING.
+calls = logging.getLogger("bambu_mcp.calls")
+calls.setLevel(logging.INFO)
 
 # One folder per skill, each with a SKILL.md. A client loads one when it needs it.
 SKILLS_DIR = Path(__file__).resolve().parent / "skills"
@@ -172,6 +176,7 @@ def published(fn, *, read_only: bool):
 
     @functools.wraps(fn)
     def call(*args, **kwargs):
+        logs.check()
         start = time.monotonic()
         try:
             if read_only:

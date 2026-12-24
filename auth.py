@@ -12,7 +12,7 @@ from __future__ import annotations
 import functools
 import logging
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 import secrets_store
 
@@ -42,14 +42,14 @@ def get_printer_credentials(name: str) -> dict:
             f"Printer '{name}' not fully configured. "
             f"Use add_printer('{name}', ip, serial, access_code, user_permission=True) to set it up."
         )
-    log.debug("get_printer_credentials: returning ip=%s serial=%s access_code=<redacted>", ip, serial)
+    log.debug("get_printer_credentials: returning ip=%s serial=<redacted> access_code=<redacted>", ip)
     return {"ip": ip, "access_code": access_code, "serial": serial}
 
 
 @_whole_change
 def save_printer_credentials(name: str, ip: str, access_code: str, serial: str) -> None:
     """Save credentials for a printer and add it to the configured printer list."""
-    log.debug("save_printer_credentials: called for name=%s ip=%s serial=%s access_code=<redacted>", name, ip, serial)
+    log.debug("save_printer_credentials: called for name=%s ip=%s serial=<redacted> access_code=<redacted>", name, ip)
     prefix = f"bambu-{name}"
     secrets_store.set(f"{prefix}_ip", ip)
     secrets_store.set(f"{prefix}_access_code", access_code)

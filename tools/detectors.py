@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 from session_manager import session_manager
 

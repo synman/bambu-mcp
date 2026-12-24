@@ -46,9 +46,10 @@ from io import BytesIO
 from pathlib import Path
 
 import admin_gate
+import logs
 import public_url
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 # The MCP stdio transport exits when stdin closes (nohup / Claude Desktop shutdown).
 # Python would then run logging.shutdown() via atexit, closing the file handler while
@@ -966,6 +967,7 @@ def _build_app():
 
     @app.before_request
     def _admin_gate():
+        logs.check()
         refusal = admin_gate.rest_refusal(request.method, request.path, request.headers.get("Authorization"))
         return _err(refusal, HTTPStatus.FORBIDDEN) if refusal else None
 
@@ -2613,17 +2615,17 @@ def _build_app():
 
     @app.route("/api/log_level")
     def get_log_level():
-        """Return the current root log level name."""
-        import logging as _lg
-        return _ok(level=_lg.getLevelName(_lg.getLogger().level))
+        """Return the server's own log level name."""
+        return _ok(level=logs.level())
 
     @app.route("/api/set_log_level", methods=["POST"])
     def set_log_level_route():
         """Change the runtime log level.
 
-        Query params: level=DEBUG|INFO|WARNING|ERROR|CRITICAL
+        Query params: level=DEBUG|INFO|WARNING, the server's own level. It can
+                       never hide a warning or an error.
                        bpm_level=DEBUG|INFO|WARNING|ERROR|CRITICAL (optional,
-                       set the bpm logger independently of root)
+                       sets the bpm library's logger on its own)
         """
         level = request.args.get("level", "").upper()
         if not level:
@@ -2644,10 +2646,9 @@ def _build_app():
         Flips BambuConfig.verbose directly on the running session's config
         object (a plain mutable field bpm reads fresh on every _on_message
         call) — distinct from the bpm logger's level, which set_log_level's
-        bpm_level already covers live. Both loggers and every session boot
-        at ERROR/verbose=False; this and set_log_level are the only controls
-        — no env var seeds either. Resets to that boot default on the next
-        daemon restart (in-memory only).
+        bpm_level already covers live. The bpm logger boots at ERROR and
+        every session at verbose=False. Resets to that boot default on the
+        next daemon restart (in-memory only).
 
         Query params: printer=<name> (optional, falls back to default)
                       verbose=true|false

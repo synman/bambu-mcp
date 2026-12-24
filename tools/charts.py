@@ -30,7 +30,7 @@ import numpy as np
 import public_url
 from tools.url_factory import _q
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 # ── Dark colour palette ───────────────────────────────────────────────────────
 _BG      = "#0d1117"

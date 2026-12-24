@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import time
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 
 def discover_printers(timeout_seconds: int = 15) -> dict:
