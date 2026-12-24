@@ -103,7 +103,8 @@ def remembered_connected(name: str) -> bool:
     path = _connection_path(name)
     try:
         return bool(json.loads(path.read_text()).get("connected", True))
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        logger.debug("no saved connection state; treating as connected: %s", type(exc).__name__)
         return True
     except (OSError, ValueError, AttributeError) as e:
         logger.warning("remembered_connected: unreadable %s (%s), treating %s as connected", path, e, name)

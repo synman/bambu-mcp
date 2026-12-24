@@ -117,7 +117,8 @@ class McpGate:
 def _is_tool_call(body: bytes) -> bool:
     try:
         message = json.loads(body)
-    except ValueError:
+    except ValueError as exc:
+        log.debug("request body is not JSON; treating it as a tool call: %s", type(exc).__name__)
         return True
     return not isinstance(message, dict) or message.get("method") == "tools/call"
 

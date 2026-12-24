@@ -285,7 +285,8 @@ def set_print_speed(
     try:
         from bpm.bambutools import SpeedLevel
         lvl = SpeedLevel[speed_level.upper()]
-    except KeyError:
+    except KeyError as exc:
+        log.warning("set_print_speed: invalid speed level: %s", type(exc).__name__)
         valid = [e.name.lower() for e in SpeedLevel]
         return f"Error: Invalid speed_level '{speed_level}'. Choose from: {valid}"
     try:

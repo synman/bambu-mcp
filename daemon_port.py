@@ -153,7 +153,8 @@ def read_port_file() -> int | None:
         port = int(text)
         assert_registered_port(port)
         return port
-    except (FileNotFoundError, ValueError):
+    except (FileNotFoundError, ValueError) as exc:
+        log.debug("no usable port file: %s", type(exc).__name__)
         return None
 
 
@@ -172,7 +173,8 @@ def read_pid_file() -> int | None:
     """
     try:
         return int(_PID_FILE.read_text().strip())
-    except (FileNotFoundError, ValueError):
+    except (FileNotFoundError, ValueError) as exc:
+        log.debug("no usable pid file: %s", type(exc).__name__)
         return None
 
 
@@ -192,7 +194,8 @@ def check_pid_alive(pid: int | None = None) -> bool:
     try:
         os.kill(pid, 0)
         return True
-    except (OSError, ProcessLookupError):
+    except (OSError, ProcessLookupError) as exc:
+        log.debug("pid is not alive or cannot be signalled: %s", type(exc).__name__)
         return False
 
 
@@ -269,6 +272,7 @@ def _is_port_available(port: int) -> bool:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 s.bind((host, port))
-            except OSError:
+            except OSError as exc:
+                log.debug("port is not available: %s", type(exc).__name__)
                 return False
     return True

@@ -40,6 +40,9 @@ NOT_SERVING = (
     "smoke_test.py",                # manual smoke run
     "thermal_snapshot_monitor.py",  # standalone script, imported by nothing
     "test_*.py",                    # tests
+    "log_checks.py",                # whole copy of the shared testing kit, imported by tests only
+    "log_reader.py",                # whole copy of the shared testing kit, imported by tests only
+    "log_bounds.py",                # whole copy of the shared testing kit, imported by tests only
     "calibration/*.py",             # operator calibration scripts, not imported by the daemon
     "docs/*",                       # docs and proof-of-concept scripts
     "hooks/*.py",                   # the repo-local pre-commit gate

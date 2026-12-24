@@ -91,10 +91,12 @@ def get_bambu_mcp_rules() -> str:
 def list_rules_resources() -> dict:
     """Return a summary of available rules resources and their availability."""
     result = {}
-    for name, path in _RULES_FILES.items():
+    for name in _RULES_ENV:
+        path = _rules_path(name)
+        found = path is not None and path.exists()
         result[f"bambu://rules/{name}"] = {
-            "available": path.exists(),
-            "path": str(path),
-            "size_bytes": path.stat().st_size if path.exists() else 0,
+            "available": found,
+            "path": str(path) if path else "",
+            "size_bytes": path.stat().st_size if found else 0,
         }
     return result

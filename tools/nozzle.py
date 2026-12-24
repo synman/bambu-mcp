@@ -238,17 +238,20 @@ def set_nozzle_config(
         from bpm.bambutools import NozzleDiameter, NozzleFlowType, NozzleType
         try:
             nd = NozzleDiameter(float(diameter))
-        except ValueError:
+        except ValueError as exc:
+            log.warning("set_nozzle_config: invalid diameter: %s", type(exc).__name__)
             valid = [v.value for v in NozzleDiameter if v != NozzleDiameter.UNKNOWN]
             return f"Error: Invalid diameter {diameter}. Valid values: {valid}"
         try:
             nt = NozzleType[nozzle_type.upper()]
-        except KeyError:
+        except KeyError as exc:
+            log.warning("set_nozzle_config: unknown nozzle type: %s", type(exc).__name__)
             valid = [v.name.lower() for v in NozzleType if v != NozzleType.UNKNOWN]
             return f"Error: Unknown nozzle_type '{nozzle_type}'. Valid: {valid}"
         try:
             nf = NozzleFlowType[flow_type.upper()]
-        except KeyError:
+        except KeyError as exc:
+            log.warning("set_nozzle_config: unknown flow type: %s", type(exc).__name__)
             valid = [v.name.lower() for v in NozzleFlowType if v != NozzleFlowType.UNKNOWN]
             return f"Error: Unknown flow_type '{flow_type}'. Valid: {valid}"
 

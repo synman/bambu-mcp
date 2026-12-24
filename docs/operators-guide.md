@@ -229,6 +229,12 @@ with, so it can differ from the daemon until its session restarts.
 All logging lands in `bambu-mcp.log` at the repo root (the root-logger file handler and
 the plist's `StandardOutPath`/`StandardErrorPath` all point there).
 
+The file is bounded. It rotates at `BAMBU_MCP_LOG_MAX_BYTES`, keeps `BAMBU_MCP_LOG_KEEP` old files
+gzipped beside it as `bambu-mcp.log.1.gz` and up, and deletes one after `BAMBU_MCP_LOG_MAX_DAYS`
+days, checked at start, at each rotation and once a day. Read an old file with `zcat`. A supervisor
+that also appends its own stdout or stderr to the same path is not bounded by this: point it at
+another file, or leave it to the container's log driver.
+
 ### Knobs and runtime controls
 
 Every module logs under one name, `bambu_mcp`. The root logger stays at `WARNING`, so libraries
@@ -244,6 +250,7 @@ The level changes on a running server in three ways:
   library, and `rm <file>` goes back. The server reads it on the next tool call or HTTP request. A
   raised level ends by itself 60 minutes after the file was written unless `until=` says otherwise.
   It can never hide a warning or an error, and every change writes one `WARNING` line.
+  A line may name the server's own loggers and `bpm`. A line that names any other library is refused.
 - **The REST routes below**, which last until the next restart or the next change of the switch file.
 - **`SIGUSR1` and `SIGUSR2`**, when REST is unreachable.
 
@@ -320,6 +327,9 @@ The server runs on mcp 1.26 and on mcp 2.x. `sdk.py` is the only file that knows
 | `BAMBU_MCP_LOG_FILE`, `BAMBU_MCP_UPLOADS_DIR` | log file and upload folder | in the install folder |
 | `BAMBU_MCP_LOG_LEVEL` | log level at start: `DEBUG`, `INFO` or `WARNING` | `INFO` |
 | `BAMBU_MCP_LOG_SWITCH` | switch file that changes the level on a running server | `~/.bambu-mcp/log-switch` |
+| `BAMBU_MCP_LOG_MAX_BYTES` | size at which the log file rotates | `10485760` |
+| `BAMBU_MCP_LOG_KEEP` | rotated log files kept, gzipped as `<log file>.N.gz` | `5` |
+| `BAMBU_MCP_LOG_MAX_DAYS` | days after which a rotated log file is deleted | `14` |
 
 With a token set, every MCP tool call needs `Authorization: Bearer <token>`, and so do every REST
 write, `/api/dump_log`, `/api/upload_file_to_host` and `/api/download_file_from_printer`. A refusal is

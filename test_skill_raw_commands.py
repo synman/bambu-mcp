@@ -95,6 +95,16 @@ def test_blocked_states_match_the_guard():
     assert row[1:] == ["yes", "**no**"], row
 
 
+def test_the_guard_blocks_a_printer_whose_state_cannot_be_read():
+    class Unreadable:
+        @property
+        def printer_state(self):
+            raise RuntimeError("no telemetry")
+
+    said = _guards.check_active_print_guard(Unreadable(), "p", "op")
+    assert said and "could not be read" in said["error"], said
+
+
 def test_the_raw_tools_screen_no_content_and_mqtt_ignores_a_print():
     rows = {r[0]: r[1:] for r in _rows(_section("SKILL.md", "What the two tools refuse"))}
     printer = _Printer("IDLE")

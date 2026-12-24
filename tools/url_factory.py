@@ -51,7 +51,8 @@ def _api_base() -> str:
         import api_server
         port = api_server.get_port()
         return public_url.base(port) + "/api"
-    except Exception:
+    except Exception as exc:
+        log.debug("API port unavailable; using the default port: %s", type(exc).__name__)
         return public_url.base(49152) + "/api"
 
 

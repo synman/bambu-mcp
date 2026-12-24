@@ -952,7 +952,8 @@ def _color_to_rgb(color) -> tuple[int, int, int] | None:
         try:
             import webcolors
             c = webcolors.name_to_hex(c.lower())
-        except ValueError:
+        except ValueError as exc:
+            log.debug("unknown color name; reading it as hex: %s", type(exc).__name__)
             c = "#" + c
     h = c.lstrip("#")
     if len(h) == 8:
@@ -961,7 +962,8 @@ def _color_to_rgb(color) -> tuple[int, int, int] | None:
         return None
     try:
         return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
-    except ValueError:
+    except ValueError as exc:
+        log.debug("color is not valid hex: %s", type(exc).__name__)
         return None
 
 
@@ -983,7 +985,8 @@ def _protocol_tray_id(spool) -> int | None:
     """
     try:
         ams_id, slot_id = int(spool.ams_id), int(spool.slot_id)
-    except (TypeError, ValueError, AttributeError):
+    except (TypeError, ValueError, AttributeError) as exc:
+        log.debug("spool has no usable AMS slot ids: %s", type(exc).__name__)
         return None
     if slot_id < 0:
         return None
@@ -1002,7 +1005,8 @@ def _ams_mapping_refusal(mapping: "str | list") -> str | None:
     import json
     try:
         trays = json.loads(mapping) if isinstance(mapping, str) else mapping
-    except ValueError:
+    except ValueError as exc:
+        log.warning("ams_mapping is not valid JSON: %s", type(exc).__name__)
         trays = None
     if not isinstance(trays, list):
         return f"ams_mapping must be a list of tray ids such as [1, -1, 128], not {mapping!r}."
@@ -1010,7 +1014,8 @@ def _ams_mapping_refusal(mapping: "str | list") -> str | None:
         try:
             number = int(tray)
             whole = not isinstance(tray, bool) and number == float(tray)
-        except (TypeError, ValueError, OverflowError):
+        except (TypeError, ValueError, OverflowError) as exc:
+            log.debug("ams_mapping entry is not a whole number: %s", type(exc).__name__)
             whole = False
         if whole and number in (254, 255):
             return (
@@ -1085,7 +1090,8 @@ def _resolve_ams_mapping_from_spools(
     def parse_id(f) -> int:
         try:
             return int(f.get("id", 0))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError) as exc:
+            log.debug("filament id is not a number; using 0: %s", type(exc).__name__)
             return 0
 
     entries = [(f, parse_id(f)) for f in (filaments or [])]
@@ -1564,7 +1570,8 @@ def _build_layout_uri(topimg_uri: str, objs: list, model_key) -> str:
         ld = ImageDraw.Draw(legend)
         try:
             font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 14)
-        except Exception:
+        except Exception as exc:
+            log.debug("Helvetica not loaded; using the default font: %s", type(exc).__name__)
             font = ImageFont.load_default(14)
         y_pos = H + 10
         for n in unique_names:
@@ -1883,7 +1890,8 @@ def open_plate_layout(name: str, file_path: str, plate_num: int = 1) -> dict:
         ld = ImageDraw.Draw(out_img)
         try:
             font = ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", 14)
-        except Exception:
+        except Exception as exc:
+            log.debug("Helvetica not loaded; using the default font: %s", type(exc).__name__)
             font = ImageFont.load_default(14)
         y_pos = H + 10
         for n in unique_names:

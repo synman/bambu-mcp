@@ -191,7 +191,8 @@ def set_spaghetti_detection(
         from bpm.bambutools import DetectorSensitivity
         try:
             sens = DetectorSensitivity(sensitivity.lower())
-        except ValueError:
+        except ValueError as exc:
+            log.warning("set_spaghetti_detection: invalid sensitivity: %s", type(exc).__name__)
             return f"Error: Invalid sensitivity '{sensitivity}'. Choose from: low, medium, high"
         log.debug("set_spaghetti_detection: calling printer.set_spaghetti_detector for %s", name)
         printer.set_spaghetti_detector(enabled, sens)
@@ -409,7 +410,8 @@ def set_air_printing_detection(
         from bpm.bambutools import DetectorSensitivity
         try:
             sens = DetectorSensitivity(sensitivity.lower())
-        except ValueError:
+        except ValueError as exc:
+            log.warning("set_air_printing_detection: invalid sensitivity: %s", type(exc).__name__)
             return f"Error: Invalid sensitivity '{sensitivity}'. Choose from: low, medium, high"
         log.debug("set_air_printing_detection: calling printer.set_airprinting_detector for %s", name)
         printer.set_airprinting_detector(enabled, sens)
@@ -484,7 +486,8 @@ def set_nozzle_clumping_detection(
         from bpm.bambutools import DetectorSensitivity
         try:
             sens = DetectorSensitivity(sensitivity.lower())
-        except ValueError:
+        except ValueError as exc:
+            log.warning("set_nozzle_clumping_detection: invalid sensitivity: %s", type(exc).__name__)
             return f"Error: Invalid sensitivity '{sensitivity}'. Choose from: low, medium, high"
         printer.set_nozzleclumping_detector(enabled, sens)
         log.debug("set_nozzle_clumping_detection: command sent to %s", name)
@@ -557,7 +560,8 @@ def set_purge_chute_detection(
         from bpm.bambutools import DetectorSensitivity
         try:
             sens = DetectorSensitivity(sensitivity.lower())
-        except ValueError:
+        except ValueError as exc:
+            log.warning("set_purge_chute_detection: invalid sensitivity: %s", type(exc).__name__)
             return f"Error: Invalid sensitivity '{sensitivity}'. Choose from: low, medium, high"
         printer.set_purgechutepileup_detector(enabled, sens)
         log.debug("set_purge_chute_detection: command sent to %s", name)

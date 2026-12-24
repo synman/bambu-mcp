@@ -462,12 +462,12 @@ def get_printer_connection_status(name: str) -> dict:
     if printer is not None:
         try:
             service_state = printer.service_state.name
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("printer service state unavailable: %s", type(exc).__name__)
         try:
             recent_update = bool(printer.recent_update)
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("printer recent_update unavailable: %s", type(exc).__name__)
     log.debug("get_printer_connection_status: %s -> configured=%s session_active=%s connected=%s service_state=%s recent_update=%s", name, configured, session_active, connected, service_state, recent_update)
     return {
         "name": name,

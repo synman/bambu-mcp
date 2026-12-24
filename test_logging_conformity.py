@@ -40,11 +40,17 @@ from tools import _registry  # noqa: E402
 PACKAGE = logs.PACKAGE
 LIBRARIES = ("bpm",)  # the one library a switch line may move, as README.md says
 # Run by hand or by git, never by the server: what they print is their output. The relay is vendored.
-NOT_SERVED = ("calibration/", "docs/", "hooks/", "test_", "log_checks.py", "log_reader.py", "gen_docs.py", "make.py",
+NOT_SERVED = ("calibration/", "docs/", "hooks/", "test_", "log_checks.py", "log_reader.py", "log_bounds.py", "gen_docs.py", "make.py",
               "smoke_test.py", "thermal_snapshot_monitor.py", "camera/mse_relay_server.py")
 FILES = [f for f in log_reader.python_files(ROOT) if not f.startswith(NOT_SERVED)]
 # "path name" of a handler that swallows an error with no line: the reason it owes none.
-SILENT_BY_DESIGN = {}
+SILENT_BY_DESIGN = {
+    "log_switch.py handleError": "it is the report of a log line that could not be written: a line from there loops",
+    "logs.py sweep": "it runs inside the log handler, under its lock: a file it cannot delete is tried at the next sweep",
+    "camera/mjpeg_server.py start": "the wait for the port retries every 50 ms: a line per pass floods the log",
+    "camera/mse_relay.py start": "the wait for the relay's port retries in a tight loop: a line per pass floods the log",
+    "sdk.py <module>": "the SDK version fallback runs at import, before logging is set up",
+}
 # These open a window, scan a network or change this machine: a test never calls them.
 OPENS_SOMETHING = {"open_charts", "open_job_state", "open_plate_layout", "open_plate_viewer", "view_stream",
                    "truncate_log"}

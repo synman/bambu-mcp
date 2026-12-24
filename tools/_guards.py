@@ -21,14 +21,24 @@ def check_active_print_guard(printer, name: str, operation: str) -> dict | None:
         name: Human-readable printer name (for error messages).
         operation: Short description of the blocked operation (for error messages).
 
+    A printer whose state cannot be read is blocked too: the guard never assumes it is idle.
+
     Returns:
         dict with "error" key if blocked, or None if the operation may proceed.
     """
     try:
         state = printer.printer_state
         gcode_state = getattr(state, "gcode_state", None) or ""
-    except Exception:
-        gcode_state = ""
+    except Exception as exc:
+        # A guard that cannot read the state does not know the printer is idle, so it blocks.
+        log.warning("active_print_guard: BLOCKED %s on '%s', printer state unreadable: %s",
+                    operation, name, type(exc).__name__)
+        return {
+            "error": (
+                f"Blocked: the state of '{name}' could not be read, so it may be printing. "
+                f"{operation} is not safe while a print is active. Check the connection and try again."
+            ),
+        }
 
     if gcode_state.upper() in ("RUNNING", "PREPARE"):
         log.warning(

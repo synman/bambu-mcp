@@ -223,5 +223,6 @@ def judge_flow_tower(breaks: list[dict], start: float = 0.0, end: float = 0.0, s
 def _same(label, pick) -> bool:
     try:
         return float(label) == float(str(pick).strip())
-    except ValueError:
+    except ValueError as exc:
+        log.debug("label or pick is not a number: %s", type(exc).__name__)
         return False

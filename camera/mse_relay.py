@@ -158,7 +158,8 @@ class RelayProcess:
             proc.terminate()
             try:
                 proc.wait(_STOP_TIMEOUT)
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as exc:
+                log.debug("relay did not stop in time; killing it: %s", type(exc).__name__)
                 proc.kill()
                 proc.wait(_STOP_TIMEOUT)
             log.info("relay %s: stopped (pid %d, exit %s)", self.name, proc.pid, proc.returncode)

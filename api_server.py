@@ -33,6 +33,7 @@ Reference: the Swagger UI at /api/docs lists every route.
 from __future__ import annotations
 
 import inspect
+import json
 import logging
 import os
 import re
@@ -126,7 +127,8 @@ def _bpm_enum_names(enum_cls_path: str, exclude: list | None = None) -> list[str
         module_path, cls_name = enum_cls_path.rsplit(".", 1)
         cls = getattr(importlib.import_module(module_path), cls_name)
         return [e.name.lower() for e in cls if e.name not in (exclude or [])]
-    except Exception:
+    except Exception as exc:
+        log.debug("bpm enum names unavailable; using an empty list: %s", type(exc).__name__)
         return []
 
 
@@ -137,7 +139,8 @@ def _bpm_enum_values(enum_cls_path: str, exclude: list | None = None) -> list:
         module_path, cls_name = enum_cls_path.rsplit(".", 1)
         cls = getattr(importlib.import_module(module_path), cls_name)
         return [e.value for e in cls if e.value not in (exclude or [])]
-    except Exception:
+    except Exception as exc:
+        log.debug("bpm enum values unavailable; using an empty list: %s", type(exc).__name__)
         return []
 
 
@@ -331,7 +334,8 @@ def _extract_query_params(view_func: Callable) -> list[dict]:
     log.debug("_extract_query_params: func=%s", view_func.__name__)
     try:
         source = inspect.getsource(view_func)
-    except OSError:
+    except OSError as exc:
+        log.debug("view source unavailable; no query parameters listed: %s", type(exc).__name__)
         return []
     matches = re.findall(
         r"(?:request\.args|_rargs\(\))\.get\(\s*['\"]([^'\"]+)['\"](?:\s*,\s*([^\)]+))?\)",
@@ -803,7 +807,8 @@ def build_openapi_document(flask_app) -> dict:
         # never finds it in the view function source.
         try:
             vf_source = inspect.getsource(vf)
-        except OSError:
+        except OSError as exc:
+            log.debug("view source unavailable; printer parameter check skipped: %s", type(exc).__name__)
             vf_source = ""
         if "_get_printer(" in vf_source and not any(p["name"] == "printer" for p in params):
             printer_param: dict = {
@@ -1304,7 +1309,8 @@ def _build_app():
             p.speed_level = SpeedLevel[level.upper()]
             log.debug("set_speed_level: → ok")
             return _ok()
-        except KeyError:
+        except KeyError as exc:
+            log.warning("set_speed_level: unknown speed level: %s", type(exc).__name__)
             return _err(f"Invalid level '{level}'. Must be one of: quiet, standard, sport, ludicrous.")
         except Exception as e:
             log.error("set_speed_level: error: %s", e, exc_info=True)
@@ -2832,7 +2838,8 @@ def _build_app():
             resolution     = _rargs().get("resolution", "native")
             try:
                 quality = int(_rargs().get("quality", "85"))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError) as exc:
+                log.debug("snapshot: quality is not a number; ignoring it: %s", type(exc).__name__)
                 quality = None
             if quality is not None and not _SNAPSHOT_QUALITY_RE.fullmatch(str(_rargs().get("quality", "85"))):
                 quality = None
@@ -3266,10 +3273,13 @@ def is_answering() -> bool:
         with urllib.request.urlopen(f"http://127.0.0.1:{_port}/api/server_info", timeout=2) as resp:
             return resp.status == 200
     except urllib.error.URLError as exc:
+        log.debug("is_answering: request failed: %s", type(exc).__name__)
         return isinstance(exc.reason, TimeoutError)
-    except TimeoutError:
+    except TimeoutError as exc:
+        log.debug("is_answering: request timed out; treating the server as busy: %s", type(exc).__name__)
         return True
-    except OSError:
+    except OSError as exc:
+        log.debug("is_answering: connection failed: %s", type(exc).__name__)
         return False
 
 
@@ -3344,15 +3354,17 @@ def start(port: int | None = None, log_level_setter=None) -> int:
                     try:
                         start_response("500 Internal Server Error",
                                        [("Content-Type", "text/plain"), ("Content-Length", "21")])
-                    except Exception:
-                        pass
+                    except Exception as err:
+                        log.debug("wsgi: could not start the 500 response: %s", type(err).__name__)
                     return [b"Internal Server Error"]
 
             class _QuietHandler(WSGIRequestHandler):
                 def log_message(self, fmt, *args):
-                    log.debug("http: " + fmt, *args)
+                    template = "http: " + fmt  # the server's own format; args stay lazy
+                    log.debug(template, *args)
                 def log_error(self, fmt, *args):
-                    log.warning("http error: " + fmt, *args)
+                    template = "http error: " + fmt  # the server's own format; args stay lazy
+                    log.warning(template, *args)
                 def get_stderr(self):
                     import io
                     class _LogWriter(io.RawIOBase):

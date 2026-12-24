@@ -18,7 +18,6 @@ import contextlib
 import functools
 import inspect
 import logging
-import sys
 import threading
 import time
 from pathlib import Path
@@ -45,6 +44,8 @@ __all__ = ["MCP_MAJOR", "SKILLS_DIR", "FunctionResource", "ToolError", "annotati
 calls = logging.getLogger("bambu_mcp.calls")
 calls.setLevel(logging.INFO)
 
+log = logging.getLogger("bambu_mcp.sdk")
+
 # One folder per skill, each with a SKILL.md. A client loads one when it needs it.
 SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 
@@ -63,7 +64,8 @@ def _skills_extension(folder):
     try:
         from mcp.extensions.skills.server import Skills
     except ImportError as exc:
-        print(f"bambu-mcp: skills are readable through get_skill only ({type(exc).__name__}: {exc})", file=sys.stderr)
+        log.warning("skills extension unavailable; skills are readable through get_skill only: %s",
+                    type(exc).__name__)
         return []
     return [Skills(folder)]
 

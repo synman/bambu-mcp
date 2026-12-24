@@ -4,9 +4,12 @@ camera/status_helpers.py — Shared status rendering helpers for camera surfaces
 
 from __future__ import annotations
 
+import logging
 import re
 
 import webcolors
+
+log = logging.getLogger("bambu_mcp." + __name__)
 
 _HEX_COLOUR = re.compile(r"#?([0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
 
@@ -63,7 +66,8 @@ def _safe_colour(color) -> str:
         return "#" + match.group(1)
     try:
         return webcolors.name_to_hex(color)
-    except ValueError:
+    except ValueError as exc:
+        log.debug("unknown color name: %s", type(exc).__name__)
         return ""
 
 

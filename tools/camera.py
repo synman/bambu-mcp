@@ -467,11 +467,13 @@ def start_stream(name: str, port: int | None = None) -> dict:
             try:
                 t = _thumb_path.read_bytes()  if _thumb_path.exists()  else None
                 l = _layout_path.read_bytes() if _layout_path.exists() else None
-            except Exception:
+            except Exception as exc:
+                log.debug("cached plate images unreadable: %s", type(exc).__name__)
                 return None, None, None
             try:
                 k = tuple(_json.loads(_key_path.read_text()))
-            except Exception:
+            except Exception as exc:
+                log.debug("cached plate key unreadable: %s", type(exc).__name__)
                 k = ("", 0)
             return t, l, k
 
@@ -550,8 +552,8 @@ def start_stream(name: str, port: int | None = None) -> dict:
                     if _thumb_path.exists():  _thumb_path.unlink()
                     if _layout_path.exists(): _layout_path.unlink()
                     if _key_path.exists():    _key_path.unlink()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log.debug("old plate images not removed: %s", type(exc).__name__)
                 _img_cache["thumbnail"] = None
                 _img_cache["layout"]    = None
 
@@ -817,7 +819,8 @@ def analyze_active_job(
     try:
         from bpm.bambutools import getPrinterSeriesByModel
         _series = getPrinterSeriesByModel(_model).name if _model else "UNKNOWN"
-    except Exception:
+    except Exception as exc:
+        log.debug("printer series unknown: %s", type(exc).__name__)
         _series = "UNKNOWN"
     _active_nozzle = getattr(state, "active_nozzle", None) if state else None
     _speed_raw = getattr(_printer_obj, "speed_level", 0) if _printer_obj else 0
@@ -926,7 +929,8 @@ def analyze_active_job(
             q = {"preview": 70, "standard": 78, "full": 85}.get(report.quality, 78)
             img.save(buf, format="JPEG", quality=q, optimize=True)
             return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-        except Exception:
+        except Exception as exc:
+            log.debug("JPEG conversion failed; sending PNG: %s", type(exc).__name__)
             return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
 
     result = {
@@ -1102,7 +1106,8 @@ return false
             capture_output=True, text=True, timeout=3,
         )
         return result.stdout.strip() == "true"
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        log.debug("could not focus an existing browser tab: %s", type(exc).__name__)
         return False
 
 

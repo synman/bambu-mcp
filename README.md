@@ -157,6 +157,15 @@ warnings and errors also go to stderr. No line holds an access code, a printer s
 |---|---|---|
 | `BAMBU_MCP_LOG_LEVEL` | the level at start: `DEBUG`, `INFO` or `WARNING` | `INFO` |
 | `BAMBU_MCP_LOG_SWITCH` | path of the switch file that changes the level on a running server | `~/.bambu-mcp/log-switch` |
+| `BAMBU_MCP_LOG_MAX_BYTES` | size at which the log file rotates | `10485760` (10 MiB) |
+| `BAMBU_MCP_LOG_KEEP` | how many rotated files are kept, gzipped, as `<log file>.1.gz` and up | `5` |
+| `BAMBU_MCP_LOG_MAX_DAYS` | age in days after which a rotated file is deleted | `14` |
+
+The log never grows past its bound: at most the live file plus the kept files, each under the size cap. A
+rotated file is deleted when it passes the age, checked at start, at each rotation and once a day. A
+bound that is not a whole number above 0 is ignored with one WARNING, and the default is used. A line
+break inside a logged value is written as the text `\n`, so one event is always one line. A switch line
+may name the server's own loggers and `bpm`, and no other library.
 
 Flip the level with no restart:
 

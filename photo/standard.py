@@ -16,8 +16,12 @@ order of the tiles broke:
 
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 from PIL import Image
+
+log = logging.getLogger("bambu_mcp." + __name__)
 
 FACE_MM = (40.0, 20.0)  # Studio's tile face. The digit tab sticks out 10 mm from the middle of one long side
 LINE_PER_NOZZLE = 1.05  # top line width over nozzle diameter, about 0.42 mm on a 0.4 nozzle
@@ -58,7 +62,8 @@ def corners(label, box, size):
         flat = [float(v) for v in box] if len(box) == 4 and not hasattr(box[0], "__len__") else None
         pts = ([(flat[0], flat[1]), (flat[2], flat[1]), (flat[2], flat[3]), (flat[0], flat[3])] if flat
                else [(float(x), float(y)) for x, y in box])
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as exc:
+        log.debug("tile corners could not be parsed: %s", type(exc).__name__)
         pts = []
     if len(pts) != 4:
         raise ValueError(f"tile {label}: give [left, top, right, bottom] or four [x, y] corners, got {box}")

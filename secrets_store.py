@@ -55,8 +55,8 @@ def _decode_env_key(raw: str) -> bytes:
         decoded = bytes.fromhex(raw)
         if len(decoded) == _KEY_LEN:
             return decoded
-    except ValueError:
-        pass
+    except ValueError as exc:
+        log.debug("key is not hex; trying base64: %s", type(exc).__name__)
     decoded = base64.b64decode(raw + "==")
     if len(decoded) != _KEY_LEN:
         raise ValueError(f"BAMBU_MCP_SECRETS_KEY must be {_KEY_LEN} bytes; got {len(decoded)}")
@@ -144,7 +144,8 @@ def _load_v2(vault: dict, key: bytes) -> dict:
             try:
                 parsed = json.loads(plaintext)
                 result[service] = plaintext if not isinstance(parsed, (list, dict)) else parsed
-            except json.JSONDecodeError:
+            except json.JSONDecodeError as exc:
+                log.debug("vault entry is not JSON; keeping it as text: %s", type(exc).__name__)
                 result[service] = plaintext
         except Exception as exc:  # noqa: BLE001
             log.error("Failed to decrypt entry '%s': %s", service, exc)
@@ -170,8 +171,8 @@ def _migrate_fernet(fernet_token: bytes) -> dict:
         stored = keyring.get_password(_KEYRING_SERVICE, _KEYRING_USERNAME)
         if stored:
             candidates.append(stored.encode())
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        log.debug("keyring key unavailable: %s", type(exc).__name__)
 
     if _KEY_PATH.exists():
         candidates.append(_KEY_PATH.read_bytes().strip())
@@ -185,7 +186,8 @@ def _migrate_fernet(fernet_token: bytes) -> dict:
             plaintext = Fernet(candidate).decrypt(fernet_token)
             log.info("Migrated v1 Fernet vault → v2 AES-256-GCM.")
             return json.loads(plaintext)
-        except (InvalidToken, Exception):  # noqa: BLE001
+        except (InvalidToken, Exception) as exc:  # noqa: BLE001
+            log.debug("a candidate key did not open the v1 vault: %s", type(exc).__name__)
             continue
 
     print(

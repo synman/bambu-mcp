@@ -62,7 +62,7 @@ def _cycle_bpm_log_level() -> None:
 # ── MCP server ─────────────────────────────────────────────────────────────
 # Version of record. Bumped by hand with every change to a serving file; hooks/version_bump_gate.py
 # blocks a commit that skips it, and pyproject.toml must read the same string (test_version.py).
-__version__ = "1.10.0"
+__version__ = "1.11.0"
 
 mcp = sdk.make_server(
     "bambu-mcp",
@@ -122,7 +122,8 @@ def _get_alerts_resource(name: str) -> str:
         from notifications import notifications as _notif
         alerts = _notif.get_pending(name, clear=False)
         return json.dumps(alerts, default=str)
-    except Exception:
+    except Exception as exc:
+        log.warning("pending alerts resource failed; returning an empty list: %s", type(exc).__name__)
         return "[]"
 
 from notifications import notifications as _notifications  # noqa: E402
@@ -173,17 +174,17 @@ def _startup() -> None:
         for name in printer_names:
             data_collector.register_printer(name)
         session_manager.start_all()
-        log.info(f"Started sessions for {len(printer_names)} printer(s): {printer_names}")
+        log.info("Started sessions for %s printer(s): %s", len(printer_names), printer_names)
 
     except Exception as exc:
-        log.warning(f"Startup error (sessions not started): {exc}")
+        log.warning("Startup error (sessions not started): %s", exc)
 
     try:
         import api_server
         api_server.SERVER_VERSION = __version__
         api_server.start(log_level_setter=logs.set_level)
     except Exception as exc:
-        log.warning(f"API server startup error: {exc}")
+        log.warning("API server startup error: %s", exc)
 
 
 def _shutdown() -> None:
@@ -195,18 +196,18 @@ def _shutdown() -> None:
         from camera import job_monitor
         job_monitor.stop_all()
     except Exception as exc:
-        log.warning(f"job_monitor shutdown error: {exc}")
+        log.warning("job_monitor shutdown error: %s", exc)
     try:
         from camera.mjpeg_server import mjpeg_server
         mjpeg_server.stop_all()
     except Exception as exc:
-        log.warning(f"Camera shutdown error: {exc}")
+        log.warning("Camera shutdown error: %s", exc)
     try:
         from session_manager import session_manager
         session_manager.stop_all()
         log.info("All printer sessions stopped.")
     except Exception as exc:
-        log.warning(f"Shutdown error: {exc}")
+        log.warning("Shutdown error: %s", exc)
 
 
 atexit.register(_shutdown)
@@ -233,7 +234,7 @@ def _stdio_teardown() -> None:
         import api_server
         api_server.stop()
     except Exception as exc:
-        log.warning(f"API server shutdown error: {exc}")
+        log.warning("API server shutdown error: %s", exc)
 
 
 def _signal_handler(signum: int, _frame) -> None:
@@ -299,7 +300,7 @@ def main() -> None:
         # Run startup in a background thread — printer SSL handshakes can block
         # for 30+ seconds, exceeding the daemon script's port-file wait window.
         threading.Thread(target=_startup, daemon=True, name="bambu-mcp-startup").start()
-        log.info(f"Starting Bambu Lab MCP server (transport: {transport}, port: {_port})")
+        log.info("Starting Bambu Lab MCP server (transport: %s, port: %s)", transport, _port)
         try:
             _serve_http(_host, _port)
         finally:
@@ -312,13 +313,13 @@ def main() -> None:
         # and become fully functional once established.
         import threading
         threading.Thread(target=_startup, daemon=True, name="bambu-mcp-startup").start()
-        log.info(f"Starting Bambu Lab MCP server (transport: {transport})")
+        log.info("Starting Bambu Lab MCP server (transport: %s)", transport)
         mcp.run(transport=transport)
         log.info("stdin closed: the session that started this server is gone, shutting down")
         _stdio_teardown()
     else:
         _startup()
-        log.info(f"Starting Bambu Lab MCP server (transport: {transport})")
+        log.info("Starting Bambu Lab MCP server (transport: %s)", transport)
         mcp.run(transport=transport)
 
 

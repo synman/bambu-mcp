@@ -37,7 +37,8 @@ def _hex_to_color_name(hex_color: str) -> str:
         return hex_color
     try:
         rgb = webcolors.hex_to_rgb(f"#{h}")
-    except ValueError:
+    except ValueError as exc:
+        log.debug("hex color not parsed; returning it as given: %s", type(exc).__name__)
         return hex_color
     # Exact match first
     exact = _CSS3_COLORS.get(tuple(rgb))

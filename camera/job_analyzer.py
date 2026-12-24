@@ -138,8 +138,8 @@ def _font(size: int) -> ImageFont.FreeTypeFont:
     ):
         try:
             return ImageFont.truetype(path, size)
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("font not loaded; trying the next one: %s", type(exc).__name__)
     return ImageFont.load_default()
 
 
@@ -316,7 +316,8 @@ def is_stage_gated(stage_id) -> bool:
     """True when the job is in a named activity stage, where camera analysis is held back."""
     try:
         return int(stage_id) in _ACTIVITY_STAGES
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as exc:
+        log.debug("stage id is not a number; not gating: %s", type(exc).__name__)
         return False
 
 
@@ -417,7 +418,8 @@ def _setting_number(settings: dict, key: str, default: float) -> float:
     """A slicer setting as a number. The library hands them over as text: "3", "0.3", "10%"."""
     try:
         return float(str(settings.get(key, "")).strip().rstrip("%"))
-    except ValueError:
+    except ValueError as exc:
+        log.debug("slicer setting is not a number; using the default: %s", type(exc).__name__)
         return default
 
 
@@ -735,8 +737,8 @@ def _spaghetti_weights(context: dict) -> tuple[dict, float, float, float]:
             elif lum < 128:  lum_mod = 0.65
             elif lum < 192:  lum_mod = 1.00
             else:             lum_mod = 1.50   # bright filament → hot_pct meaningful
-        except (ValueError, IndexError):
-            pass
+        except (ValueError, IndexError) as exc:
+            log.debug("filament color not parsed; luminance adjustment skipped: %s", type(exc).__name__)
 
     # --- Adjustment 2: filament type ---
     fil_type = (filament.get("type") or "").upper()
@@ -875,7 +877,8 @@ def _analyse_spaghetti(
         windows = sliding_window_view(az_float, (wh, ww))  # (..., 8, 8)
         local_std = windows.std(axis=(-2, -1))
         local_var = float(local_std.mean())
-    except Exception:
+    except Exception as exc:
+        log.debug("sliding window variance failed; using the plain deviation: %s", type(exc).__name__)
         local_var = float(np.std(az_float))
 
     # 3. Directional kernel response (strand score)
@@ -1582,8 +1585,8 @@ def _build_composite_png(
             try:
                 pimg = Image.open(io.BytesIO(png_data)).convert("RGB").resize((tw, th), Image.LANCZOS)
                 canvas.paste(pimg, (px, py))
-            except Exception:
-                pass
+            except Exception as exc:
+                log.warning("composite image: a panel could not be pasted: %s", type(exc).__name__)
         else:
             # Placeholder
             pdraw = ImageDraw.Draw(canvas)
@@ -1614,8 +1617,8 @@ def _build_composite_png(
             hp = Image.open(io.BytesIO(health_panel_png)).convert("RGB")
             hp = hp.resize((total_w, FOOTER_H), Image.LANCZOS)
             canvas.paste(hp, (0, footer_y + SEP))
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("composite image: the health panel could not be pasted: %s", type(exc).__name__)
 
     return _encode_png(canvas)
 
@@ -1628,7 +1631,8 @@ def _decode_data_uri_png(data_uri: str) -> Optional[bytes]:
     try:
         _, encoded = data_uri.split(",", 1)
         return base64.b64decode(encoded)
-    except Exception:
+    except Exception as exc:
+        log.warning("image data URI could not be decoded: %s", type(exc).__name__)
         return None
 
 
@@ -1741,7 +1745,8 @@ def analyze(
             score, thresh_warn, thresh_crit, printer_context, stable_verdict=stable_verdict,
         )
         _ph = round(1.0 - _fp, 4)
-    except Exception:
+    except Exception as exc:
+        log.warning("failure probability not computed; using the raw score: %s", type(exc).__name__)
         _fp, _factors = None, {}
         _ph = round(1.0 - score, 4)   # fallback: raw anomaly score inversion
 

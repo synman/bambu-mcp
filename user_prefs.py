@@ -46,8 +46,8 @@ def _save(data: dict) -> None:
     except Exception:
         try:
             os.unlink(tmp)
-        except OSError:
-            pass
+        except OSError as exc:
+            log.debug("temporary preferences file not removed: %s", type(exc).__name__)
         raise
 
 

@@ -67,7 +67,8 @@ def _job_stage_id(job: Any) -> Optional[int]:
     """The current stage code from bpm's job record (ActiveJobInfo), or None if unknown."""
     try:
         return int(getattr(job, "stage_id", None))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as exc:
+        log.debug("job stage id unknown: %s", type(exc).__name__)
         return None
 
 
@@ -269,7 +270,8 @@ class NotificationManager:
                 if e.get("severity") != "Historical"
             ]
             new_codes = frozenset(str(e.get("code") or e.get("attr") or "") for e in active)
-        except Exception:
+        except Exception as exc:
+            log.warning("HMS errors could not be checked for alerts: %s", type(exc).__name__)
             return
 
         prev_codes = ps.last_hms_codes

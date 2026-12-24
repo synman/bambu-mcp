@@ -163,7 +163,8 @@ class PortPool:
                     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 try:
                     s.bind((host, port))
-                except OSError:
+                except OSError as exc:
+                    log.debug("port is not available: %s", type(exc).__name__)
                     return False
         return True
 

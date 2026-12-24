@@ -96,7 +96,8 @@ def _chart_file_path(name: str) -> Path | None:
     out = _CHARTS_DIR / (stem + ".html")
     try:
         return out if out.resolve().parent == _CHARTS_DIR.resolve() else None
-    except (OSError, RuntimeError):  # unresolvable target (e.g. a symlink loop)
+    except (OSError, RuntimeError) as exc:  # unresolvable target (e.g. a symlink loop)
+        log.warning("chart file path could not be resolved: %s", type(exc).__name__)
         return None
 
 
@@ -162,8 +163,8 @@ def _draw_events(ax, events: list, dt_range=None) -> None:
             ax.text(dt, 1.01, ev["label"], transform=ax.get_xaxis_transform(),
                     fontsize=4.5, color=_MUTED, rotation=45, va="bottom",
                     ha="left", clip_on=True)
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("chart event marker not drawn: %s", type(exc).__name__)
 
 
 # ── Panel renderers ───────────────────────────────────────────────────────────
@@ -401,7 +402,8 @@ def _row_calibration() -> str:
 
     try:
         from camera.coord_transform import SHELL, SYNBOT, OFFSETS
-    except ImportError:
+    except ImportError as exc:
+        log.debug("camera calibration data not importable: %s", type(exc).__name__)
         _no_data(ax, "Calibration data not available")
         return _svg(fig)
 
@@ -457,7 +459,8 @@ def _spool_rgb(color) -> tuple:
     """Bar colour for a get_spool_info ``color``: a CSS3 name or "#RRGGBBAA"; grey when unparseable."""
     try:
         return mcolors.to_rgb(color)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError) as exc:
+        log.debug("spool color not parsed; using grey: %s", type(exc).__name__)
         return (0.27, 0.27, 0.27)
 
 
@@ -641,7 +644,8 @@ def open_charts(name: str) -> dict:
         from tools.system import get_server_info
         info = get_server_info()
         api_port = info.get("api_port", 0)
-    except Exception:
+    except Exception as exc:
+        log.debug("server info unavailable; using the static chart file: %s", type(exc).__name__)
         api_port = 0
 
     url = f"{public_url.base(api_port)}/api/charts?printer={_q(name)}" if api_port else out.as_uri()
@@ -653,7 +657,8 @@ def open_charts(name: str) -> dict:
     try:
         from tools.camera import _focus_existing_tab
         focused = _focus_existing_tab(url)
-    except Exception:
+    except Exception as exc:
+        log.debug("could not focus an existing chart tab: %s", type(exc).__name__)
         focused = False
 
     if focused:

@@ -363,7 +363,8 @@ class _PrinterMonitor:
             from session_manager import session_manager
             state = session_manager.get_state(self.name)
             ctx = _build_context(self.name, state) if state else {}
-        except Exception:
+        except Exception as exc:
+            log.debug("printer context unavailable for a gated result: %s", type(exc).__name__)
             ctx = {}
         dc = compute_decision_confidence(0, True, ctx)
         result = {
@@ -689,7 +690,8 @@ def _build_context(printer_name: str, state) -> dict:
     try:
         from bpm.bambutools import getPrinterSeriesByModel
         _series = getPrinterSeriesByModel(_model).name if _model else "UNKNOWN"
-    except Exception:
+    except Exception as exc:
+        log.debug("printer series unknown: %s", type(exc).__name__)
         _series = "UNKNOWN"
     _active_nozzle = getattr(state, "active_nozzle", None)
     _speed_raw = getattr(printer_obj, "speed_level", 0) if printer_obj else 0
