@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 1.9.0** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 1.12.0** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
@@ -91,7 +91,7 @@ Run `.venv/bin/python3 server.py --transport streamable-http` and point the clie
 ## Tools
 
 <!-- gen_docs:tools:begin -->
-118 tools (62 read-only, 56 write) and 89 REST routes. Full reference: [bambu-mcp docs](https://synman.github.io/bambu-printer-manager/bambu-mcp/).
+118 tools (61 read-only, 57 write) and 89 REST routes. Full reference: [bambu-mcp docs](https://synman.github.io/bambu-printer-manager/bambu-mcp/).
 
 | Category | Tools |
 |---|---|

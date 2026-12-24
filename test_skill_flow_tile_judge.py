@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
+from camera import plate_view  # noqa: E402
 from photo import source, standard as std, tiles, tower, tower_build  # noqa: E402
 from tools import _registry, calibration_photos as tool, print_tuning  # noqa: E402
 
@@ -130,7 +131,9 @@ def test_the_example_box_has_the_shape_of_a_face():
 
 def test_the_error_words_are_the_ones_raised():
     code = " ".join(inspect.getsource(m) for m in (source, std, tiles, tool))
-    for words in ("no file named", "is not a picture this server can read", "is not inside the", "do not go around the face", "is not one of the tiles"):
+    for words in ("no file named", "is not a picture this server can read", "is not inside the", "do not go around the face", "is not one of the tiles",
+                  "taken with the chamber light off", "is not a tile plan from build_flow_rate_tiles", "fit only a capture_photo picture",
+                  "no camera view for its printer"):
         assert words in code, words
         assert words.removeprefix("is ") in _flat(MAIN), words
 
@@ -145,6 +148,64 @@ def test_the_photo_step_reports_the_light_as_the_skill_says():
     assert "`chamber_light_on`" in CAMERA and "`warning`" in CAMERA
     assert '"chamber_light_on"' in photos.capture_photo.__doc__
     assert "says whether the chamber light was on" in MAIN
+
+
+def test_the_camera_page_states_the_capture_and_judge_rules_the_code_keeps():
+    text = _flat(CAMERA)
+    capture = inspect.signature(tool.capture_photo).parameters
+    assert capture["bursts"].default == source.MAX_BURSTS == 3 and "three bursts" in text
+    assert "`capture_photo(name, ambient_check=True, user_permission=True)`" in text
+    assert {"ambient_check", "user_permission"} <= set(capture)
+    assert f"`ambient_share` over {std.AMBIENT_MAX:g}" in text and f"The limit is {std.AMBIENT_MAX * 100:g}%" in text
+    assert f"`strict` is {std.AMBIENT_INFLATES:g}" in text and f"stands {std.AMBIENT_INFLATES:g} times further out" in text
+    judge = inspect.getsource(tool.judge_flow_tiles)
+    for reason in ("other light was not measured", "other light is over the limit", "only one burst was taken"):
+        assert reason in judge, reason
+    assert '"other light"' in judge and "`other light` check" in text
+    for field in ("`still` false", "`repeats`", "`chamber_light_on` false", "`repeats.flipped`", "`more_open`"):
+        assert field in text, field
+    for key in ('"repeats"', '"still"', '"dark_photo"', '"ambient_share"'):
+        assert key in tool.capture_photo.__doc__, key
+    assert "puts the light back as it was" in text and "light ends as it was" in source.lit_and_dark.__doc__
+
+
+def test_a_tile_is_open_only_when_every_repeat_says_so():
+    one = {"grade": "narrow", "checks": [], "left_out": {}, "measure": "roughness", "leads": None, "none_closed": False,
+           "trend": None, "test_next": None, "warnings": [],
+           "tiles": {k: {"score": v, "noise": 0.001} for k, v in (("0", 0.01), ("5", 0.05), ("10", 0.02))}}
+    got = tiles.consensus([one | {"more_open": ["5", "10"], "cannot_separate": ["0"]},
+                           one | {"more_open": ["5"], "cannot_separate": ["0", "10"]}])
+    assert got["more_open"] == ["5"] and got["repeats"]["flipped"] == ["10"], got
+    assert "read open in **every** repeat" in CAMERA and "only when every repeat agrees" in _flat(MAIN)
+
+
+def test_the_camera_page_names_the_plan_fields_the_build_returns():
+    text = _flat(CAMERA)
+    code = inspect.getsource(print_tuning._camera_view) + inspect.getsource(print_tuning.build_flow_rate_tiles)
+    for field in ("line_px", "min_line_px", "resolved", "boxes", "bed_z", "out_of_view"):
+        assert f"`camera.{field}`" in text and f'"{field}"' in code, field
+    assert "`placed`" in text and "`plan`" in text and '"plan"' in code
+    assert "`mat.flow_tiles.json`" in text and "`mat.flow_tiles.json`" in _flat(MAIN) and '.flow_tiles.json"' in code
+    assert '`judge_flow_tiles(photo, tiles="mat.flow_tiles.json")`' in text
+    assert inspect.signature(print_tuning.build_flow_rate_tiles).parameters["place"].default == "camera"
+    assert f"`min_line_px` is under {plate_view.RESOLVES_PX:g}" in text
+    for page in (text, _flat(MAIN)):
+        assert "1.2 times the nozzle wide" in page
+    assert "nozzle_mm * 1.2" in inspect.getsource(tower_build.flow_tiles)
+    assert f"not the usual {std.LINE_PER_NOZZLE:g}" in _flat(MAIN)
+
+
+def test_the_h2d_numbers_on_the_camera_page_come_out_of_the_lens_fit():
+    view = plate_view.view("Bambu Lab H2D")
+    height, line = 2.1, 0.72   # a 0.6 mm nozzle: 7 layers of 0.3 mm, top lines 1.2 times the nozzle
+    placed = view.place([(40.0, 30.0)] * 9, (25.0, 0.0, 325.0, 320.0), height, line)
+    block = [(175 + dx, 160 + dy) for dy in (-32, 0, 32) for dx in (-42, 0, 42)]
+
+    def worst(spots):
+        return min(view.line_px(x, y, line, 45.0, height, view.end_gap(height)) for x, y in spots)
+
+    want = f"the worst tile {worst(placed):.1f} pixels per line when placed and {worst(block):.1f} in the centred block"
+    assert want in _flat(CAMERA), want
 
 
 if __name__ == "__main__":

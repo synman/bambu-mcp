@@ -14,6 +14,7 @@ import math
 import re
 import statistics
 import zipfile
+from collections.abc import Callable
 
 from photo import tower
 
@@ -51,6 +52,10 @@ TILE_MODEL_NOZZLE_MM = 0.6  # the test model is drawn for this nozzle
 TILE_MODEL_HEIGHT_MM = 1.4
 TILE_GROW_ABOVE = 1.2       # the tiles are widened only past this scale
 TILE_LAYERS_ABOVE_FIRST = 6
+# The slicer turns solid lines 90 degrees each layer, from infill_direction 45 on the first one (measured in a sliced
+# plate). So the layer count decides the angle of the top lines on the plate.
+TILE_LINE_ANGLE = 45 if TILE_LAYERS_ABOVE_FIRST % 2 == 0 else 135
+FACE_DEPTH_MM = 20.0        # the face is 20 mm deep; the label tab adds the rest on one long side
 TILE_SPEEDS = ("internal_solid_infill_speed", "top_surface_speed")
 _MODEL = "3D/3dmodel.model"
 _MODEL_SETTINGS = "Metadata/model_settings.config"
@@ -411,9 +416,72 @@ def _tile_speeds(project: dict, cap: int) -> dict[str, list[int]]:
     return out
 
 
-def flow_tiles(project_bytes: bytes, model_bytes: bytes, nozzle_mm: float,
-               max_flow_mm3s: float) -> tuple[bytes, dict]:
-    """A new project with the flow rate test tiles on plate 1, set as the slicer's own flow rate test sets them."""
+def _printable_box(points: list[tuple[float, ...]]) -> tuple[float, float, float, float]:
+    """(x0, y0, x1, y1) of the box around some plate points."""
+    xs, ys = zip(*points)
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _tile_area(project: dict, bed: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    """The part of the plate every nozzle reaches: the extruder areas intersected, or the bed box when there are none."""
+    value = project.get("extruder_printable_area")
+    if value is None or value == []:
+        return bed
+    wrong = "not a 3MF project (extruder_printable_area is not readable)"
+    if not isinstance(value, list) or not all(isinstance(entry, str) for entry in value):
+        raise ValueError(wrong)
+    try:
+        boxes = [_printable_box([tuple(float(v) for v in point.split("x")) for point in entry.split(",")])
+                 for entry in value]
+    except ValueError:
+        raise ValueError(wrong) from None
+    area = (max(b[0] for b in boxes), max(b[1] for b in boxes), min(b[2] for b in boxes), min(b[3] for b in boxes))
+    if area[0] >= area[2] or area[1] >= area[3]:
+        raise ValueError(wrong)
+    return area
+
+
+def _face_box(points: list[tuple[float, float, float]]) -> tuple[float, float, float, float]:
+    """A tile's raised face without its label tab, (x0, y0, x1, y1) in the tile's own millimetres."""
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+    if y1 - y0 <= FACE_DEPTH_MM:
+        return x0, y0, x1, y1
+    # the tab is the side whose vertices span the smaller x range
+    low = [p[0] for p in points if p[1] - y0 < 0.5]
+    high = [p[0] for p in points if y1 - p[1] < 0.5]
+    if max(high) - min(high) < max(low) - min(low):
+        return x0, y0, x1, y0 + FACE_DEPTH_MM
+    if max(low) - min(low) < max(high) - min(high):
+        return x0, y1 - FACE_DEPTH_MM, x1, y1
+    return x0, y0, x1, y1
+
+
+def _check_placement(centres, sizes: list[tuple[float, float]],
+                     bed: tuple[float, float, float, float]) -> list[tuple[float, float]]:
+    """The placed centres, checked: one per tile, every tile on the bed, no two tiles overlapping."""
+    if len(centres) != len(sizes):
+        raise ValueError(f"the tile placement is not usable: expected {len(sizes)} centres, got {len(centres)}")
+    rects = []
+    for (x, y), (w, d) in zip(centres, sizes):
+        x, y = float(x), float(y)
+        if x - w / 2 < bed[0] or x + w / 2 > bed[2] or y - d / 2 < bed[1] or y + d / 2 > bed[3]:
+            raise ValueError(f"the tile placement is not usable: a tile at ({x:g}, {y:g}) leaves the printable area")
+        rects.append((x, y, w, d))
+    for i, (x, y, w, d) in enumerate(rects):
+        for ox, oy, ow, od in rects[i + 1:]:
+            if abs(x - ox) < (w + ow) / 2 and abs(y - oy) < (d + od) / 2:
+                raise ValueError("the tile placement is not usable: two tiles overlap")
+    return [(x, y) for x, y, _, _ in rects]
+
+
+def flow_tiles(project_bytes: bytes, model_bytes: bytes, nozzle_mm: float, max_flow_mm3s: float,
+               place: Callable[..., list | None] | None = None) -> tuple[bytes, dict]:
+    """A new project with the flow rate test tiles on plate 1, set as the slicer's own flow rate test sets them.
+
+    place, when given, picks each tile's centre: it gets the tile sizes in priority order and returns the centres,
+    or None to keep the centred block.
+    """
     nozzle_mm, max_flow_mm3s = float(nozzle_mm), float(max_flow_mm3s)
     if not NOZZLE_MM[0] <= nozzle_mm <= NOZZLE_MM[1]:
         raise ValueError(f"nozzle_mm is the nozzle diameter, {NOZZLE_MM[0]:g} to {NOZZLE_MM[1]:g}")
@@ -436,6 +504,8 @@ def flow_tiles(project_bytes: bytes, model_bytes: bytes, nozzle_mm: float,
         first_set = float(project["initial_layer_print_height"])
     except (ValueError, TypeError, KeyError, AttributeError):
         raise ValueError(f"not a 3MF project ({PROJECT} lacks the bed size or the first layer)") from None
+    bed_box = _printable_box(bed)
+    area = _tile_area(project, bed_box)
     base = re.findall(r"<object id=.*?</object>", old_settings, re.S)
     if len(base) != 1:
         raise ValueError("the project must hold one object")
@@ -447,7 +517,9 @@ def flow_tiles(project_bytes: bytes, model_bytes: bytes, nozzle_mm: float,
 
     layer = round(nozzle_mm / 2, 3)
     first = max(first_set, layer)
-    z_scale = (first + TILE_LAYERS_ABOVE_FIRST * layer) / TILE_MODEL_HEIGHT_MM
+    height = first + TILE_LAYERS_ABOVE_FIRST * layer
+    height_mm = round(height, 3)
+    z_scale = height / TILE_MODEL_HEIGHT_MM
     xy_scale = nozzle_mm / TILE_MODEL_NOZZLE_MM
     if xy_scale <= TILE_GROW_ABOVE:
         xy_scale = 1.0
@@ -467,14 +539,29 @@ def flow_tiles(project_bytes: bytes, model_bytes: bytes, nozzle_mm: float,
     common["top_solid_infill_flow_ratio"] = ",".join(["1"] * variants)
 
     (mid_x, mid_y, _), _ = _box([p for t in tiles for p in t["points"]])
+    boxes = [_box(tile["points"]) for tile in tiles]
+    spots = None
+    if place is not None:
+        by_priority = sorted(range(len(tiles)), key=lambda i: (abs(tiles[i]["percent"]), -tiles[i]["percent"]))
+        ranked = [(boxes[i][1][0] * xy_scale, boxes[i][1][1] * xy_scale) for i in by_priority]
+        found = place(ranked, area, height_mm, width, float(TILE_LINE_ANGLE))
+        if found is not None:
+            checked = _check_placement(found, ranked, bed_box)
+            spots = {i: checked[k] for k, i in enumerate(by_priority)}
     resources, items, configs, instances, rels, report, depths = [], [], [], [], [], [], []
     for i, tile in enumerate(tiles):
         mesh_id, object_id = 2 * i + 1, 2 * i + 2
-        (cx, cy, cz), size = _box(tile["points"])
+        (cx, cy, cz), size = boxes[i]
         moved = iter(tile["points"])
         mesh = _VERTEX.sub(lambda _: '<vertex x="%.6f" y="%.6f" z="%.6f"' % tuple(
             v - c for v, c in zip(next(moved), (cx, cy, cz))), tile["mesh"])
-        x, y = bed_x + (cx - mid_x) * xy_scale, bed_y + (cy - mid_y) * xy_scale
+        if spots is not None:
+            x, y = spots[i]
+        else:
+            x, y = bed_x + (cx - mid_x) * xy_scale, bed_y + (cy - mid_y) * xy_scale
+        fx0, fy0, fx1, fy1 = _face_box(tile["points"])
+        face = [[round(x + (px - cx) * xy_scale, 3), round(y + (py - cy) * xy_scale, 3)]
+                for px, py in ((fx0, fy0), (fx1, fy0), (fx1, fy1), (fx0, fy1))]
         path = f"3D/Objects/object_{mesh_id}.model"
         entries[path] = (
             f'{_HEAD}<model unit="millimeter" xml:lang="en-US" {_NS}>\n'
@@ -506,7 +593,8 @@ def flow_tiles(project_bytes: bytes, model_bytes: bytes, nozzle_mm: float,
             f'    <model_instance>\n      <metadata key="object_id" value="{object_id}"/>\n'
             '      <metadata key="instance_id" value="0"/>\n'
             f'      <metadata key="identify_id" value="{101 + i}"/>\n    </model_instance>\n')
-        report.append({"label": str(tile["percent"]), "flow_ratio": float(flow), "x": round(x, 3), "y": round(y, 3)})
+        report.append({"label": str(tile["percent"]), "flow_ratio": float(flow), "x": round(x, 3), "y": round(y, 3),
+                       "size": [round(size[0] * xy_scale, 3), round(size[1] * xy_scale, 3)], "face": face})
         depths.append(size[1] * xy_scale)
 
     # the slicer reads the project's settings only from a file that names it as the application
@@ -547,4 +635,6 @@ def flow_tiles(project_bytes: bytes, model_bytes: bytes, nozzle_mm: float,
         "tiles": report, "layer_height": layer, "first_layer": first, "z_scale": round(z_scale, 4),
         "xy_scale": round(xy_scale, 4), "top_speed": max(speeds["top_surface_speed"]),
         "layout": _rows(report, min(depths)),
+        "line_mm": width, "line_angle": TILE_LINE_ANGLE, "height": height_mm,
+        "printer_model": project.get("printer_model") or "", "area": list(area), "placed": spots is not None,
     }

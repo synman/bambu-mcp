@@ -3,8 +3,10 @@ tower or of the flow rate test tiles."""
 
 from __future__ import annotations
 
+import json
 import logging
 
+from camera import plate_view
 from photo import source, stops, temp_tower, tower_build
 
 log = logging.getLogger("bambu_mcp." + __name__)
@@ -262,12 +264,13 @@ def read_flow_tower(gcode_file: str, plate: int = 1) -> dict:
     return result
 
 
-def build_flow_rate_tiles(project_file: str, model_file: str, nozzle_mm: float, max_flow_mm3s: float) -> dict:
+def build_flow_rate_tiles(project_file: str, model_file: str, nozzle_mm: float, max_flow_mm3s: float,
+                          place: str = "camera") -> dict:
     """
     Build the project file of the flow rate test tiles, so it can be sliced with no slicer window.
 
     WHEN to use: to run a coarse or fine flow rate calibration without opening the slicer. Load the
-    ``flow-tile-judge`` skill first. It makes a new file on this server and sends nothing to a printer.
+    ``flow-tile-judge`` skill first. It makes new files on this server and sends nothing to a printer.
 
     Args:
         project_file: File name of an unsliced ``.3mf`` project with one object and the right printer, nozzle
@@ -277,21 +280,56 @@ def build_flow_rate_tiles(project_file: str, model_file: str, nozzle_mm: float, 
             ``flowrate-test-pass2.3mf`` for fine.
         nozzle_mm: Nozzle diameter of the project's preset, 0.1 to 1.2. It sets layer height and tile size.
         max_flow_mm3s: The filament's max volumetric speed. It caps the top and solid infill speed.
+        place: "camera" (default) puts the tiles where the printer's own camera sees their lines best, when this
+            server has a lens fit for the printer model, else the slicer's centred block. "grid" always keeps
+            the centred block.
 
     Returns:
-        ``file``, the new ``<name>.flow_tiles.3mf``. ``tiles`` lists each ``label``, ``flow_ratio`` and centre
-        ``x`` and ``y``. ``layout`` is rows of labels from back to front, each left to right, seen from the
-        front of the printer. With them ``layer_height``, ``first_layer``, ``z_scale``, ``xy_scale`` and
-        ``top_speed``. ``{"error": ...}`` for a missing file, a file that is not a project or is sliced, a
-        project without one object, a model with no flowrate objects or an unreadable name, a nozzle or max
-        flow out of range, or a ``.flow_tiles.3mf`` that already exists.
+        ``file`` (the new ``<name>.flow_tiles.3mf``) and ``plan`` (the new ``<name>.flow_tiles.json``: pass it to
+        ``judge_flow_tiles`` as ``tiles``). ``tiles`` lists each ``label``, ``flow_ratio``, ``x``, ``y``, ``size``
+        and ``face``; ``layout`` is rows of labels from back to front, each left to right. Also ``placed``, ``camera`` (null with no lens fit:
+        ``bed_z``, ``boxes`` and ``line_px`` per label in photo pixels, ``min_line_px``, ``resolved``, ``out_of_view``), and the
+        layer, scale and line values, ``printer_model`` and ``area``. ``{"error": ...}`` for a bad or missing
+        file, a nozzle or max flow out of range, a ``place`` other than "camera" or "grid", or a ``.flow_tiles``
+        file that already exists.
     """
+    if place not in ("camera", "grid"):
+        return {"error": 'place is "camera" or "grid"'}
     try:
         path = source.find(project_file)
         model = source.find(model_file).read_bytes()
-        data, info = tower_build.flow_tiles(path.read_bytes(), model, nozzle_mm, max_flow_mm3s)
+        project = path.read_bytes()
+        data, info = tower_build.flow_tiles(project, model, nozzle_mm, max_flow_mm3s)
+        view = plate_view.view(info["printer_model"])
+        if place == "camera" and view is not None:
+            data, info = tower_build.flow_tiles(project, model, nozzle_mm, max_flow_mm3s, view.place)
+        camera = _camera_view(view, info) if view is not None else None
         name = _write_new(f"{_stem(path.name)}.flow_tiles.3mf", data)
+        plan = {"file": name, "nozzle_mm": float(nozzle_mm), "line_mm": info["line_mm"], "xy_scale": info["xy_scale"],
+                "height": info["height"], "printer_model": info["printer_model"], "placed": info["placed"],
+                "tiles": info["tiles"], "camera": camera}
+        try:
+            plan_name = _write_new(f"{_stem(path.name)}.flow_tiles.json", json.dumps(plan, indent=1).encode("utf-8"))
+        except (ValueError, OSError):
+            source.find(name).unlink()
+            raise
     except (ValueError, TypeError, OSError) as exc:
         return {"error": str(exc)}
     log.info("build_flow_rate_tiles: tiles=%d top_speed=%d", len(info["tiles"]), info["top_speed"])
-    return {"file": name, **info}
+    return {"file": name, "plan": plan_name, "camera": camera, **info}
+
+
+def _camera_view(view, info: dict) -> dict:
+    """Each tile's box in the printer camera's photo pixels, its line width there, and the tiles the camera misses."""
+    gap = view.end_gap(info["height"])
+    boxes, line_px, out_of_view = {}, {}, []
+    for tile in info["tiles"]:
+        label = tile["label"]
+        boxes[label] = view.box(tile["face"], info["height"], gap)
+        mid_x, mid_y = (sum(point[axis] for point in tile["face"]) / len(tile["face"]) for axis in (0, 1))
+        line_px[label] = round(view.line_px(mid_x, mid_y, info["line_mm"], info["line_angle"], info["height"], gap), 2)
+        if not view.seen(tile["face"], info["height"], gap):
+            out_of_view.append(label)
+    worst = min(line_px.values())
+    return {"bed_z": round(gap, 2), "boxes": boxes, "line_px": line_px, "min_line_px": worst,
+            "resolved": worst >= plate_view.RESOLVES_PX, "out_of_view": out_of_view}

@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 log = logging.getLogger("bambu_mcp." + __name__)
 
@@ -41,6 +41,10 @@ CLOSED_DARK = 0.10      # most dark seam a closed tile shows: closed tiles read 
 TREND = 0.7             # rank correlation of score with flow, over at least TREND_TILES tiles, before a photo may say which way to go
 TREND_TILES = 5
 MAX_TILT = 2.0         # pixels per mm on the better seen side over the other
+# share of the light on the tiles that is not the lamp the photo is judged by; over it the scores run high
+AMBIENT_MAX = 0.25
+# white tiles read 2 to 3 times rougher in daylight, so under other light a tile must stand this much further out
+AMBIENT_INFLATES = 3.0
 
 
 def to_linear(srgb):
@@ -108,6 +112,34 @@ def _sharpness(flat):
     if max(line, coarse) <= max(noise, 1e-12):
         return None
     return float(max(line, 0) / max(coarse, noise, 1e-12))  # perfectly even lines have no coarser texture
+
+
+def ambient_share(dark, lit, quads=None) -> float:
+    """Share of the light in `lit` that is still there in `dark`, the same view with the judged lamp off.
+
+    An upper bound: a camera that brightens its picture when the lamp goes off makes the share look larger, never smaller.
+    """
+    if dark.size != lit.size:
+        raise ValueError("the dark and the lit photo are not the same size")
+    rgb_dark = np.asarray(dark.convert("RGB"), dtype=np.float64)
+    rgb_lit = np.asarray(lit.convert("RGB"), dtype=np.float64)
+    keep = (rgb_dark.max(axis=2) < CLIPPED) & (rgb_lit.max(axis=2) < CLIPPED)
+    if quads is not None:
+        inside = np.zeros(keep.shape, dtype=bool)
+        for quad in (quads.values() if isinstance(quads, dict) else quads):
+            mask = Image.new("L", lit.size, 0)
+            ImageDraw.Draw(mask).polygon([tuple(p) for p in quad], fill=1)
+            inside |= np.asarray(mask, dtype=bool)
+        keep &= inside
+    if not keep.any():
+        return 1.0
+    lum = np.array([0.2126, 0.7152, 0.0722])
+    lit_light = (to_linear(rgb_lit[keep] / 255) @ lum)
+    dark_light = (to_linear(rgb_dark[keep] / 255) @ lum)
+    median_lit = float(np.median(lit_light))
+    if median_lit <= 0:
+        return 1.0
+    return float(min(1.0, max(0.0, float(np.median(dark_light)) / median_lit)))
 
 
 def measure(img, quad, line_mm):

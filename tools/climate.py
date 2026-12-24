@@ -6,7 +6,11 @@ Read tools are always accessible. Write tools require user_permission=True.
 
 from __future__ import annotations
 
+import copy
+import json
 import logging
+
+from bpm.bambucommands import CHAMBER_LIGHT_TOGGLE
 
 log = logging.getLogger("bambu_mcp." + __name__)
 
@@ -271,20 +275,34 @@ def set_chamber_temp(
         return f"Error setting chamber temp on '{name}': {e}"
 
 
+LIGHT_NODES = ("chamber_light", "chamber_light2", "column_light")
+
+
+def _light_node_command(node: str, on: bool) -> str:
+    """Return the ledctrl JSON that switches one light node, built from the library's toggle dict."""
+    message = copy.deepcopy(CHAMBER_LIGHT_TOGGLE)
+    message["system"]["led_node"] = node
+    message["system"]["led_mode"] = "on" if on else "off"
+    return json.dumps(message)
+
+
 def set_chamber_light(
     name: str,
     on: bool,
     user_permission: bool = False,
+    node: str = "",
 ) -> str:
     """
     Turn the chamber light(s) on or off on the named printer.
 
     WHEN to use: switch the printer's lights, for example off before a camera calibration
-    capture or on before viewing the chamber.
+    capture or on before viewing the chamber. Switch one light node alone to light a part
+    from one side.
 
-    WRITE GUARD: sends the light command over MQTT to every light node (chamber_light,
-    chamber_light2, column_light), turning them all on or all off. With ``user_permission``
-    False the tool changes nothing and returns the refusal, ``{"error": str}``, naming that consequence.
+    WRITE GUARD: with ``node`` empty, sends the light command over MQTT to every light node
+    (chamber_light, chamber_light2, column_light), turning them all on or all off. With ``node``
+    set, only that one node is switched. With ``user_permission`` False the tool changes nothing
+    and returns the refusal, ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``set_chamber_light`` switches the lights;
     ``get_chamber_light`` only reads the state reported by the first light node.
@@ -293,21 +311,37 @@ def set_chamber_light(
         name: Configured printer name (see ``get_configured_printers``).
         on: True to turn the lights on, False to turn them off.
         user_permission: Must be True to execute. Default False.
+        node: Which light node to switch: ``chamber_light``, ``chamber_light2`` or
+            ``column_light``. Empty (the default) switches all of them.
 
     Returns:
-        Success is a ``str``: ``"Chamber light turned on|off on '<name>'."``. Errors are
-        ``{"error": str}``: the ``_permission_denied`` refusal when
-        ``user_permission`` is False, ``{"error": "Printer '<name>' not connected."}``, or
-        ``{"error": "Error setting chamber light on '<name>': <exception>"}`` when the command fails.
+        A ``str`` naming the light or the node that was turned on or off. ``{"error": str}`` when
+        ``node`` is not one of the three names, ``user_permission`` is False, the printer is not
+        connected, or the command fails.
 
     Notes:
         A ``get_chamber_light`` read straight after this call can still return the
         previous value: the setter does not update the state that tool reads, which
         changes only when the printer next reports its lights.
+        ``get_chamber_light`` reads only the first node (chamber_light), so after one node is
+        switched alone it does not tell the state of the others. Turn all nodes on or off
+        again with an empty ``node``.
+        Not every printer has every node; a node a printer does not have ignores the command.
     """
-    log.debug("set_chamber_light: called for name=%s on=%s user_permission=%s", name, on, user_permission)
+    log.debug(
+        "set_chamber_light: called for name=%s on=%s node=%s user_permission=%s",
+        name, on, node, user_permission,
+    )
+    if node and node not in LIGHT_NODES:
+        log.warning("set_chamber_light: unknown node %r for %s", node, name)
+        return (
+            "Error: node is one of chamber_light, chamber_light2, column_light, "
+            "or empty for all of them"
+        )
     if not user_permission:
         log.debug("set_chamber_light: permission denied for %s", name)
+        if node:
+            return _permission_denied(f"This would turn the printer's {node} light on or off.")
         return _permission_denied(
             "This would turn all of the printer's chamber lights on or off."
         )
@@ -315,14 +349,21 @@ def set_chamber_light(
     if printer is None:
         log.warning("set_chamber_light: printer not connected: %s", name)
         return _no_printer(name)
+    state_str = "on" if on else "off"
     try:
+        if node:
+            log.debug("set_chamber_light: sending ledctrl for node %s to %s", node, name)
+            printer.send_anything(_light_node_command(node, on))
+            log.debug("set_chamber_light: command sent to %s", name)
+            return f"Chamber light node '{node}' turned {state_str} on '{name}'."
         log.debug("set_chamber_light: calling printer.light_state=%s for %s", on, name)
         printer.light_state = on
-        state_str = "on" if on else "off"
         log.debug("set_chamber_light: command sent to %s", name)
         return f"Chamber light turned {state_str} on '{name}'."
     except Exception as e:
-        log.error("set_chamber_light: error for %s: %s", name, e, exc_info=True)
+        log.error("set_chamber_light: error for %s node=%s: %s", name, node, e, exc_info=True)
+        if node:
+            return f"Error setting chamber light node '{node}' on '{name}': {e}"
         return f"Error setting chamber light on '{name}': {e}"
 
 

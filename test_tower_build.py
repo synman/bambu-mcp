@@ -408,6 +408,152 @@ def test_the_docstrings_fit_and_the_hints_are_right():
             assert f"{param}:" in doc, (name, param)
 
 
+PRIORITY = ["0", "5", "-5", "10", "-10", "15", "-15", "20", "-20"]
+PRINTABLE_EXTRUDER = ["0x0,275x0,275x200,0x200", "25x0,300x0,300x200,25x200"]
+SPOTS = [(30.0 + 60 * (k % 4), 40.0 + 60 * (k // 4)) for k in range(9)]
+
+
+def _points_model(points: list[tuple[float, float, float]]):
+    """A one-tile test model (flowrate_0) whose mesh has exactly these vertices."""
+    vertices = "".join(f'<vertex x="{a:g}" y="{b:g}" z="{c:g}" />' for a, b, c in points)
+    mesh = f'<mesh><vertices>{vertices}</vertices><triangles><triangle v1="0" v2="1" v3="2" /></triangles></mesh>'
+    return _zip({"3D/3dmodel.model": '<model><resources><object id="1" name="flowrate_0" type="model">'
+                                     f'{mesh}</object></resources><build><item objectid="1"/></build></model>'})
+
+
+def _tab_model(side: int):
+    """One flow rate tile: a 40 x 20 face and a 20 x 10 label tab on the +y side (side 1) or the -y side (side -1)."""
+    tab = (20, 30) if side > 0 else (-10, 0)
+    corners = [(0, 0), (40, 0), (40, 20), (0, 20), (10, tab[0]), (30, tab[0]), (30, tab[1]), (10, tab[1])]
+    return _points_model([(a, b, 0) for a, b in corners])
+
+
+def test_without_a_placement_the_new_keys_say_what_was_built():
+    data, info = tb.flow_tiles(_base(), _model(), 0.6, 7)
+    assert tb.flow_tiles(_base(), _model(), 0.6, 7, None)[0] == data
+    assert (info["line_mm"], info["line_angle"], info["height"], info["placed"]) == (0.72, 45, 2.1, False), info
+    assert info["area"] == [0.0, 0.0, 300.0, 200.0] and info["printer_model"] == "", info
+    assert tb.flow_tiles(_base(printer_model="Bambu Lab H2D"), _model(), 0.6, 7)[1]["printer_model"] == "Bambu Lab H2D"
+    assert all(len(t["size"]) == 2 and len(t["face"]) == 4 for t in info["tiles"]), info["tiles"]
+
+
+def test_a_tab_stays_out_of_the_face():
+    for side, rel_y in ((1, (-15.0, 5.0)), (-1, (-5.0, 15.0))):
+        tile = tb.flow_tiles(_base(), _tab_model(side), 0.6, 7)[1]["tiles"][0]
+        assert tile["size"] == [40.0, 30.0], tile
+        xs = [p[0] - tile["x"] for p in tile["face"]]
+        ys = [p[1] - tile["y"] for p in tile["face"]]
+        assert (min(xs), max(xs)) == (-20.0, 20.0) and (min(ys), max(ys)) == rel_y, (side, tile)
+    tile = tb.flow_tiles(_base(), _model(["flowrate_0"]), 0.6, 7)[1]["tiles"][0]
+    assert tile["size"] == [30.0, 20.0], tile
+    xs = [p[0] - tile["x"] for p in tile["face"]]
+    ys = [p[1] - tile["y"] for p in tile["face"]]
+    assert (min(xs), max(xs), min(ys), max(ys)) == (-15.0, 15.0, -10.0, 10.0), tile
+
+
+def test_a_placement_sets_the_centres_in_priority_order():
+    calls = []
+
+    def place(sizes, area, height, line, angle):
+        calls.append((sizes, area, height, line, angle))
+        return SPOTS
+
+    data, info = tb.flow_tiles(_base(extruder_printable_area=PRINTABLE_EXTRUDER), _model(), 0.6, 7, place)
+    assert len(calls) == 1
+    sizes, area, height, line, angle = calls[0]
+    assert sizes == [(30.0, 20.0)] * 9 and area == (25.0, 0.0, 275.0, 200.0), calls[0]
+    assert math.isclose(height, 2.1) and line == 0.72 and angle == 45.0, calls[0]
+    _, moves = _tiles(data)
+    for k, label in enumerate(PRIORITY):
+        name = f"flowrate_{label.replace('-', 'm')}"
+        assert (moves[name][9], moves[name][10]) == SPOTS[k], (name, moves[name])
+    assert {t["label"]: (t["x"], t["y"]) for t in info["tiles"]} == {
+        label: SPOTS[k] for k, label in enumerate(PRIORITY)}, info["tiles"]
+    assert info["placed"] is True
+    assert info["layout"] == [["-20"], ["-10", "15", "-15", "20"], ["0", "5", "-5", "10"]], info["layout"]
+
+
+def test_without_an_extruder_area_the_tiles_may_use_the_whole_bed():
+    calls = []
+    tb.flow_tiles(_base(), _model(), 0.6, 7, lambda *args: calls.append(args[1]))
+    assert calls == [(0.0, 0.0, 300.0, 200.0)], calls
+
+
+def test_a_placement_that_returns_none_keeps_the_centred_block():
+    data, info = tb.flow_tiles(_base(), _model(), 0.6, 7, lambda *args: None)
+    assert data == tb.flow_tiles(_base(), _model(), 0.6, 7)[0] and info["placed"] is False
+
+
+def test_a_centre_off_the_bed_is_refused_by_the_bed_check():
+    base = _base(extruder_printable_area=PRINTABLE_EXTRUDER)
+    off = [(300.0, 100.0)] + SPOTS[1:]    # only the first tile: its right edge is 15 mm past the 300 mm bed
+    _raises("leaves the printable area", lambda: tb.flow_tiles(base, _model(), 0.6, 7, lambda *args: off))
+
+
+def test_overlapping_centres_are_refused_by_the_overlap_check():
+    base = _base(extruder_printable_area=PRINTABLE_EXTRUDER)
+    twins = [(30.0, 40.0), (30.0, 40.0)] + SPOTS[2:]
+    _raises("two tiles overlap", lambda: tb.flow_tiles(base, _model(), 0.6, 7, lambda *args: twins))
+
+
+def test_a_wrong_number_of_centres_is_refused_by_the_count_check():
+    base = _base(extruder_printable_area=PRINTABLE_EXTRUDER)
+    _raises("centres", lambda: tb.flow_tiles(base, _model(), 0.6, 7, lambda *args: SPOTS[:3]))
+
+
+def test_a_missing_null_or_empty_extruder_area_is_the_bed_box():
+    for extra in ({}, {"extruder_printable_area": None}, {"extruder_printable_area": []}):
+        info = tb.flow_tiles(_base(**extra), _model(), 0.6, 7)[1]
+        assert info["area"] == [0.0, 0.0, 300.0, 200.0], (extra, info["area"])
+
+
+def test_an_unreadable_extruder_area_is_refused():
+    bad = ("0x0,300x0,300x200,0x200",                          # a string, not a list
+           [5],                                               # a list holding a non-string
+           ["0x0,1xq,300x200"],                               # an entry with a point that is not a number
+           ["0x0,10x0,10x10,0x10", "100x0,110x0,110x10,100x10"])   # two areas that do not overlap
+    for value in bad:
+        _raises("extruder_printable_area is not readable",
+                lambda: tb.flow_tiles(_base(extruder_printable_area=value), _model(), 0.6, 7))
+
+
+def test_scaled_tiles_carry_their_scale_into_size_face_and_placement():
+    xy = 0.8 / 0.6
+    tab = _tab_model(1)
+
+    def check(tile: dict) -> None:
+        assert all(math.isclose(a, b, abs_tol=2e-3) for a, b in zip(tile["size"], (40 * xy, 30 * xy))), tile
+        xs = [p[0] - tile["x"] for p in tile["face"]]
+        ys = [p[1] - tile["y"] for p in tile["face"]]
+        assert math.isclose(min(xs), -20 * xy, abs_tol=2e-3) and math.isclose(max(xs), 20 * xy, abs_tol=2e-3), tile
+        assert math.isclose(min(ys), -15 * xy, abs_tol=2e-3) and math.isclose(max(ys), 5 * xy, abs_tol=2e-3), tile
+
+    info = tb.flow_tiles(_base(), tab, 0.8, 7)[1]
+    assert math.isclose(info["xy_scale"], xy, abs_tol=1e-4), info
+    check(info["tiles"][0])
+    sizes_seen = []
+
+    def place(sizes, area, height, line, angle):
+        sizes_seen.append(sizes)
+        return [(150.0, 100.0)]
+
+    placed = tb.flow_tiles(_base(), tab, 0.8, 7, place)[1]
+    assert len(sizes_seen) == 1 and len(sizes_seen[0]) == 1, sizes_seen
+    assert all(math.isclose(a, b, abs_tol=2e-3) for a, b in zip(sizes_seen[0][0], (40 * xy, 30 * xy))), sizes_seen
+    assert (placed["tiles"][0]["x"], placed["tiles"][0]["y"]) == (150.0, 100.0), placed["tiles"]
+    check(placed["tiles"][0])
+
+
+def test_a_face_is_never_larger_than_its_tile():
+    # 15 mm deep, the near side 40 mm wide and the far side 20 mm wide: no tab, so the face is the whole box
+    model = _points_model([(0, 0, 0), (40, 0, 0), (30, 15, 0), (10, 15, 0)])
+    tile = tb.flow_tiles(_base(), model, 0.6, 7)[1]["tiles"][0]
+    assert tile["size"] == [40.0, 15.0], tile
+    xs = [p[0] - tile["x"] for p in tile["face"]]
+    ys = [p[1] - tile["y"] for p in tile["face"]]
+    assert (min(xs), max(xs), min(ys), max(ys)) == (-20.0, 20.0, -7.5, 7.5), tile
+
+
 if __name__ == "__main__":
     import traceback
 

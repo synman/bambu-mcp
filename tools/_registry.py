@@ -10,7 +10,7 @@ for every tool that takes user_permission, for the two unguarded stream tools th
 and stop the local stream server (start_stream, stop_stream), and for set_user_pref, which
 writes only the server's local preference file. The tools that only show data are
 read-only even though they write a temp file or open a viewer or browser tab (view_stream,
-open_charts, open_job_state, open_plate_layout, open_plate_viewer, capture_photo, judge_flow_tiles,
+open_charts, open_job_state, open_plate_layout, open_plate_viewer, judge_flow_tiles,
 compare_flow_tile_photos, judge_flow_tower), as is analyze_active_job,
 compare_gcode_stops and read_temperature_tower only read an uploaded file and rank_temperature_tower only does
 arithmetic, so all three are idempotent; so are plan_calibration_tower (arithmetic) and read_flow_tower (reads an
@@ -79,7 +79,7 @@ ANNOTATIONS: dict[str, tuple[str, bool, bool, bool, bool]] = {
     "add_printer": ("Bambu: Add Printer", False, True, False, True),
     "analyze_active_job": ("Bambu: Analyze Active Print Job", True, False, False, True),
     "calibrate_ams_remaining": ("Bambu: Rescan AMS Spool RFID", False, False, True, True),
-    "capture_photo": ("Bambu: Capture Low Noise Photo", True, False, False, True),
+    "capture_photo": ("Bambu: Capture Low Noise Photo", False, False, False, True),
     "clear_print_error": ("Bambu: Clear Print Error", False, False, True, True),
     "create_folder": ("Bambu: Create SD Card Folder", False, False, True, True),
     "delete_file": ("Bambu: Delete SD Card File", False, True, True, True),

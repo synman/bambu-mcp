@@ -13,7 +13,7 @@ choice, and on dark filament it can name a likely winner. When touch and photo d
 | `judge_flow_tiles` | grades the photo, scores the tiles it can, works out the new ratio, builds a report page |
 | `compare_flow_tile_photos` | measures the print lines in two or more tilted photos, calls each tile flat, over or under |
 | `judge_flow_tower` | turns the layer where the wall breaks into a limit, builds a report page |
-| `capture_photo` | averages a burst from the printer's camera into one still, sends nothing to the printer, and says whether the chamber light was on |
+| `capture_photo` | averages bursts from the printer's camera into one still and its repeat pictures, can measure other light with the chamber light off, and says whether the chamber light was on |
 
 For the tower, read `references/max-flow-tower.md` now. It also shows how to build the tower's file with
 `plan_calibration_tower`, `apply_slice_settings`, `ramp_flow_tower` and `read_flow_tower`. The rest of this page is about tiles.
@@ -24,7 +24,8 @@ For the tower, read `references/max-flow-tower.md` now. It also shows how to bui
    and filament preset, and the slicer's own test model from its resources folder,
    `calib/filament_flow/flowrate-test-pass1.3mf` for coarse or `flowrate-test-pass2.3mf` for fine.
 2. `build_flow_rate_tiles("mat.3mf", "flowrate-test-pass1.3mf", 0.4, 12)` takes the project, the model, the nozzle and the
-   filament's max volumetric speed. It writes `mat.flow_tiles.3mf`. Each tile prints at the project object's filament,
+   filament's max volumetric speed. It writes `mat.flow_tiles.3mf` and the tile plan `mat.flow_tiles.json`, and it moves the
+   tiles to where the printer's own camera sees them best when it knows that printer's lens. Each tile prints at the project object's filament,
    at flow ratio 1 + label / 100 of the preset's. It does not change the filament's own values: when the test needs
    another nozzle temperature or max volumetric speed than the project holds, set them on `mat.flow_tiles.3mf` with
    `apply_slice_settings` before slicing, or the slicer keeps the project's.
@@ -43,7 +44,8 @@ Any camera works. The server grades the picture, not the device.
 
 - **A phone or other camera:** POST the file to `/api/upload_file_to_host` (form field `myFile`), then use the file name it
   returns. That route is a write, so it needs the user's go-ahead and, on a shared server, the admin token.
-- **The printer's camera:** `capture_photo(name)`. It costs no hands but sees less: read `references/printer-camera.md`.
+- **The printer's camera:** it costs no hands but sees less, and it has its own steps: read `references/printer-camera.md` now
+  and follow it from the build on. A bare `capture_photo(name)` with hand-drawn boxes is the weakest way to use it.
 
 What makes a photo pass, for whoever takes it:
 
@@ -78,6 +80,9 @@ The photo may be turned. If a label stays unreadable, ask. Never guess it.
 `judge_flow_tiles(photo, {"-5": [674, 333, 1334, 663], "0": [...]}, nozzle_mm=0.4, touch_pick="", old_ratio=0.98, filament="black PLA")`
 
 Pass the real `nozzle_mm`: it sets how wide a printed line is, and so whether the photo is sharp and large enough.
+Tiles from `build_flow_rate_tiles` print their top lines 1.2 times the nozzle wide, not the usual 1.05: pass that width as
+`line_mm`. For a `capture_photo` picture, pass the tile plan's file name as `tiles` instead of boxes: nozzle, line width and
+outlines then come from the plan.
 
 ### The grade
 
@@ -118,7 +123,8 @@ colour but only finds clearly open tiles: on white filament a closed tile and a 
   can see compare the lowest and the highest tile, and print a range past the more filled end. Never fall back to the lowest score.
 - **A pick at the top of the range** means a higher flow was not tried. On the fine pass that is normal at `0`.
 - Score raw pictures only. A contrast stretch per tile changes the order.
-- Two photos of the same print are repeats. Judge each alone and see whether they agree.
+- Two photos of the same print are repeats. Judge each alone and see whether they agree. A `capture_photo` picture carries its
+  own repeats and the tool compares them: a tile is in `more_open` only when every repeat agrees, and `repeats.flipped` lists the rest.
 
 ## 3b. When one photo cannot pick
 
@@ -157,10 +163,15 @@ Keep the message short: the pick or the set it is between, whether a finger conf
 | not inside the ... photo | the box is from a resized or unturned copy: use full-size upright pixels |
 | corners do not go around the face | list them in order around the tile |
 | touch_pick ... is not one of the tiles | pass a label you also gave in `tiles` |
+| taken with the chamber light off | it is the dark picture of an ambient check, or the light was off: pass the lit photo |
+| not a tile plan from build_flow_rate_tiles | pass the `plan` name the build returned |
+| fit only a capture_photo picture | a plan's outlines are for the printer's camera: draw boxes for any other photo |
+| no camera view for its printer | the server has no lens fit for that printer: draw the boxes yourself |
 
 ## How far to trust it
 
 The limits come from phone photos of black matte PLA and white ABS and a chamber camera series, on one two-nozzle printer with a 0.6
 mm nozzle. On the black PLA photos the lead matched the fingertip on the coarse pass and tied with it on the fine pass. On white
-ABS no photo named a winner. So treat the first run on a new filament as a test of the score too, and calibrate the filament
-you will really use, since a different colour can need a different flow.
+ABS no photo named a winner. The chamber camera's repeat and other-light rules come from green TPU tiles on the same printer.
+So treat the first run on a new filament as a test of the score too, and calibrate the filament you will really use, since a
+different colour can need a different flow.
