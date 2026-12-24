@@ -62,7 +62,7 @@ def _cycle_bpm_log_level() -> None:
 # ── MCP server ─────────────────────────────────────────────────────────────
 # Version of record. Bumped by hand with every change to a serving file; hooks/version_bump_gate.py
 # blocks a commit that skips it, and pyproject.toml must read the same string (test_version.py).
-__version__ = "1.12.1"
+__version__ = "1.12.2"
 
 mcp = sdk.make_server(
     "bambu-mcp",
@@ -174,7 +174,6 @@ def _startup() -> None:
         for name in printer_names:
             data_collector.register_printer(name)
         session_manager.start_all()
-        log.info("Started sessions for %s printer(s): %s", len(printer_names), printer_names)
 
     except Exception as exc:
         log.warning("Startup error (sessions not started): %s", exc)
