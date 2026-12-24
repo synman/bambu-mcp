@@ -331,5 +331,5 @@ def _camera_view(view, info: dict) -> dict:
         if not view.seen(tile["face"], info["height"], gap):
             out_of_view.append(label)
     worst = min(line_px.values())
-    return {"bed_z": round(gap, 2), "boxes": boxes, "line_px": line_px, "min_line_px": worst,
+    return {"bed_z": round(gap, 2), "picture": list(view.picture), "boxes": boxes, "line_px": line_px, "min_line_px": worst,
             "resolved": worst >= plate_view.RESOLVES_PX, "out_of_view": out_of_view}

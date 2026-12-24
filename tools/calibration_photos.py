@@ -30,8 +30,8 @@ def capture_photo(name: str, frames: int = 8, bursts: int = 3, ambient_check: bo
         frames: How many frames to average in each burst, 1 to 16. Default 8.
         bursts: How many repeat pictures to take, 1 to 3. Default 3. ``judge_flow_tiles`` compares them, so a
             tile that flips between them is not called.
-        ambient_check: Also take one picture with the chamber light off first, and put the light back as it
-            was. It measures the other light on the plate.
+        ambient_check: Also take one picture with the light off first, to measure the other light on the plate.
+            It switches every light node, then leaves them all as ``chamber_light`` was.
         user_permission: Needed only for ``ambient_check``, which switches the light off for a few seconds:
             get the user's go-ahead first.
 
@@ -41,10 +41,9 @@ def capture_photo(name: str, frames: int = 8, bursts: int = 3, ambient_check: bo
         because something moved or the light changed, "blown_out": <share of the picture that is pure white>,
         "chamber_light_on": true, false, or null when the light state could not be read}``. With
         ``ambient_check`` it also holds ``"dark_photo"`` and ``"ambient_share"`` (the share of the light on the
-        picture that other light gives). When the light is off the answer also holds ``"warning"``: a photo
-        taken in the dark does not score. ``{"error": ...}``
-        when the printer has no session or no camera, the camera fails, a count is out of range, or
-        ``ambient_check`` has no ``user_permission``.
+        picture that other light gives). ``"warning"`` says what is weak, such as a photo taken in the dark.
+        ``{"error": ...}`` when the printer has no session or camera, the camera fails, a count is out of range,
+        or ``ambient_check`` has no ``user_permission``.
     """
     if isinstance(frames, bool) or not isinstance(frames, int) or not 1 <= frames <= source.MAX_FRAMES:
         return {"error": f"frames is a whole number from 1 to {source.MAX_FRAMES}"}
@@ -74,12 +73,17 @@ def capture_photo(name: str, frames: int = 8, bursts: int = 3, ambient_check: bo
         result = source.lit_and_dark(name, frames, bursts, switch, light)
     except Exception as exc:
         log.error("capture_photo: ambient check failed: %s", type(exc).__name__)
-        return {"error": f"the ambient check failed and the chamber light may be off: {exc}. "
-                         "Turn it on with set_chamber_light"}
+        return {"error": f"the ambient check failed and the chamber light may not be as it was: {exc}. "
+                         "Look with get_chamber_light and set it with set_chamber_light"}
     if "error" in result:
         return result
     result["chamber_light_on"] = True
-    share = std.ambient_share(source.load(result["dark_photo"]), source.load(result["photo"]))
+    try:
+        share = std.ambient_share(source.load(result["dark_photo"]), source.load(result["photo"]))
+    except ValueError as exc:
+        log.warning("capture_photo: other light not measured: %s", exc)
+        return result | {"ambient_share": None, "warning": f"The other light was not measured: {exc}. The photo is good, "
+                         "but judge_flow_tiles reads it strictly. Capture again to measure it."}
     result["ambient_share"] = round(share, 2)
     if share > std.AMBIENT_MAX:
         result["warning"] = (f"Other light gives {share:.0%} of this picture's light, over the {std.AMBIENT_MAX:.0%} "
@@ -131,15 +135,15 @@ def judge_flow_tiles(photo: str, tiles: dict | str, nozzle_mm: float = 0.4, touc
         touch_pick: Label the user's fingertip found smoothest. It outranks the photo.
         old_ratio: Flow ratio the tiles were printed with. 0 when not known.
         filament: Text for the report page.
-        line_mm: Real width of one printed top line in mm, 0.1 to 2. Default 0, the nozzle's usual one.
+        line_mm: Printed top line width in mm, 0.1 to 2, divided by the build's ``xy_scale``. Default 0, the
+            nozzle's usual one.
 
     Returns:
         ``grade``, ``checks``, ``left_out``, ``measure`` ("dark share" or "roughness"), ``tiles`` (lower
         score is more closed), ``leads``, ``none_closed``, ``test_next``, ``trend`` (its rank correlation),
         ``cannot_separate``, ``more_open``, ``repeats``, ``ambient_share``, ``strict``, ``warnings``,
-        ``pick``, ``new_ratio``, ``provisional`` and ``report_url``. ``{"error": ...}`` for a bad or
-        missing photo, a photo taken with the chamber light off, a file that is not a tile plan, or a bad
-        label, box, nozzle, line width or ratio.
+        ``pick``, ``new_ratio``, ``provisional`` and ``report_url``. ``{"error": ...}`` for a bad, missing
+        or unlit photo, a tile plan that does not fit it, or a bad label, box, nozzle, line width or ratio.
     """
     try:
         img = source.load(photo)
@@ -154,6 +158,10 @@ def judge_flow_tiles(photo: str, tiles: dict | str, nozzle_mm: float = 0.4, touc
             if not by_printer:
                 raise ValueError("a tile plan's boxes fit only a capture_photo picture: "
                                  "give the boxes yourself for another camera")
+            size = plan["camera"]["picture"]
+            if list(img.size) != list(size):
+                raise ValueError(f"that tile plan's boxes are for a {size[0]} x {size[1]} camera picture and this one is "
+                                 f"{img.width} x {img.height}: give the boxes yourself")
             out = plan["camera"].get("out_of_view") or []
             tiles = {label: box for label, box in plan["camera"]["boxes"].items() if label not in out}
             nozzle_mm = plan["nozzle_mm"]
@@ -205,17 +213,18 @@ def judge_flow_tiles(photo: str, tiles: dict | str, nozzle_mm: float = 0.4, touc
             if gone:
                 result["warnings"].append(f"{gone} of this photo's repeat pictures are gone from the server")
         if from_plan:
-            result["warnings"].append("the boxes come from the tile plan: they fit only while the bed stands where "
-                                      "the print's end left it")
+            result["warnings"].append(f"the boxes come from the tile plan for a {plan.get('printer_model')}: they fit "
+                                      "only that printer, while its bed stands where the print's end left it")
             result["warnings"].extend(f"tile {label} is not in the camera's view, so the photo did not test it"
                                       for label in out)
         result["ambient_share"] = round(share, 2) if share is not None else None
         result["strict"] = strict
         touch = None
         if str(touch_pick).strip():
-            touch = next((k for k in quads if _same(k, touch_pick)), None)
+            known = [*quads, *out]  # a fingertip can pick a tile the camera does not see
+            touch = next((k for k in known if _same(k, touch_pick)), None)
             if touch is None:
-                return {"error": f"touch_pick '{touch_pick}' is not one of the tiles: {', '.join(quads)}"}
+                return {"error": f"touch_pick '{touch_pick}' is not one of the tiles: {', '.join(known)}"}
         pick = touch if touch is not None else result["leads"]
         ratio = tile_scores.new_ratio(old_ratio, pick) if old_ratio and pick is not None else None
     except ValueError as exc:
@@ -353,6 +362,6 @@ def _plan(name: str) -> dict:
     if not isinstance(plan, dict) or not all(isinstance(plan.get(k), (int, float)) and plan[k] > 0
                                              for k in ("nozzle_mm", "line_mm", "xy_scale")):
         raise ValueError(f"'{name}' is not a tile plan from build_flow_rate_tiles")
-    if not isinstance(plan.get("camera"), dict) or "boxes" not in plan["camera"]:
+    if not isinstance(plan.get("camera"), dict) or not {"boxes", "picture"} <= set(plan["camera"]):
         raise ValueError("that tile plan has no camera view for its printer: give the boxes yourself")
     return plan

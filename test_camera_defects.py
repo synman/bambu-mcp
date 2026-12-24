@@ -1704,6 +1704,25 @@ def test_stall_count_is_zero_when_not_running_and_restarts_on_resume():
         assert mon.layer_stall_minutes() == 0.0, "a long pause must not read as a stall on resume"
 
 
+def test_a_full_analysis_stores_the_stall_count_and_the_telemetry_age():
+    """The full path, run and read back: not the stage-gated one and not a look at the source text."""
+    name = "camdef-stall-full"
+    state, job, mon = _stall_monitor(name)
+    with _env(state, job, jpeg=_jpeg(top=120)):
+        try:
+            mon.on_update()
+            for stale, stall in ((0, 12.0), (job_monitor.TELEMETRY_STALE_S + 1, None)):
+                now = job_monitor.time.monotonic()
+                mon._layer_since, mon._last_update_time = now - 12 * 60, now - stale
+                mon._run_analyze(state)
+                stored = mon.get_latest_result()
+                assert stored is not None and not stored.get("stage_gated"), "the full analysis stored nothing"
+                assert stored["layer_stall_minutes"] == stall, (stale, stored["layer_stall_minutes"])
+                assert stale <= stored["telemetry_age_s"] < stale + 60, (stale, stored["telemetry_age_s"])
+        finally:
+            job_analyzer._references.pop(name, None)
+
+
 def test_stall_count_is_in_the_health_file_and_the_progress_tool():
     import tools.state as state_tool
     state, job, mon = _stall_monitor("camdef-stall-file")

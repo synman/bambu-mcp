@@ -80,8 +80,8 @@ The photo may be turned. If a label stays unreadable, ask. Never guess it.
 `judge_flow_tiles(photo, {"-5": [674, 333, 1334, 663], "0": [...]}, nozzle_mm=0.4, touch_pick="", old_ratio=0.98, filament="black PLA")`
 
 Pass the real `nozzle_mm`: it sets how wide a printed line is, and so whether the photo is sharp and large enough.
-Tiles from `build_flow_rate_tiles` print their top lines 1.2 times the nozzle wide, not the usual 1.05: pass that width as
-`line_mm`. For a `capture_photo` picture, pass the tile plan's file name as `tiles` instead of boxes: nozzle, line width and
+Tiles from `build_flow_rate_tiles` print their top lines 1.2 times the nozzle wide, not the usual 1.05: pass the build's
+`line_mm` divided by its `xy_scale` as `line_mm`. For a `capture_photo` picture, pass the tile plan's file name as `tiles` instead of boxes: nozzle, line width and
 outlines then come from the plan.
 
 ### The grade
@@ -167,6 +167,7 @@ Keep the message short: the pick or the set it is between, whether a finger conf
 | not a tile plan from build_flow_rate_tiles | pass the `plan` name the build returned |
 | fit only a capture_photo picture | a plan's outlines are for the printer's camera: draw boxes for any other photo |
 | no camera view for its printer | the server has no lens fit for that printer: draw the boxes yourself |
+| tile plan's boxes are for a ... camera picture | the plan is for another printer's camera: pass the right plan, or draw the boxes yourself |
 
 ## How far to trust it
 

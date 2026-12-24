@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 1.12.0** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 1.12.1** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)

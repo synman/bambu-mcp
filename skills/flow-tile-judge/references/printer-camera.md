@@ -13,11 +13,12 @@ needs a lens fit for the project's printer model, and the server has one for the
 
 | Field | Meaning |
 |---|---|
-| `placed` | true when the tiles were moved. False means no lens fit for this printer model, or `place="grid"` |
+| `placed` | true when the tiles were moved. False means no lens fit for this printer model, `place="grid"`, or tiles too big to all fit where the camera sees. When `camera` is not null there is a lens fit |
 | `camera.line_px` | pixels from one printed line to the next, per tile, counted across the lines |
 | `camera.min_line_px` | the worst tile's `line_px` |
 | `camera.resolved` | false when `min_line_px` is under 2: the lines are finer than the picture can hold, so plan on a phone photo or a fingertip |
 | `camera.boxes` | each tile's outline in the photo, so no box needs drawing |
+| `camera.picture` | the photo size those outlines are for. A photo of another size is refused |
 | `camera.bed_z` | the bed height those outlines are for: where the print's own end leaves the bed |
 | `camera.out_of_view` | tiles the camera cannot see at all |
 | `plan` | the tile plan file, `mat.flow_tiles.json`. Pass its name to `judge_flow_tiles` as `tiles` |
@@ -29,21 +30,24 @@ On the H2D with a 0.6 mm nozzle the lens fit gives the worst tile 3.0 pixels per
 
 1. Wait for the print to end. Nothing may move. Leave the bed where the print left it: the plan's outlines fit only there.
 2. `capture_photo(name, ambient_check=True, user_permission=True)`. It takes one picture with the chamber light off, then three
-   bursts with it on, and puts the light back as it was. Switching the light is a printer write, so get the user's go-ahead first.
+   bursts with it on, and puts the light back as it was. The printer reports only its first light node, so every node ends as
+   `chamber_light` was: if you had lit one node alone, set it again after. Switching the light is a printer write, so get the
+   user's go-ahead first.
 3. Read its answer before you judge:
 
 | Field | Do |
 |---|---|
+| `ambient_share` null, with a `warning` | the two pictures could not be compared. Capture again |
 | `ambient_share` over 0.25, with a `warning` | other light, such as daylight through the door, is on the plate. Shade the printer or wait for dark, then capture again |
 | `still` false | a frame was dropped because something moved or the light changed. Capture again |
 | `chamber_light_on` false, with a `warning` | only without `ambient_check`: the photo was taken in the dark and does not score |
-| `repeats` | the repeat pictures, one per burst. `judge_flow_tiles` finds them by itself |
+| `repeats` | the repeat pictures, one per burst, each from its own stretch of time. `judge_flow_tiles` finds them by itself |
 
 4. `judge_flow_tiles(photo, tiles="mat.flow_tiles.json")`, with the capture's `photo` and the build's `plan`. The nozzle, the line
    width and the outlines come from the plan.
 
-With no plan, give four corners per tile, since the tiles look tilted from here, and pass the real `line_mm`: the tile builder
-prints its top lines 1.2 times the nozzle wide.
+With no plan, give four corners per tile, since the tiles look tilted from here, and pass the build's `line_mm` divided by its
+`xy_scale`: the tile builder prints its top lines 1.2 times the nozzle wide, and grows the tiles for a wide nozzle.
 
 ## What the answer means
 

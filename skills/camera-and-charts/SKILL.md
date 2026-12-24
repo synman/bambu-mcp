@@ -97,7 +97,8 @@ fetch opens a new camera connection (15 s timeout for RTSPS, 30 s for TCP-TLS).
 1. Read `get_chamber_light(name)`. It is `{"on": bool}` from the first light node only, and `false` also means no
    report has arrived yet.
 2. To change it: `set_chamber_light(name, on, user_permission=True)` with the user's go-ahead. It switches all the
-   chamber light nodes together. A read straight after can still show the old value.
+   chamber light nodes together, or one alone with `node=`. After one alone, put all back with `node` empty. A read straight
+   after can still show the old value.
 3. After a light change wait at least 6 seconds, then take a still and throw it away. The camera's exposure is still
    adjusting.
 4. Take the still you keep, then put the light back if you changed it.

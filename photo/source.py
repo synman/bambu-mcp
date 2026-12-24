@@ -33,6 +33,7 @@ DARK_FRAMES = 4
 FACTS_KEY = "bambu_mcp"
 TIME_LIMIT_S = 40   # a client may give up on a tool call after 60
 PAIR_TIME_LIMIT_S = 50  # one dark and one lit burst together; a client may give up on a tool call after 60
+SAME_WAIT_S = 0.2   # a camera that sends one picture twice is asked again after this
 MAX_PIXELS = 100_000_000
 
 
@@ -114,21 +115,27 @@ def _save(mean, path, facts_):
 def capture(printer, frames, bursts=1, facts=None, stop=None):
     """Average a burst from the printer's camera into one low-noise picture on this server.
 
-    `stop` is the monotonic time to stop taking frames at; None means TIME_LIMIT_S from now.
+    `stop` is the monotonic time to stop taking frames at; None means TIME_LIMIT_S from now. A slow camera hands out
+    one picture again until it has a new one: such a copy is no new frame, so it is skipped.
     """
     from tools.camera import get_snapshot
-    shots = []
+    shots, last = [], None
     if stop is None:
         stop = time.monotonic() + TIME_LIMIT_S
-    for i in range(frames * bursts + 1):
+    while len(shots) < frames * bursts:
         got = get_snapshot(printer, resolution="native", quality=85)
         if got.get("error"):
             return got
-        img = Image.open(io.BytesIO(base64.b64decode(got["data_uri"].split(",", 1)[1]))).convert("RGB")
-        if i:  # the camera is still adjusting on the first frame
-            shots.append(img)
-        if time.monotonic() > stop and shots:
+        same = got["data_uri"] == last
+        if same:
+            time.sleep(SAME_WAIT_S)
+        elif last is not None:  # the camera is still adjusting on the first frame
+            shots.append(Image.open(io.BytesIO(base64.b64decode(got["data_uri"].split(",", 1)[1]))).convert("RGB"))
+        last = got["data_uri"]
+        if time.monotonic() > stop and (shots or same):
             break
+    if not shots:
+        return {"error": "the camera sent the same picture every time: its stream is stuck, try again"}
     if len({s.size for s in shots}) != 1:
         return {"error": "the camera changed its picture size during the burst, try again"}
     kept = still(shots)
@@ -138,9 +145,8 @@ def capture(printer, frames, bursts=1, facts=None, stop=None):
     base.update(facts or {})
     repeats = []
     if bursts > 1:
-        for k in range(bursts):
-            group = kept[k::bursts]  # kept frame number p goes to group p % bursts
-            if not group:
+        for k, group in enumerate(np.array_split(kept, bursts)):  # each repeat is its own stretch of time
+            if not len(group):
                 continue
             name = f"photo_{safe}-r{k + 1}_{stamp}_{tag}.png"
             _save(_mean(shots, group), public_url.GENERATED_DIR / name, {**base, "frames_averaged": len(group)})
@@ -158,21 +164,21 @@ def capture(printer, frames, bursts=1, facts=None, stop=None):
 def lit_and_dark(printer, frames, bursts, switch, was_on, facts=None, sleep=time.sleep):
     """One dark picture with the light off, then the lit pictures; the light ends as it was.
 
-    `switch(on)` switches the light. `was_on` is True, False or None (not known).
+    `switch(on)` switches the light. `was_on` is True, False or None (not known). The printer reports one light node
+    and `switch` sets them all, so "as it was" is what that one node read.
     """
     target = was_on is not False  # the light state this function leaves
     stop = time.monotonic() + PAIR_TIME_LIMIT_S  # one clock for both bursts
-    last = None    # the last value handed to switch
-    returned = 0   # switch calls that returned
+    tried, now = False, None  # was the light touched at all, and what it is; None after a switch that failed
 
     def set_light(on):
-        nonlocal last, returned
-        last = on
+        nonlocal tried, now
+        tried, now = True, None  # a switch that raises may still have reached the printer
         switch(on)
-        returned += 1
+        now = on
 
     def put_back():
-        if returned and last != target:
+        if tried and now != target:
             set_light(target)
 
     try:
@@ -194,5 +200,8 @@ def lit_and_dark(printer, frames, bursts, switch, was_on, facts=None, sleep=time
             set_light(False)
         return {**lit, "dark_photo": dark["photo"]}
     except BaseException:
-        put_back()
+        try:
+            put_back()
+        except Exception as exc:
+            log.error("lit_and_dark: the light could not be put back: %s", type(exc).__name__)
         raise

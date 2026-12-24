@@ -133,7 +133,7 @@ def test_the_error_words_are_the_ones_raised():
     code = " ".join(inspect.getsource(m) for m in (source, std, tiles, tool))
     for words in ("no file named", "is not a picture this server can read", "is not inside the", "do not go around the face", "is not one of the tiles",
                   "taken with the chamber light off", "is not a tile plan from build_flow_rate_tiles", "fit only a capture_photo picture",
-                  "no camera view for its printer"):
+                  "no camera view for its printer", "tile plan's boxes are for a"):
         assert words in code, words
         assert words.removeprefix("is ") in _flat(MAIN), words
 
@@ -167,6 +167,9 @@ def test_the_camera_page_states_the_capture_and_judge_rules_the_code_keeps():
     for key in ('"repeats"', '"still"', '"dark_photo"', '"ambient_share"'):
         assert key in tool.capture_photo.__doc__, key
     assert "puts the light back as it was" in text and "light ends as it was" in source.lit_and_dark.__doc__
+    assert "every node ends as `chamber_light` was" in text and "leaves them all as ``chamber_light`` was" in tool.capture_photo.__doc__
+    assert "`ambient_share` null" in text and '"ambient_share": None' in inspect.getsource(tool.capture_photo)
+    assert "each from its own stretch of time" in text and "array_split" in inspect.getsource(source.capture)
 
 
 def test_a_tile_is_open_only_when_every_repeat_says_so():
@@ -182,7 +185,7 @@ def test_a_tile_is_open_only_when_every_repeat_says_so():
 def test_the_camera_page_names_the_plan_fields_the_build_returns():
     text = _flat(CAMERA)
     code = inspect.getsource(print_tuning._camera_view) + inspect.getsource(print_tuning.build_flow_rate_tiles)
-    for field in ("line_px", "min_line_px", "resolved", "boxes", "bed_z", "out_of_view"):
+    for field in ("line_px", "min_line_px", "resolved", "boxes", "picture", "bed_z", "out_of_view"):
         assert f"`camera.{field}`" in text and f'"{field}"' in code, field
     assert "`placed`" in text and "`plan`" in text and '"plan"' in code
     assert "`mat.flow_tiles.json`" in text and "`mat.flow_tiles.json`" in _flat(MAIN) and '.flow_tiles.json"' in code
@@ -191,6 +194,10 @@ def test_the_camera_page_names_the_plan_fields_the_build_returns():
     assert f"`min_line_px` is under {plate_view.RESOLVES_PX:g}" in text
     for page in (text, _flat(MAIN)):
         assert "1.2 times the nozzle wide" in page
+        assert "`line_mm` divided by its `xy_scale`" in page
+    assert 'plan["line_mm"] / plan["xy_scale"]' in inspect.getsource(tool.judge_flow_tiles)
+    assert "divided by the build's ``xy_scale``" in tool.judge_flow_tiles.__doc__
+    assert "tiles too big to all fit" in text
     assert "nozzle_mm * 1.2" in inspect.getsource(tower_build.flow_tiles)
     assert f"not the usual {std.LINE_PER_NOZZLE:g}" in _flat(MAIN)
 

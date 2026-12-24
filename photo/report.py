@@ -91,7 +91,7 @@ def _headline(result, touch):
     untested = f" The photo could not score {names(result['left_out'])}." if result["left_out"] else ""
     if touch is not None:
         head = f"Tile {signed(touch)} wins"
-        if touch in result["left_out"]:
+        if touch in result["left_out"] or touch not in result["tiles"]:
             return head, "The fingertip decided. The photo could not score that tile."
         if result["grade"] == "refused":
             return head, "The fingertip decided. The photo was refused."

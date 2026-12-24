@@ -1,4 +1,4 @@
-"""The capture, judge and tile-plan wiring: bursts, the light check, repeats, the camera view and the plan file.
+"""The capture and judge wiring: bursts, the light check and repeats. The tile plan has test_flow_camera_plan.py.
 
 The fake camera returns real pictures with a little noise per frame, and the real tools capture, judge and build
 from them. Nothing touches a printer or the network.
@@ -21,21 +21,14 @@ from PIL import Image  # noqa: E402
 
 import api_server  # noqa: E402
 import public_url  # noqa: E402
-import test_tower_build as fixtures  # noqa: E402
-from camera import plate_view  # noqa: E402
 from photo import source, standard as std, tiles as T  # noqa: E402
-from tools import calibration_photos as tool, print_tuning as tuning  # noqa: E402
+from tools import calibration_photos as tool  # noqa: E402
 import tools.camera as cam  # noqa: E402
 
-H2D = {
-    "printer_model": "Bambu Lab H2D",
-    "printable_area": ["0x0", "350x0", "350x320", "0x320"],
-    "extruder_printable_area": ["25x0,325x0,325x320,25x320"],
-}
 BED = np.full((1080, 1680, 3), 180, np.float32)  # a plain grey bed, the size of the H2D chamber camera
 
 
-def face(open_, line_px=9.0, light=0.35, seam=0.05, seed=0):
+def face(open_, line_px=6.0, light=0.35, seam=0.05, seed=0):
     """A 40 x 20 mm tile face with 45 degree lines. `open_` is the share of each line pitch that is a dark seam."""
     wide, high = (round(line_px * mm / (0.4 * std.LINE_PER_NOZZLE)) for mm in std.FACE_MM)
     y, x = np.mgrid[0:high, 0:wide]
@@ -113,17 +106,17 @@ class FakeCamera:
 
     def __init__(self, base, printer=None, dark=1.0, seed=0):
         self.base, self.printer, self.dark = base, printer, dark
-        self.rng = np.random.default_rng(seed)
+        self.noise = np.random.default_rng(seed).normal(0, 1.0, base.shape)
         self.calls = 0
 
     def __call__(self, name, resolution="native", quality=85):
         self.calls += 1
-        frame = self.base + self.rng.normal(0, 1.0, self.base.shape)
+        frame = self.base + np.roll(self.noise, 7 * self.calls, axis=0)[:len(self.base)]  # other noise in every frame
         if self.printer is not None and not self.printer.light_state:
             frame = frame * self.dark
         buf = io.BytesIO()
-        Image.fromarray(np.clip(frame, 0, 255).round().astype("uint8")).save(buf, "PNG")
-        return {"data_uri": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()}
+        Image.fromarray(np.clip(frame, 0, 255).round().astype("uint8")).save(buf, "BMP")  # quick to write
+        return {"data_uri": "data:image/bmp;base64," + base64.b64encode(buf.getvalue()).decode()}
 
 
 class _rig:
@@ -145,19 +138,6 @@ class _rig:
 
 def _row(result, name):
     return next(c for c in result["checks"] if c["check"] == name)
-
-
-def _write_inputs(d, **extra):
-    (d.up / "mat.3mf").write_bytes(fixtures._base(**(H2D | extra)))
-    (d.up / "pass1.3mf").write_bytes(fixtures._model())
-
-
-def _numbers_are_plain(value) -> bool:
-    if isinstance(value, dict):
-        return all(_numbers_are_plain(v) for v in value.values())
-    if isinstance(value, list):
-        return all(_numbers_are_plain(v) for v in value)
-    return type(value) in (int, float, bool, str, type(None))
 
 
 # capture_photo
@@ -239,7 +219,24 @@ def test_a_light_that_cannot_be_switched_is_reported_and_nothing_raises():
     printer = StuckPrinter(on=True)
     with _dirs(), _rig(FakeCamera(PLATE, printer), printer):
         r = tool.capture_photo("P/1", 2, 1, ambient_check=True, user_permission=True)
-    assert "may be off" in r.get("error", "") and "set_chamber_light" in r["error"], r
+    assert "may not be as it was" in r.get("error", "") and "set_chamber_light" in r["error"], r
+
+
+def test_pictures_that_cannot_be_compared_keep_the_photo_and_say_the_light_was_not_measured():
+    printer = FakePrinter(on=True)
+    camera = FakeCamera(PLATE, printer, dark=0.2)
+
+    def snap(name, **kw):  # the camera sends a smaller picture while the light is off
+        camera.base = PLATE if printer.light_state else PLATE[:-32]
+        return camera(name, **kw)
+
+    with _dirs(), _rig(snap, printer):
+        r = tool.capture_photo("P/1", 2, 2, ambient_check=True, user_permission=True)
+        assert "error" not in r and r["ambient_share"] is None and len(r["repeats"]) == 2, r
+        assert "not measured" in r["warning"] and "not the same size" in r["warning"], r["warning"]
+        assert source.find(r["photo"]).is_file() and printer.light_state is True, printer.sets
+        judged = tool.judge_flow_tiles(r["photo"], PLATE_BOXES, 0.4)
+    assert judged["strict"] == std.AMBIENT_INFLATES and judged["ambient_share"] is None, judged
 
 
 # judge_flow_tiles
@@ -334,110 +331,6 @@ def test_line_mm_reaches_the_scoring():
         assert abs(got - 2 * once) <= 0.2, (label, got, once)
 
 
-# build_flow_rate_tiles and the plan
-
-
-def test_camera_placement_writes_the_3mf_and_a_plan_with_the_camera_view():
-    with _dirs() as d:
-        _write_inputs(d)
-        r = tuning.build_flow_rate_tiles("mat.3mf", "pass1.3mf", 0.6, 7)
-        assert "error" not in r, r
-        assert r["placed"] is True, r
-        assert (d.up / r["file"]).is_file() and r["plan"] == "mat.flow_tiles.json", r
-        plan = json.loads((d.up / r["plan"]).read_text())
-    assert plan["nozzle_mm"] == 0.6 and plan["line_mm"] == r["line_mm"] and plan["xy_scale"] == r["xy_scale"]
-    assert plan["tiles"] == r["tiles"] and plan["camera"] == r["camera"], plan
-    cam_block = r["camera"]
-    labels = [t["label"] for t in r["tiles"]]
-    assert set(cam_block["boxes"]) == set(labels) and set(cam_block["line_px"]) == set(labels), cam_block
-    assert all(len(box) == 4 and all(len(p) == 2 for p in box) for box in cam_block["boxes"].values()), cam_block
-    assert cam_block["min_line_px"] == min(cam_block["line_px"].values()), cam_block
-    view = plate_view.view("Bambu Lab H2D")
-    assert cam_block["bed_z"] == round(view.end_gap(r["height"]), 2), cam_block
-    assert _numbers_are_plain(cam_block), cam_block
-
-
-def test_grid_placement_keeps_the_centred_block_and_still_gives_the_camera_view():
-    with _dirs() as d:
-        _write_inputs(d)
-        r = tuning.build_flow_rate_tiles("mat.3mf", "pass1.3mf", 0.6, 7, "grid")
-    assert "error" not in r, r
-    assert r["placed"] is False and r["camera"] is not None, r
-    centred = fixtures.tb.flow_tiles(fixtures._base(**H2D), fixtures._model(), 0.6, 7)[1]
-    assert r["tiles"] == centred["tiles"], r["tiles"]
-
-
-def test_a_printer_model_with_no_lens_fit_has_no_camera_view():
-    with _dirs() as d:
-        _write_inputs(d, printer_model="Bambu Lab A1")
-        r = tuning.build_flow_rate_tiles("mat.3mf", "pass1.3mf", 0.6, 7)
-        assert "error" not in r and r["camera"] is None and r["placed"] is False, r
-        assert json.loads((d.up / r["plan"]).read_text())["camera"] is None
-
-
-def test_a_place_other_than_camera_or_grid_is_refused_and_writes_nothing():
-    with _dirs() as d:
-        _write_inputs(d)
-        r = tuning.build_flow_rate_tiles("mat.3mf", "pass1.3mf", 0.6, 7, "other")
-        assert r == {"error": 'place is "camera" or "grid"'}, r
-        assert sorted(p.name for p in d.up.iterdir()) == ["mat.3mf", "pass1.3mf"]
-
-
-def test_an_existing_plan_name_is_refused_and_the_3mf_of_that_call_is_removed():
-    with _dirs() as d:
-        _write_inputs(d)
-        (d.up / "mat.flow_tiles.json").write_text("{}")
-        r = tuning.build_flow_rate_tiles("mat.3mf", "pass1.3mf", 0.6, 7)
-        assert "already exists" in r.get("error", ""), r
-        assert not (d.up / "mat.flow_tiles.3mf").exists()
-
-
-# judge_flow_tiles with a plan
-
-
-def test_a_plan_judges_the_printers_photo_with_its_own_boxes_minus_the_out_of_view_ones():
-    printer = FakePrinter(on=True)
-    with _dirs() as d, _rig(FakeCamera(BED, printer), printer):
-        _write_inputs(d)
-        built = tuning.build_flow_rate_tiles("mat.3mf", "pass1.3mf", 0.6, 7)
-        shot = tool.capture_photo("P/1", 2, 1)
-        plan = json.loads((d.up / built["plan"]).read_text())
-        out = plan["camera"]["out_of_view"]
-        boxes = {k: v for k, v in plan["camera"]["boxes"].items() if k not in out}
-        via_plan = tool.judge_flow_tiles(shot["photo"], built["plan"])
-        direct = tool.judge_flow_tiles(shot["photo"], boxes, plan["nozzle_mm"],
-                                       line_mm=plan["line_mm"] / plan["xy_scale"])
-    assert "error" not in via_plan, via_plan
-    assert set(via_plan["tiles"]) == set(boxes), (sorted(via_plan["tiles"]), sorted(boxes))
-    assert via_plan["grade"] == direct["grade"] and via_plan["tiles"] == direct["tiles"], (via_plan, direct)
-    assert any("the boxes come from the tile plan" in w for w in via_plan["warnings"]), via_plan["warnings"]
-
-
-def test_a_label_listed_out_of_view_is_not_scored_and_says_so():
-    printer = FakePrinter(on=True)
-    with _dirs() as d, _rig(FakeCamera(BED, printer), printer):
-        _write_inputs(d)
-        built = tuning.build_flow_rate_tiles("mat.3mf", "pass1.3mf", 0.6, 7)
-        shot = tool.capture_photo("P/1", 2, 1)
-        plan = json.loads((d.up / built["plan"]).read_text())
-        victim = sorted(plan["camera"]["boxes"], key=float)[0]
-        plan["camera"]["out_of_view"] = plan["camera"]["out_of_view"] + [victim]
-        (d.up / "copy.json").write_text(json.dumps(plan))
-        r = tool.judge_flow_tiles(shot["photo"], "copy.json")
-    assert "error" not in r, r
-    assert victim not in r["tiles"], sorted(r["tiles"])
-    assert any(f"tile {victim} is not in the camera's view" in w for w in r["warnings"]), r["warnings"]
-
-
-def test_a_plan_given_with_an_uploaded_picture_is_refused():
-    with _dirs() as d:
-        _write_inputs(d)
-        PLATE_IMG.save(d.up / "upload.png")
-        built = tuning.build_flow_rate_tiles("mat.3mf", "pass1.3mf", 0.6, 7)
-        r = tool.judge_flow_tiles("upload.png", built["plan"])
-    assert "fit only a capture_photo picture" in r.get("error", ""), r
-
-
 def test_a_tiles_file_that_is_not_a_plan_is_refused_with_its_reason():
     with _dirs() as d:
         PLATE_IMG.save(d.up / "upload.png")
@@ -445,41 +338,13 @@ def test_a_tiles_file_that_is_not_a_plan_is_refused_with_its_reason():
         (d.up / "list.json").write_text("[1, 2]")
         (d.up / "noline.json").write_text(json.dumps({"nozzle_mm": 0.6, "xy_scale": 1.0, "camera": {"boxes": {}}}))
         (d.up / "nocam.json").write_text(json.dumps({"nozzle_mm": 0.6, "line_mm": 0.6, "xy_scale": 1.0, "camera": None}))
+        (d.up / "nosize.json").write_text(json.dumps({"nozzle_mm": 0.6, "line_mm": 0.6, "xy_scale": 1.0, "camera": {"boxes": {}}}))
         for name in ("notjson.3mf", "list.json", "noline.json"):
             r = tool.judge_flow_tiles("upload.png", name)
             assert "is not a tile plan from build_flow_rate_tiles" in r.get("error", ""), (name, r)
-        r = tool.judge_flow_tiles("upload.png", "nocam.json")
-        assert "has no camera view for its printer" in r.get("error", ""), r
-
-
-def test_the_camera_view_reads_each_line_width_at_the_middle_of_the_face_not_of_the_tile():
-    view = plate_view.view("Bambu Lab H2D")
-    face_ = [[49.0, 97.0], [89.0, 97.0], [89.0, 117.0], [49.0, 117.0]]   # the tab makes the tile's own middle y 112
-    info = {"height": 2.1, "line_mm": 0.72, "line_angle": 45,
-            "tiles": [{"label": "0", "x": 69.0, "y": 112.0, "face": face_}]}
-    got = tuning._camera_view(view, info)
-    gap = view.end_gap(2.1)
-    assert got["line_px"]["0"] == round(view.line_px(69.0, 107.0, 0.72, 45, 2.1, gap), 2), got
-    assert got["line_px"]["0"] != round(view.line_px(69.0, 112.0, 0.72, 45, 2.1, gap), 2), got
-    assert got["boxes"]["0"] == view.box(face_, 2.1, gap) and got["bed_z"] == round(gap, 2), got
-    assert got["out_of_view"] == [] and got["min_line_px"] == got["line_px"]["0"], got
-
-
-def test_the_camera_view_says_when_its_worst_tile_has_too_few_pixels_per_line():
-    view = plate_view.view("Bambu Lab H2D")
-    face_ = [[49.0, 97.0], [89.0, 97.0], [89.0, 117.0], [49.0, 117.0]]
-    tile = {"label": "0", "x": 69.0, "y": 112.0, "face": face_}
-    far = {"label": "5", "x": 300.0, "y": 300.0, "face": [[280.0, 285.0], [320.0, 285.0], [320.0, 305.0], [280.0, 305.0]]}
-    wide = tuning._camera_view(view, {"height": 2.1, "line_mm": 0.72, "line_angle": 45, "tiles": [tile]})
-    assert wide["min_line_px"] >= plate_view.RESOLVES_PX and wide["resolved"] is True, wide
-    thin = tuning._camera_view(view, {"height": 2.1, "line_mm": 0.24, "line_angle": 45, "tiles": [tile]})
-    assert thin["min_line_px"] < plate_view.RESOLVES_PX and thin["resolved"] is False, thin
-    both = tuning._camera_view(view, {"height": 2.1, "line_mm": 0.72, "line_angle": 45, "tiles": [tile, far]})
-    assert both["min_line_px"] == both["line_px"]["5"] < both["line_px"]["0"], both
-    edge = dict(tile, label="9")
-    at_two = 0.72 * plate_view.RESOLVES_PX / view.line_px(69.0, 107.0, 0.72, 45, 2.1, view.end_gap(2.1))
-    exact = tuning._camera_view(view, {"height": 2.1, "line_mm": at_two, "line_angle": 45, "tiles": [edge]})
-    assert exact["min_line_px"] == plate_view.RESOLVES_PX and exact["resolved"] is True, exact
+        for name in ("nocam.json", "nosize.json"):
+            r = tool.judge_flow_tiles("upload.png", name)
+            assert "has no camera view for its printer" in r.get("error", ""), (name, r)
 
 
 def test_the_texts_of_the_tools_changed_here_fit_what_a_client_shows():
@@ -518,13 +383,6 @@ def _strict_lists():
     """(more_open at strict 1, more_open at strict 3) of the flip picture, computed from the tile scores directly."""
     return (T.analyse(FLIP_IMG, FLIP_BOXES, 0.4, FLIP_LINE, 1.0)[0]["more_open"],
             T.analyse(FLIP_IMG, FLIP_BOXES, 0.4, FLIP_LINE, std.AMBIENT_INFLATES)[0]["more_open"])
-
-
-def _planned_printer_setup(d, nozzle):
-    """Writes the inputs, builds the tile plan at this nozzle, and returns (plan name, plan dict)."""
-    _write_inputs(d)
-    built = tuning.build_flow_rate_tiles("mat.3mf", "pass1.3mf", nozzle, 7)
-    return built["plan"], json.loads((d.up / built["plan"]).read_text())
 
 
 def test_the_capture_share_is_the_measured_share_of_the_two_saved_pictures():
@@ -595,72 +453,6 @@ def test_other_light_is_measured_on_the_tiles_and_not_on_the_bright_surround():
     assert expected <= std.AMBIENT_MAX, expected
     assert r["ambient_share"] == round(expected, 2), (r["ambient_share"], expected)
     assert _row(r, "other light")["ok"] is True and r["strict"] == 1.0, (r["checks"], r["strict"])
-
-
-def test_the_plans_nozzle_is_the_one_scored_so_an_out_of_range_plan_nozzle_is_refused():
-    printer = FakePrinter(on=True)
-    with _dirs() as d, _rig(FakeCamera(BED, printer), printer):
-        name, plan = _planned_printer_setup(d, 0.6)
-        shot = _picture("shot", BED, {})
-        plan["nozzle_mm"] = 1.5
-        (d.up / "copy.json").write_text(json.dumps(plan))
-        r = tool.judge_flow_tiles(shot, "copy.json")
-    assert "nozzle_mm is the nozzle diameter" in r.get("error", ""), r
-
-
-def test_the_plans_line_width_is_divided_by_its_xy_scale_before_scoring():
-    with _dirs() as d:
-        name, plan = _planned_printer_setup(d, 0.8)
-        assert plan["xy_scale"] > 1.2, plan["xy_scale"]
-        shot = _picture("shot", BED, {})
-        boxes = {k: v for k, v in plan["camera"]["boxes"].items() if k not in plan["camera"]["out_of_view"]}
-        via_plan = tool.judge_flow_tiles(shot, name)
-        direct = tool.judge_flow_tiles(shot, boxes, plan["nozzle_mm"], line_mm=plan["line_mm"] / plan["xy_scale"])
-    assert set(via_plan["tiles"]) == set(boxes) and via_plan["tiles"] == direct["tiles"], (via_plan["tiles"], direct["tiles"])
-
-
-def test_an_explicit_line_mm_beats_the_plans_width_for_the_scoring():
-    with _dirs() as d:
-        name, plan = _planned_printer_setup(d, 0.8)
-        shot = _picture("shot", BED, {})
-        default = tool.judge_flow_tiles(shot, name)
-        explicit = tool.judge_flow_tiles(shot, name, line_mm=plan["line_mm"] / plan["xy_scale"] / 2)
-    assert default["tiles"], default
-    for label in default["tiles"]:
-        assert abs(2 * explicit["tiles"][label]["line_px"] - default["tiles"][label]["line_px"]) <= 0.25, (
-            label, explicit["tiles"][label], default["tiles"][label])
-
-
-def test_a_plan_with_a_zero_or_negative_nozzle_width_or_scale_is_refused_as_not_a_plan():
-    with _dirs() as d:
-        name, plan = _planned_printer_setup(d, 0.6)
-        PLATE_IMG.save(d.up / "upload.png")
-        for key in ("nozzle_mm", "line_mm", "xy_scale"):
-            for bad in (0, -0.5):
-                (d.up / "bad.json").write_text(json.dumps(plan | {key: bad}))
-                r = tool.judge_flow_tiles("upload.png", "bad.json")
-                assert "is not a tile plan from build_flow_rate_tiles" in r.get("error", ""), (key, bad, r)
-
-
-def test_the_plan_file_keeps_the_builds_own_xy_scale_for_a_larger_nozzle():
-    with _dirs() as d:
-        _write_inputs(d)
-        r = tuning.build_flow_rate_tiles("mat.3mf", "pass1.3mf", 0.8, 7)
-        plan = json.loads((d.up / r["plan"]).read_text())
-    assert r["xy_scale"] > 1.2 and plan["xy_scale"] == r["xy_scale"], (plan["xy_scale"], r["xy_scale"])
-
-
-def test_the_camera_view_projects_boxes_at_the_tile_height_and_reads_lines_at_the_plan_angle():
-    view = plate_view.view("Bambu Lab H2D")
-    face_ = [[49.0, 97.0], [89.0, 97.0], [89.0, 117.0], [49.0, 117.0]]
-    info = {"height": 2.1, "line_mm": 0.72, "line_angle": 20, "tiles": [{"label": "0", "x": 69.0, "y": 112.0, "face": face_}]}
-    got = tuning._camera_view(view, info)
-    gap = view.end_gap(2.1)
-    assert got["boxes"]["0"] == view.box(face_, 2.1, gap), got["boxes"]
-    assert got["boxes"]["0"] != view.box(face_, 0.0, gap), "the box must move with the tile's height"
-    assert got["line_px"]["0"] == round(view.line_px(69.0, 107.0, 0.72, 20, 2.1, gap), 2), got["line_px"]
-    assert got["line_px"]["0"] != round(view.line_px(69.0, 107.0, 0.72, 135, 2.1, gap), 2), "135 degrees must differ"
-
 
 
 if __name__ == "__main__":

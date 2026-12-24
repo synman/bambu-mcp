@@ -28,9 +28,11 @@ def grey(value, size=(64, 48)):
     return Image.new("RGB", size, (value,) * 3)
 
 
-def encoded(img):
-    buf = io.BytesIO()
-    img.save(buf, "PNG")
+def encoded(img, n=0):
+    """One snapshot answer. `n` makes its bytes differ from the last one's, as a live camera's always do."""
+    buf, info = io.BytesIO(), PngInfo()
+    info.add_text("frame", str(n))
+    img.save(buf, "PNG", pnginfo=info)
     return {"data_uri": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()}
 
 
@@ -40,7 +42,7 @@ def camera(make):
 
     def snap(name, resolution, quality):
         count[0] += 1
-        return encoded(make(count[0] - 1))
+        return encoded(make(count[0] - 1), count[0])
     return snap
 
 
@@ -181,9 +183,9 @@ def test_two_frames_that_differ_everywhere_keep_only_the_last():
     assert source.still([grey(0), grey(255)]) == [1]
 
 
-def test_bursts_deal_kept_frames_round_robin_and_each_repeat_averages_its_own():
-    # snapshot 0 is the first frame the camera drops; kept frame p goes to repeat p % 3
-    greys = [250, 100, 103, 106, 102, 105, 104]
+def test_each_repeat_averages_its_own_stretch_of_time():
+    # snapshot 0 is the first frame the camera drops; the kept frames are cut into three runs, in the order taken
+    greys = [250, 100, 102, 104, 106, 101, 103]
     with _dirs(), _fake_camera(camera(lambda n: grey(greys[n]))):
         r = source.capture("My Printer/1", 2, 3)
         assert len(r["repeats"]) == 3 and r["still"] is True, r
@@ -193,9 +195,63 @@ def test_bursts_deal_kept_frames_round_robin_and_each_repeat_averages_its_own():
         assert public_url.generated_file(r["photo"]) is not None
         assert (r["frames_averaged"], r["frames_taken"]) == (6, 6), r
         assert list(np.asarray(source.load(r["photo"]))[5, 5]) == [103] * 3
-        # repeat 1 = frames 100, 102; repeat 2 = 103, 105; repeat 3 = 106, 104
+        # repeat 1 = frames 100, 102; repeat 2 = 104, 106; repeat 3 = 101, 103
         for k, name in enumerate(r["repeats"]):
-            assert list(np.asarray(source.load(name))[5, 5]) == [[101, 104, 105][k]] * 3, (name, k)
+            assert list(np.asarray(source.load(name))[5, 5]) == [[101, 105, 102][k]] * 3, (name, k)
+
+
+class _quick_waits:
+    """No wait between two looks at a slow camera; the clock moves one second per look instead."""
+
+    def __init__(self, clock=None):
+        self.clock, self.waits = clock, 0
+
+    def __enter__(self):
+        import time
+        self.real = time.sleep
+
+        def sleep(seconds):
+            assert seconds == source.SAME_WAIT_S, seconds
+            self.waits += 1
+            if self.clock:
+                self.clock.now += 1.0
+        time.sleep = sleep
+        return self
+
+    def __exit__(self, *exc):
+        import time
+        time.sleep = self.real
+
+
+def test_a_picture_a_slow_camera_sends_again_is_not_a_second_frame():
+    greys = [90, 90, 90, 100, 100, 100, 104, 104, 102, 106]  # each value is one camera picture, sent one to three times
+    with _dirs(), _quick_waits() as waits, _fake_camera(lambda *a, **k: encoded(grey(greys.pop(0)))):
+        r = source.capture("P", 2, 2)
+        assert (r["frames_taken"], r["frames_averaged"], len(r["repeats"])) == (4, 4, 2), r
+        assert waits.waits == 5 and greys == [], (waits.waits, greys)
+        assert [np.asarray(source.load(n))[5, 5, 0] for n in r["repeats"]] == [102, 104], r["repeats"]
+        assert np.asarray(source.load(r["photo"]))[5, 5, 0] == 103
+
+
+def test_a_slow_camera_out_of_time_gives_the_frames_it_had():
+    clock, shown = _clock(0.0), [0]
+
+    def snap(*a, **k):
+        shown[0] += 1
+        return encoded(grey(100), shown[0] // 10)  # a new picture every ten looks
+
+    with _dirs(), clock, _quick_waits(clock), _fake_camera(snap):
+        r = source.capture("P", 8, 3)
+    assert 2 <= r["frames_taken"] <= 6 and r["frames_averaged"] == r["frames_taken"], r
+
+
+def test_a_camera_stuck_on_one_picture_is_an_error_and_not_an_endless_wait():
+    clock = _clock(0.0)
+    with _dirs(), clock, _quick_waits(clock), _fake_camera(lambda *a, **k: encoded(grey(100))):
+        r = source.capture("P", 8, 3)
+        assert "its stream is stuck" in r.get("error", ""), r
+        assert source.TIME_LIMIT_S <= clock.now <= source.TIME_LIMIT_S + 2, clock.now
+        assert list(public_url.GENERATED_DIR.iterdir()) == []
 
 
 def test_facts_round_trip_through_the_png_text_chunk():
@@ -263,15 +319,16 @@ def test_lit_and_dark_keeps_the_light_as_it_was_on_every_path():
             finally:
                 source.capture = real
             tag = f"was_on={was_on} mode={mode}"
-            # (i) never the same value twice in a row
-            assert all(a != b for a, b in zip(switches, switches[1:])), (tag, switches)
-            # (ii) the light ends as it was, unless the switch itself failed; a failed dark capture before any switch
-            # never calls switch
+            # (i) never the same value twice in a row, but for the second try after a switch that failed
+            assert mode == "switch_raises" or all(a != b for a, b in zip(switches, switches[1:])), (tag, switches)
+            # (ii) the light ends as it was; a failed dark capture before any switch never calls switch
             target = was_on is not False
             if was_on is False and mode == "dark_error":
                 assert switches == [], (tag, switches)
-            elif mode != "switch_raises":
+            else:
                 assert switches and switches[-1] == target, (tag, switches)
+            if mode == "switch_raises":  # the second switch failed: exactly one more try, to put the light back
+                assert switches == ([True, False, False] if was_on is False else [False, True, True]), (tag, switches)
             # (iv) a sleep(SETTLE_S) follows each switch that comes before a capture
             for i, e in enumerate(events):
                 if e[0] != "switch":
@@ -285,6 +342,24 @@ def test_lit_and_dark_keeps_the_light_as_it_was_on_every_path():
             # the exceptions propagate; every other path returns
             expected = "raised" if mode in ("capture_raises", "switch_raises") else "returned"
             assert outcome == expected, (tag, outcome)
+
+
+def test_a_first_switch_that_fails_is_put_back_and_its_own_error_is_the_one_raised():
+    for broken in (1, 2):  # how many switch calls fail: the first alone, or the put-back too
+        switches = []
+
+        def switch(on):
+            switches.append(on)
+            if len(switches) <= broken:
+                raise RuntimeError(f"switch {len(switches)} failed")
+
+        with _dirs(), _fake_camera(camera(lambda n: grey(50))):
+            try:
+                source.lit_and_dark("P", 2, 1, switch, True, sleep=lambda s: None)
+                raise AssertionError("the switch error must come out")
+            except RuntimeError as exc:
+                assert str(exc) == "switch 1 failed", (broken, exc)
+        assert switches == [False, True], (broken, switches)
 
 
 def test_lit_and_dark_facts_name_the_dark_picture():

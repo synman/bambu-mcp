@@ -9,6 +9,9 @@ from photo import standard as std
 
 CLOSED_WITHIN = 2.5  # a narrow photo cannot rank tiles whose roughness is within this factor of the lowest
 CLOSED_UNDER = 0.006  # nor any tile smoother than this: a chamber camera reads closed tiles at 0.001 to 0.0057
+# the two warnings that speak for one photo's own verdict: consensus() says them again only when every burst agrees
+NO_TILE_CLOSED = "no tile is closed"
+HIGHEST_FLOW = "is the highest flow in this photo"
 
 
 def labels_ok(tiles):
@@ -71,14 +74,14 @@ def analyse(img, tiles, nozzle_mm, line_mm=0.0, strict=1.0):
         where = (f"The tiles close as flow goes {'up' if way == 'higher' else 'down'} (rank correlation {rho:+.2f}), so test {way} than "
                  f"{max(usable, key=float) if way == 'higher' else min(usable, key=float)}" if way else
                  "This photo does not show which way: have the most and least filled tile found by eye, and test past the more filled end")
-        result["warnings"].append(f"no tile is closed: even {low} has {best['dark'] * 100:.0f}% of its face in open seams, so the "
+        result["warnings"].append(f"{NO_TILE_CLOSED}: even {low} has {best['dark'] * 100:.0f}% of its face in open seams, so the "
                                   f"right flow is outside this range. {where}")
     if len(tied) == len(usable):
         result["warnings"].append("this photo cannot tell these tiles apart: only a fingertip can pick")
     if faults:
         result["warnings"].append(f"tile {', '.join(faults)} could not be scored, so this photo did not test {'it' if len(faults) == 1 else 'them'}")
     if result["leads"] is not None and float(low) == max(float(k) for k in usable):
-        result["warnings"].append(f"{low} is the highest flow in this photo, so a higher one was not tested")
+        result["warnings"].append(f"{low} {HIGHEST_FLOW}, so a higher one was not tested")
     result["warnings"].append("too much flow can look just as closed: only a fingertip finds the ridges")
     return result, seen, quads
 
@@ -105,13 +108,10 @@ def consensus(results):
     refused = [r for r in results if r["grade"] == "refused"]
     if refused:
         return copy.deepcopy(refused[0]) | {"repeats": stamp}
-    if len({r["grade"] for r in results}) > 1:
-        out = copy.deepcopy(next(r for r in results if r["grade"] == "narrow"))
-        out["warnings"].append("the bursts did not grade alike, so this is the weakest one alone")
-        return out | {"repeats": stamp}
-    out = copy.deepcopy(results[0])
+    mixed = len({r["grade"] for r in results}) > 1
+    out = copy.deepcopy(next(r for r in results if r["grade"] == "narrow") if mixed else results[0])
     scored = [k for k in out["tiles"] if all("score" in r["tiles"].get(k, {}) for r in results)]
-    for k in scored:
+    for k in scored if not mixed else ():  # a full and a narrow burst score by different measures
         scores = [r["tiles"][k]["score"] for r in results]
         out["tiles"][k].update(score=round(statistics.median(scores), 4),
                                noise=round(max(r["tiles"][k]["noise"] for r in results), 4),
@@ -127,9 +127,11 @@ def consensus(results):
     none_closed = all(r["none_closed"] for r in results)
     warnings = []
     for r in results:
-        for w in r["warnings"]:
-            if w not in warnings:
+        for w in r["warnings"]:  # a burst's own verdict is said again below, and only when it holds for them all
+            if w not in warnings and not w.startswith(NO_TILE_CLOSED) and HIGHEST_FLOW not in w:
                 warnings.append(w)
+    if mixed:
+        warnings.append("the bursts did not grade alike, so the grade and the scores are the weakest one's")
     cannot = "this photo cannot tell these tiles apart: only a fingertip can pick"
     if not in_all and cannot not in warnings:
         warnings.append(cannot)
@@ -140,14 +142,21 @@ def consensus(results):
     out.update(left_out=left_out, more_open=in_all, cannot_separate=[k for k in scored if k not in in_all],
                leads=leads if leads is not None and all(r["leads"] == leads for r in results) else None,
                none_closed=none_closed, warnings=warnings, repeats={"photos": n, "flipped": flipped})
+    if out["leads"] is not None:
+        warnings.extend(w for w in results[0]["warnings"] if HIGHEST_FLOW in w)
     if none_closed:
         trends = [r["trend"] for r in results]
-        out.update(test_next=results[0]["test_next"] if len({r["test_next"] for r in results}) == 1 else None,
+        one_way = len({r["test_next"] for r in results}) == 1
+        out.update(test_next=results[0]["test_next"] if one_way else None,
                    trend=round(statistics.median(trends), 2) if None not in trends else None)
+        warnings.extend([w for w in results[0]["warnings"] if w.startswith(NO_TILE_CLOSED)] if one_way else
+                        [f"{NO_TILE_CLOSED} in any burst, so the right flow is outside this range, and the bursts do not "
+                         "agree on which way to test"])
     else:
         out.update(trend=None, test_next=None)
-    out["checks"] = out["checks"] + [{"check": "repeats", "ok": not flipped,
-                                      "detail": f"{n} bursts, {len(flipped)} tile{plural} changed between them"}]
+    out["checks"] = out["checks"] + [{"check": "repeats", "ok": not flipped and not mixed,
+                                      "detail": f"{n} bursts, {len(flipped)} tile{plural} changed between them"
+                                                + (", not graded alike" if mixed else "")}]
     return out
 
 

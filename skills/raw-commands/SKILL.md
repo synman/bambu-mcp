@@ -18,7 +18,7 @@ tools have. Every write needs `user_permission=True` and the user's go-ahead for
 | Print speed | `set_print_speed` |
 | Nozzle, bed, chamber temperature | `set_nozzle_temp`, `set_bed_temp`, `set_chamber_temp` (also picks the air duct mode) |
 | Fans | `set_fan_speed` |
-| Light | `set_chamber_light` (all light nodes) |
+| Light | `set_chamber_light` (all light nodes, or one with `node=`) |
 | Change the active extruder | `swap_tool` |
 | Declare the installed nozzle | `set_nozzle_config`; re-read with `refresh_nozzles` |
 | Load, unload, AMS control, drying, AMS options | `load_filament`, `unload_filament`, `send_ams_control_command`, `start_ams_dryer`, `stop_ams_dryer`, `set_ams_user_setting` |

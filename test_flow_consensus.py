@@ -173,7 +173,51 @@ def test_consensus_gives_a_refused_burst_first_and_the_narrow_one_when_grades_di
     narrow = result(["-5"], {"-5": (0.05, 0.004), "5": (0.02, 0.002)}, grade="narrow", warnings=["narrow warning"])
     out = T.consensus([ok, narrow, ok])
     assert out["grade"] == "narrow" and out["repeats"] == {"photos": 3, "flipped": []}, out
-    assert out["warnings"] == ["narrow warning", "the bursts did not grade alike, so this is the weakest one alone"], out["warnings"]
+    assert out["warnings"] == ["narrow warning", "the bursts did not grade alike, so the grade and the scores are the weakest one's"], out["warnings"]
+
+
+def test_bursts_that_grade_unlike_still_call_open_only_what_every_burst_agrees_on():
+    full = result(["-5"], {"-5": (0.30, 0.02), "0": (0.10, 0.01), "5": (0.02, 0.002)}, leads="5")
+    narrow = result(["-5", "0"], {"-5": (0.05, 0.004), "0": (0.04, 0.003), "5": (0.01, 0.002)}, grade="narrow", leads=None)
+    other = result(["-5", "5"], {"-5": (0.31, 0.02), "0": (0.11, 0.01), "5": (0.03, 0.002)}, leads="5")
+    out = T.consensus([full, narrow, other])
+    assert out["grade"] == "narrow" and out["leads"] is None, out
+    assert out["more_open"] == ["-5"] and out["repeats"] == {"photos": 3, "flipped": ["0", "5"]}, out
+    assert out["cannot_separate"] == ["0", "5"], out["cannot_separate"]
+    assert {k: v["score"] for k, v in out["tiles"].items()} == {"-5": 0.05, "0": 0.04, "5": 0.01}, out["tiles"]
+    assert out["checks"][-1] == {"check": "repeats", "ok": False,
+                                 "detail": "3 bursts, 2 tiles changed between them, not graded alike"}, out["checks"]
+    alike = T.consensus([full, narrow | {"more_open": ["-5"]}])
+    assert alike["repeats"]["flipped"] == [] and alike["checks"][-1]["ok"] is False, alike["checks"]
+
+
+def test_a_verdict_only_one_burst_reached_is_not_said_for_all_of_them():
+    tiles = {"-5": (0.30, 0.02), "0": (0.20, 0.01), "5": (0.15, 0.01)}
+    up = result(["-5"], tiles, leads=None, none_closed=True, trend=-0.9, test_next="higher",
+                warnings=["no tile is closed: test higher than 5", "shared"])
+    down = result(["-5"], tiles, leads=None, none_closed=True, trend=0.9, test_next="lower",
+                  warnings=["no tile is closed: test lower than -5", "shared"])
+    leading = result(["-5"], tiles, leads="5", warnings=["5 is the highest flow in this photo, so a higher one was not tested", "shared"])
+    narrow = result(["-5"], tiles, grade="narrow", leads=None, warnings=["shared"])
+    for bursts in ([up, leading], [up, narrow]):
+        out = T.consensus(bursts)
+        assert out["none_closed"] is False and out["leads"] is None, out
+        assert not [w for w in out["warnings"] if "no tile is closed" in w or "highest flow" in w], out["warnings"]
+        assert out["warnings"].count("shared") == 1, out["warnings"]
+    assert T.consensus([up, up])["warnings"] == ["shared", "no tile is closed: test higher than 5"]
+    split = T.consensus([up, down])
+    assert split["none_closed"] is True and split["test_next"] is None, split
+    assert split["warnings"] == ["shared", "no tile is closed in any burst, so the right flow is outside this range, and the "
+                                           "bursts do not agree on which way to test"], split["warnings"]
+    assert T.consensus([leading, leading])["warnings"] == ["shared", leading["warnings"][0]]
+
+
+def test_the_two_verdict_warnings_are_the_ones_analyse_writes():
+    img, boxes = plate({"-5": face(0.5), "0": face(0.4, seed=1), "5": face(0.3, seed=2)})
+    assert any(w.startswith(T.NO_TILE_CLOSED) for w in T.analyse(img, boxes, 0.4)[0]["warnings"])
+    img, boxes = plate({"-5": face(0.5), "0": face(0.4, seed=1), "5": face(0.0, seed=2)})
+    top = T.analyse(img, boxes, 0.4)[0]
+    assert top["leads"] == "5" and any(T.HIGHEST_FLOW in w for w in top["warnings"]), top["warnings"]
 
 
 def test_one_burst_comes_back_unchanged_except_for_the_repeats_stamp():
