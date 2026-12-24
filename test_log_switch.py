@@ -85,8 +85,9 @@ def test_every_module_logger_sits_under_the_package():
         rel = path.relative_to(ROOT).as_posix()
         if rel.startswith((".venv", "test_", "calibration/", "hooks/", "docs/")) or "/test_" in rel:
             continue
-        if rel in ("log_switch.py", "camera/mse_relay_server.py", "thermal_snapshot_monitor.py", "smoke_test.py"):
-            continue  # the copied switch, the vendored relay and two standalone scripts keep their own names
+        if rel in ("log_switch.py", "log_checks.py", "log_reader.py", "camera/mse_relay_server.py",
+                   "thermal_snapshot_monitor.py", "smoke_test.py"):
+            continue  # the copied switch and checks, the vendored relay and two scripts keep their own names
         for name in re.findall(r"getLogger\(([^)]*)\)", path.read_text()):
             if name and not name.startswith(('"bambu_mcp', 'f"{PACKAGE}', "PACKAGE", "logs.PACKAGE", "self.package",
                                              "name")) and name not in ('"bpm"', '"werkzeug"',
