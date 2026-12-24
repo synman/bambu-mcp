@@ -37,6 +37,7 @@ HEADERS = {"Content-Type": "application/json", "Accept": "application/json, text
 NOT_SERVING = (
     "make.py",                      # install / version-sync helper
     "gen_docs.py",                  # publishes the bpm docs site
+    "run_tests.py",                 # runs the test files
     "smoke_test.py",                # manual smoke run
     "thermal_snapshot_monitor.py",  # standalone script, imported by nothing
     "test_*.py",                    # tests

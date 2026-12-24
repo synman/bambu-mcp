@@ -195,7 +195,7 @@ Raise it by hand with every change to a serving file:
 - MINOR: a tool or behaviour added.
 - PATCH: a fix, hardening, or a wording change to a tool description, docstring or the server instructions.
 
-Tests, docs, config, `calibration/` and the standalone scripts (`make.py`, `gen_docs.py`,
+Tests, docs, config, `calibration/` and the standalone scripts (`make.py`, `gen_docs.py`, `run_tests.py`,
 `smoke_test.py`, `thermal_snapshot_monitor.py`) need no bump. `SERVING` in
 `hooks/version_bump_gate.py` lists the files that do: the top-level modules the daemon imports
 and every `.py` under `tools/`, `camera/`, `prompts/` and `resources/`. A pre-commit gate blocks a commit that stages

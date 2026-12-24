@@ -24,6 +24,7 @@ import base64
 import contextlib
 import datetime
 import io
+import os
 import re
 import shutil
 import sys
@@ -42,7 +43,7 @@ from PIL import Image  # noqa: E402
 
 from tools import files as files_mod  # noqa: E402
 
-PRINTER = "bambu_mcp_test_files_defects"
+PRINTER = f"bambu_mcp_test_files_defects_{os.getpid()}"  # the viewer file in /tmp is named after it
 VIEWER_HTML = Path(f"/tmp/plate_viewer_{PRINTER}.html")
 LIST_FAILED = "Failed to retrieve SD card contents"
 

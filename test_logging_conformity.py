@@ -41,7 +41,7 @@ PACKAGE = logs.PACKAGE
 LIBRARIES = ("bpm",)  # the one library a switch line may move, as README.md says
 # Run by hand or by git, never by the server: what they print is their output. The relay is vendored.
 NOT_SERVED = ("calibration/", "docs/", "hooks/", "test_", "log_checks.py", "log_reader.py", "log_bounds.py", "gen_docs.py", "make.py",
-              "smoke_test.py", "thermal_snapshot_monitor.py", "camera/mse_relay_server.py")
+              "run_tests.py", "smoke_test.py", "thermal_snapshot_monitor.py", "camera/mse_relay_server.py")
 FILES = [f for f in log_reader.python_files(ROOT) if not f.startswith(NOT_SERVED)]
 # "path name" of a handler that swallows an error with no line: the reason it owes none.
 SILENT_BY_DESIGN = {

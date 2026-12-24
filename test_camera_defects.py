@@ -906,7 +906,7 @@ class _FakeRelay:
         self.has_frame = True
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.port = self.httpd.server_address[1]
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=self.httpd.serve_forever, args=(0.01,), daemon=True).start()
 
     # the RelayProcess surface the stream server uses, over the real HTTP above
     def get(self, path, timeout=10.0):
@@ -935,7 +935,7 @@ def _stream_server(printer_name="", relay=None, on_idle=None):
     relay = relay or _FakeRelay()
     srv = _RecordingServer(("127.0.0.1", 0), mjpeg_server._StreamHandler, relay,
                            printer_name=printer_name, on_idle=on_idle)
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True)  # the poll shutdown() waits out
     thread.start()
     try:
         yield srv
@@ -1459,8 +1459,13 @@ def _run_analysis_across_a_job_start(name, block, reset):
 
     def held(real):
         def call(*a, **k):
+            # The monitor also asks for the verdict before the analysis, with its lock held and no sample in the
+            # window. Holding that call would keep the reset out until this wait gave up.
+            if block == "verdict" and not mon._confidence_window:
+                return real(*a, **k)
             entered.set()
-            assert gate.wait(30), "the test never released the analysis"
+            if not gate.wait(30):         # the monitor catches what the analysis raises, so say it here too
+                seen.append(AssertionError("the test never released the analysis"))
             return real(*a, **k)
         return call
 
