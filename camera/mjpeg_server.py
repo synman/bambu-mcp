@@ -908,7 +908,7 @@ class _StreamHandler(BaseHTTPRequestHandler):
     def _serve_html(self):
         log.debug("_serve_html: serving HTML to %s", self.client_address)
         title = f"Bambu Cam — {_escape_html(self.server.printer_name)}" if self.server.printer_name else "Bambu Cam"
-        body = _HTML_PAGE.replace("<title>Bambu Cam</title>", f"<title>{title}</title>", 1).encode()
+        body = _HTML_PAGE.replace("<title>Bambu Cam</title>", f"<title>{title}</title>", 1).encode("utf-8", "replace")
         self._send_bytes(200, "text/html; charset=utf-8", body)
         log.debug("_serve_html: done, %d bytes sent to %s", len(body), self.client_address)
 

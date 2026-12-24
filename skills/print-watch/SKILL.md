@@ -198,7 +198,8 @@ subscriptions can listen to `bambu://alerts/<name>`; it is told to re-read when 
 - On H2 series the score counts only what rises above a normal frame, so a warning there means something in view
   changed. Look at the frame before you worry the user.
 - `score` is the latest frame's `anomaly_score`, which can disagree with `to_verdict`.
-- Repeats of one stage or HMS code within 30 s are suppressed. Only active HMS faults alert.
+- Repeats of one stage or HMS code within 30 s are suppressed. A fault that came back after `hms_error_cleared` and
+  stays is raised once those 30 s are over. Only active HMS faults alert.
 - A FAILED state means the last job failed, not that the printer is broken (see `printer-state`).
 
 ## Errors

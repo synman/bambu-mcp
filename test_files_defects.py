@@ -6,7 +6,8 @@ set such as [1, 5, 6, 12] (plates deleted in the slicer), so real plates above t
 never appeared, and the absent numbers in 1..count were filled by bpm's silent fallback
 to another plate, so plate 1's images rendered under the headings "Plate 2", "Plate 3"
 and "Plate 4". bpm's own get_all_project_info reads the actual plate set; the viewer now
-uses it, exactly as the get_all_project_info tool does.
+uses it, exactly as the get_all_project_info tool does. The page also escapes the file name and
+the object names, which come from a downloaded file.
 
 Defect 9 (refresh_sdcard): the tool discarded the return value of get_sdcard_contents()
 and get_sdcard_3mf_files() and reported success whenever nothing raised. bpm reports a
@@ -32,6 +33,7 @@ import tempfile
 import types
 import webbrowser
 import zipfile
+from html import escape
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -61,22 +63,22 @@ def _png_bytes(rgb) -> bytes:
     return base64.b64decode(_png_uri(rgb).split(",", 1)[1])
 
 
-def _build_3mf(plate_nums, with_images=True) -> bytes:
+def _build_3mf(plate_nums, with_images=True, part="part_") -> bytes:
     """A minimal but real sliced .3mf holding exactly `plate_nums`, each plate carrying its
-    own object name (part_<N>) and its own image colour so plates are distinguishable."""
+    own object name (`part` then the number) and its own image colour so plates are distinguishable."""
     slice_plates = []
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         for n in plate_nums:
             slice_plates.append(
                 f'<plate><metadata key="index" value="{n}"/>'
-                f'<object identify_id="{100 + n}" name="part_{n}.stl"/>'
+                f'<object identify_id="{100 + n}" name="{escape(part)}{n}.stl"/>'
                 f'<filament id="1" type="PLA" color="#FF0000"/></plate>'
             )
             zf.writestr(
                 f"Metadata/plate_{n}.json",
-                '{"bbox_objects": [{"name": "part_%d.stl", "bbox": [10, 10, 60, 60]}],'
-                ' "filament_ids": [0], "filament_colors": ["#FF0000"]}' % n,
+                '{"bbox_objects": [{"name": "%s%d.stl", "bbox": [10, 10, 60, 60]}],'
+                ' "filament_ids": [0], "filament_colors": ["#FF0000"]}' % (part, n),
             )
             if with_images:
                 zf.writestr(f"Metadata/plate_{n}.png", _png_bytes((n * 10 % 256, 40, 200)))
@@ -209,6 +211,17 @@ def test_viewer_no_plate_is_rendered_under_two_headings():
     for n in (1, 5, 6, 12):
         seen = html.count(f'<p class="parts">part_{n}</p>')
         assert seen == 1, f"plate {n}'s part label appears {seen} times (another plate's images under the wrong heading)"
+
+
+def test_viewer_escapes_the_file_name_and_the_object_names():
+    path = "/<img src=x>.3mf"
+    data = _build_3mf([1], part="<img src=y>")
+    with _env(_Card({path: data})):
+        result = files_mod.open_plate_viewer(PRINTER, path)
+        html = VIEWER_HTML.read_text()
+    assert "error" not in result, result
+    assert "<img src=x>" not in html and html.count("&lt;img src=x&gt;") == 2, "title and heading"
+    assert "<img src=y>" not in html and "&lt;img src=y&gt;1" in _plate_block(html, 1), "object names"
 
 
 def test_viewer_does_not_invent_absent_plate_numbers():

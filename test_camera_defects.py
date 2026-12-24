@@ -32,6 +32,11 @@ URLs without escaping, so a name containing "&", "#", "+" or a space reached the
 altered, and view_stream never checked the resolution. The HUD tests run the real served script under
 node against a stub DOM (skipped with a printed SKIP line when node is not installed).
 
+Active HMS and job reset (second pass). The camera status and the job monitor's context send only the
+active HMS faults, by the one rule tools.state._active_hms applies (the first device_hms, beside a
+device_error). A gated result computed for a job that a reset has since replaced is dropped, and nothing
+is cached or saved for it.
+
 Run directly (no pytest needed):  .venv/bin/python3 test_camera_defects.py
 """
 
@@ -1061,6 +1066,12 @@ def test_served_page_escapes_the_printer_name_in_the_title():
     assert body == mjpeg_server._HTML_PAGE.encode(), "unnamed printer: page must be served unchanged"
 
 
+def test_the_page_is_served_for_a_name_with_a_lone_surrogate():
+    with _stream_server("a\ud800b") as srv:
+        status, _c, body = _http_get(srv, "/")
+    assert status == 200 and "<title>Bambu Cam — a?b</title>".encode() in body, (status, body[:200])
+
+
 def test_served_page_plays_the_relay_stream_in_a_video_element():
     page = mjpeg_server._HTML_PAGE
     assert '<video id="stream"' in page and "fetch('/stream.mp4" in page, "the page must play /stream.mp4"
@@ -1741,6 +1752,57 @@ def test_stall_count_is_in_the_health_file_and_the_progress_tool():
             assert state_tool.get_print_progress("camdef-stall-file")["layer_stall_minutes"] == 6.0
         finally:
             del job_monitor._monitors["camdef-stall-file"]
+
+
+def test_the_consumers_of_the_hms_list_use_the_active_rule():
+    import inspect
+    assert "_active_hms(" in inspect.getsource(camera_tool._build_status), "camera status counts every device_hms"
+    assert "_active_hms(" in inspect.getsource(camera_tool.analyze_active_job), "the analysis lists every device_hms"
+    assert "_active_hms(" in inspect.getsource(job_monitor._build_context), "job context sends every device_hms"
+
+
+def test_a_gated_result_for_a_job_that_was_reset_is_neither_cached_nor_saved():
+    saved = []
+    real_save = job_monitor._save_result
+    job_monitor._save_result = lambda name, result: saved.append(name)
+    try:
+        mon = job_monitor._PrinterMonitor("camdef-gate-race")
+        mon._latest_result = None
+        stale = mon._job_generation
+        mon._job_generation += 1                 # a new job's reset lands between the read and the store
+        mon._store_gated_result(0, "Heating", stale)
+        assert mon._latest_result is None, mon._latest_result
+        assert saved == [], saved
+        mon._store_gated_result(0, "Heating", mon._job_generation)   # the current job still stores
+        assert mon._latest_result is not None and saved == ["camdef-gate-race"], saved
+    finally:
+        job_monitor._save_result = real_save
+
+
+def test_a_tick_whose_state_read_overlaps_a_reset_stores_nothing():
+    from types import SimpleNamespace
+    from session_manager import session_manager
+    mon = job_monitor._PrinterMonitor("camdef-tick-race")
+    mon._latest_result = None
+    reads = []
+
+    def get_state(name):                         # a new job's reset lands while the first state is read
+        if not reads:
+            mon._job_generation += 1
+        reads.append(name)
+        return SimpleNamespace(gcode_state="RUNNING")
+
+    saved = []
+    real = (session_manager.get_state, session_manager.get_job, job_monitor._save_result)
+    session_manager.get_state = get_state
+    session_manager.get_job = lambda name: SimpleNamespace(stage_id=2)
+    job_monitor._save_result = lambda name, result: saved.append(name)
+    try:
+        mon._last_gated_time = -job_monitor.ANALYZE_INTERVAL
+        mon._tick()
+    finally:
+        session_manager.get_state, session_manager.get_job, job_monitor._save_result = real
+    assert mon._latest_result is None and saved == [], (mon._latest_result, saved)
 
 
 if __name__ == "__main__":

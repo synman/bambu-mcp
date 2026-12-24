@@ -138,7 +138,6 @@ class _PrinterMonitor:
         self.name = name
         self._lock = threading.Lock()
         self._last_gcode_state: Optional[str] = None
-        self._latest_report: Optional[object] = None   # JobStateReport
         self._latest_result: Optional[dict] = _load_result(name)  # pre-load from disk
         self._last_analyze_time: float = 0.0
         self._last_gated_time: float = 0.0   # separate from _last_analyze_time: a gated result must not use up the analysis interval
@@ -289,6 +288,8 @@ class _PrinterMonitor:
         from session_manager import session_manager
         from bpm.bambutools import parseStage
         from camera.job_analyzer import is_stage_gated
+        with self._lock:
+            generation = self._job_generation  # read before the state, so a reset after this is seen at the store
         state = session_manager.get_state(self.name)
         if state is None:
             return
@@ -308,7 +309,7 @@ class _PrinterMonitor:
             # stage ends instead of up to ANALYZE_INTERVAL later.
             if now - self._last_gated_time >= ANALYZE_INTERVAL:
                 self._last_gated_time = now
-                self._store_gated_result(stage, parseStage(stage))
+                self._store_gated_result(stage, parseStage(stage), generation)
             return
 
         # --- Fast pre-check (10s) ---
@@ -355,8 +356,8 @@ class _PrinterMonitor:
             log.debug("job_monitor[%s]: pre-check error: %s", self.name, e)
             return False
 
-    def _store_gated_result(self, stage: int, stage_name: str) -> None:
-        """Store a stage-gated result (no camera analysis performed)."""
+    def _store_gated_result(self, stage: int, stage_name: str, generation: int) -> None:
+        """Store a stage-gated result (no camera analysis performed) for the job of ``generation``."""
         from datetime import datetime, timezone
         from camera.job_analyzer import compute_decision_confidence
         try:
@@ -382,8 +383,11 @@ class _PrinterMonitor:
             "telemetry_age_s": self.telemetry_age_s(),
         }
         with self._lock:
+            if generation != self._job_generation:
+                log.info("job_monitor[%s]: a new job started during the gated result — dropping it", self.name)
+                return
             self._latest_result = result
-        _save_result(self.name, result)
+            _save_result(self.name, result)
         log.debug("job_monitor[%s]: stage-gated result stored (stage=%d %s)", self.name, stage, stage_name)
 
     def _run_analyze(self, state) -> None:
@@ -568,7 +572,6 @@ class _PrinterMonitor:
             if generation != self._job_generation:
                 log.info("job_monitor[%s]: a new job started during the analysis — dropping its result", printer_name)
                 return
-            self._latest_report = report
             self._latest_result = result
             _save_result(self.name, result)
 
@@ -660,11 +663,10 @@ def _build_context(printer_name: str, state) -> dict:
     nozzle        = nozzles_list[0]["temp"]   if nozzles_list else getattr(state, "active_nozzle_temp", 0)
     nozzle_target = nozzles_list[0]["target"] if nozzles_list else getattr(state, "active_nozzle_temp_target", 0)
 
-    has_device_error = any(e.get("type") == "device_error" for e in (state.hms_errors or []))
+    from tools.state import _active_hms
     hms_errors = [
         {"code": e.get("code", ""), "msg": e.get("msg", ""), "is_critical": True}
-        for e in (state.hms_errors or [])
-        if e.get("type") == "device_hms" and has_device_error
+        for e in _active_hms(state.hms_errors or [])
     ]
 
     detectors = {}

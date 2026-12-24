@@ -5,6 +5,7 @@ tools/files.py — File management tools for Bambu Lab printers.
 from __future__ import annotations
 
 import logging
+from html import escape
 
 log = logging.getLogger("bambu_mcp." + __name__)
 
@@ -129,6 +130,11 @@ def list_sdcard_files(name: str, path: str = "/", cached: bool = False) -> dict:
         If the compressed envelope itself exceeds the MCP response limit, use the HTTP
         fallback ``GET /api/get_sdcard_contents?printer=<name>``, or reduce scope by listing a
         specific subdirectory (for example ``path="/cache/"``).
+
+        Incidental side effect: building the response records its size in
+        ~/.bambu-mcp/response_size_tracker.json when it sets a new high-water mark, and may
+        then rewrite MAX_MCP_OUTPUT_TOKENS in ~/.copilot/mcp-config.json. It does not write
+        to the printer.
     """
     log.debug("list_sdcard_files: called for name=%s path=%s cached=%s", name, path, cached)
     from tools._response import compress_if_large
@@ -1676,7 +1682,7 @@ def open_plate_viewer(name: str, file_path: str, target_plate: int = None) -> di
                 o for o in meta.get("map", {}).get("bbox_objects", [])
                 if "wipe_tower" not in o.get("name", "")
             ]
-            label = ", ".join(o["name"].replace(".stl", "") for o in objs)
+            label = escape(", ".join(o["name"].replace(".stl", "") for o in objs))
             layout_uri = _build_layout_uri(topimg, objs, model_key) if objs and topimg else ""
             layout_html = (
                 f'<div class="imgbox"><div class="imglabel">Layout</div><img src="{layout_uri}"></div>'
@@ -1692,7 +1698,7 @@ def open_plate_viewer(name: str, file_path: str, target_plate: int = None) -> di
                 f'</div></div>\n'
             )
 
-        title = file_path.rsplit("/", 1)[-1].replace(".gcode.3mf", "").replace(".3mf", "")
+        title = escape(file_path.rsplit("/", 1)[-1].replace(".gcode.3mf", "").replace(".3mf", ""))
         html = f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>{title}</title>
 <style>

@@ -20,6 +20,7 @@ the URL exactly as the daemon would, the real data_collector and the real monito
      quality stays "integer");
   6. the health-field set is ONE object: url_factory imports api_server._HEALTH_FIELDS, and the
      monitoring_series route reads that module constant instead of defining its own.
+  7. the two monitoring tools in tools/system.py read that same constant and do not spell the list out.
 
 Only session_manager.get_printer (and, for the route tests, tools.camera.get_snapshot) is stubbed
 (no printer, no network, no daemon).
@@ -334,6 +335,18 @@ def test_stream_routes_read_the_printer_from_the_json_body():
         for k, v in saved.items():
             setattr(camera, k, v)
     assert seen == [("start", PLAIN, None), ("stop", PLAIN), ("view", PLAIN), ("start", PLAIN, 49200)], seen
+
+def test_the_monitoring_tools_read_the_health_field_constant_and_do_not_spell_it_out():
+    """Defect 1: tools/system.py carried its own copy of the health-field list in two functions."""
+    import inspect
+    from tools import system
+    for fn in (system.get_monitoring_history, system.get_monitoring_series):
+        src = inspect.getsource(fn)
+        assert '"success_pct"' not in src, f"{fn.__name__} spells the health-field list out"
+        assert "_HEALTH_FIELDS" in src, f"{fn.__name__} does not read api_server._HEALTH_FIELDS"
+    routes = Path(api_server.__file__).read_text(encoding="utf-8")
+    assert routes.count('"success_pct", "confidence"') == 1, "a route spells the health-field list out again"
+
 
 if __name__ == "__main__":
     failed = 0

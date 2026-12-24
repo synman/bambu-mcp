@@ -30,7 +30,7 @@ log = logging.getLogger("bambu_mcp." + __name__)
 
 def _q(value) -> str:
     """Percent-encode one query value; unreserved characters (A-Z a-z 0-9 - _ . ~) pass through unchanged."""
-    return quote(str(value), safe="")
+    return quote(str(value), safe="", errors="replace")
 
 
 def _valid_resolutions() -> tuple:

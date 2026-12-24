@@ -89,7 +89,9 @@ def get_pending_alerts(name: str, clear: bool = True) -> list[dict] | dict:
         carries no such label, so a stale code can read severity "Fatal" there and still be
         Historical here.) hms_error_new lists only newly active
         codes, and a code that alerted less than 30 s ago is not alerted again when it flaps
-        back in. hms_error_cleared is emitted only after an hms_error_new was raised, and only
+        back in. When it came back after an hms_error_cleared and is still active once those
+        30 s are over, the next update raises hms_error_new for it, so a fault that stays never
+        ends on "cleared". hms_error_cleared is emitted only after an hms_error_new was raised, and only
         when every active HMS code has cleared; a partial clear is silent, and so is a clear
         that follows only suppressed re-appearances.
 

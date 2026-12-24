@@ -36,6 +36,7 @@ from camera.mjpeg_server import mjpeg_server
 import public_url
 from camera.protocol import get_protocol, get_rtsps_url
 from camera.status_helpers import build_active_filament
+from tools.state import _active_hms
 from tools.url_factory import _q
 
 def _no_printer(name: str) -> dict:
@@ -59,11 +60,9 @@ def _build_status(name: str) -> dict:
             nozzles = [{"id": 0, "temp": round(state.active_nozzle_temp, 1),
                         "target": state.active_nozzle_temp_target}]
         climate = state.climate
-        has_device_error = any(e.get("type") == "device_error" for e in (state.hms_errors or []))
         active_error_list = [
             {"code": e.get("code", ""), "msg": e.get("msg", ""), "url": e.get("url", "")}
-            for e in (state.hms_errors or [])
-            if e.get("type") == "device_hms" and has_device_error
+            for e in _active_hms(state.hms_errors or [])
         ]
         active_errors = len(active_error_list)
 
@@ -790,11 +789,9 @@ def analyze_active_job(
     climate = state.climate if state else None
 
     # Collect HMS errors
-    has_device_error = any(e.get("type") == "device_error" for e in (state.hms_errors or []))
     hms_errors = [
         {"code": e.get("code", ""), "msg": e.get("msg", ""), "is_critical": True}
-        for e in (state.hms_errors or [])
-        if e.get("type") == "device_hms" and has_device_error
+        for e in _active_hms(state.hms_errors or [])
     ]
 
     # Detector settings

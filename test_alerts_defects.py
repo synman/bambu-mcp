@@ -33,6 +33,11 @@ Why it exists: two defects in the alert detector made three alert families silen
 6. The health alert's `score` was always null: the detector read `composite_score`, a key the
    job monitor never stores (it stores `anomaly_score`).
 
+Second pass (HMS active rule and flapping): _active_hms is the one active-fault rule the camera and
+job monitor share (tools/state.py); get_hms_errors says to filter on severity only; and the flapping
+state table is pinned row by row: a code that leaves and returns, a clear followed by a return, and
+a steady fault that becomes alertable after the 30 s window with no change in the code set.
+
 The tests drive the REAL SessionManager accessors (get_state / get_job) with a fake printer
 holding a REAL BambuState and a REAL ActiveJobInfo, and build HMS entries with the real
 bpm decoders. Only the printer I/O, job_project persistence and the camera monitor are
@@ -701,6 +706,79 @@ def test_the_seeded_result_has_the_shape_the_monitor_stores():
     assert '"anomaly_score":' in src and '"stable_verdict":' in src, "producer keys moved"
     assert "composite_score" not in src, "the monitor now stores the key the detector once read"
     assert {"anomaly_score", "stable_verdict"} <= set(_monitor_result("clean", 0.1))
+
+
+# --- second pass: _active_hms, the get_hms_errors text, and the flapping state table ---------
+
+_HMS_X = {"type": "device_error", "code": "0700-0001", "msg": "error X"}
+_HMS_Y = {"type": "device_hms", "code": "HMS_0300-0400-0002-000C", "msg": "warning Y", "severity": "Warning"}
+
+
+def test_active_hms_is_the_first_device_hms_and_only_beside_a_device_error():
+    from tools.state import _active_hms
+    first = {"type": "device_hms", "code": "HMS_A"}
+    second = {"type": "device_hms", "code": "HMS_B"}
+    assert _active_hms([]) == [], "no errors, no active fault"
+    assert _active_hms([first, second]) == [], "device_hms alone is historical"
+    assert _active_hms([_HMS_X, first, second]) == [first], "only the first device_hms is active"
+
+
+def test_get_hms_errors_says_to_filter_on_severity_only():
+    from tools import state
+    doc = " ".join(state.get_hms_errors.__doc__.split())
+    assert 'Filter on ``severity != "Historical"`` only to see' in doc, doc
+    assert "Do not filter on ``is_critical``" in doc, doc
+
+
+def test_the_alert_texts_say_a_fault_that_stays_is_raised_after_the_window():
+    from tools import notifications as tool
+    doc = " ".join(tool.get_pending_alerts.__doc__.split())
+    assert "still active once those 30 s are over, the next update raises hms_error_new" in doc, doc
+    skill = (Path(__file__).parent / "skills" / "print-watch" / "SKILL.md").read_text(encoding="utf-8")
+    assert "stays is raised once those 30 s are over" in " ".join(skill.split())
+
+
+def test_row_a_leaves_while_another_code_stays_raises_nothing():
+    with _rig() as (_, step, alerts):
+        step(hms=[])
+        step(hms=[_HMS_X, _HMS_Y])
+        step(hms=[_HMS_X])
+        assert [a["type"] for a in alerts()] == ["hms_error_new"], alerts()
+
+
+def test_row_a_back_inside_the_window_while_another_code_stays_raises_nothing():
+    with _rig() as (_, step, alerts):
+        step(hms=[])
+        step(hms=[_HMS_X, _HMS_Y])
+        step(hms=[_HMS_X])
+        step(hms=[_HMS_X, _HMS_Y])               # 2 s after its alert
+        assert len(alerts("hms_error_new")) == 1, alerts()
+        step(hms=[_HMS_X, _HMS_Y], dt=31.0)      # still up after the window: that alert still stands
+        assert len(alerts("hms_error_new")) == 1, alerts()
+
+
+def test_row_a_back_after_the_window_while_another_code_stays_alerts_it():
+    with _rig() as (_, step, alerts):
+        step(hms=[])
+        step(hms=[_HMS_X, _HMS_Y])
+        step(hms=[_HMS_X])
+        step(hms=[_HMS_X, _HMS_Y], dt=31.0)      # 32 s after its alert
+        got = alerts("hms_error_new")
+        assert len(got) == 2, alerts()
+        assert _codes(got[1]) == [_HMS_Y["code"]], got[1]
+
+
+def test_row_still_active_at_the_first_update_after_the_window_alerts_with_no_change_in_codes():
+    with _rig() as (_, step, alerts):
+        step(hms=[])
+        step(hms=[_HMS_X, _HMS_Y])               # alert
+        step(hms=[])                             # cleared
+        step(hms=[_HMS_X, _HMS_Y])               # suppressed, inside the window
+        assert len(alerts("hms_error_new")) == 1, alerts()
+        step(hms=[_HMS_X, _HMS_Y], dt=31.0)      # first update after the window: same codes
+        assert [a["type"] for a in alerts()] == [
+            "hms_error_new", "hms_error_cleared", "hms_error_new"], alerts()
+        assert _codes(alerts("hms_error_new")[1]) == [_HMS_X["code"], _HMS_Y["code"]], alerts()
 
 
 if __name__ == "__main__":

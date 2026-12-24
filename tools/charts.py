@@ -9,6 +9,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import io
+import json
 import logging
 import os
 import re
@@ -16,6 +17,7 @@ import threading
 import time
 import webbrowser
 from datetime import datetime
+from html import escape
 from pathlib import Path
 from typing import Optional
 
@@ -72,10 +74,10 @@ _CHARTS_DIR = Path("/tmp")
 # Longest file name, in UTF-8 bytes, open_charts will ask the filesystem for (the usual limit is 255).
 _MAX_LEAF_BYTES = 200
 
-# Characters that cannot sit inside ONE file name: the path separators, control characters, and "%" itself
-# (encoded so two distinct printer names give two distinct file NAMES; the filesystem may still fold two
-# such names onto one file, e.g. APFS ignores case and Unicode normalisation).
-_UNSAFE_FILENAME_CHARS = re.compile(r"[/\\%\x00-\x1f\x7f]")
+# Characters that cannot sit inside ONE file name: the path separators, control characters, lone surrogates,
+# and "%" itself (encoded so two distinct printer names give two distinct file NAMES; the filesystem may
+# still fold two such names onto one file, e.g. APFS ignores case and Unicode normalisation).
+_UNSAFE_FILENAME_CHARS = re.compile(r"[/\\%\x00-\x1f\x7f\ud800-\udfff]")
 
 
 def _chart_file_path(name: str) -> Path | None:
@@ -90,7 +92,7 @@ def _chart_file_path(name: str) -> Path | None:
     """
     stem = "bambu-charts-" + _UNSAFE_FILENAME_CHARS.sub(lambda m: f"%{ord(m.group()):02X}", name)
     if len((stem + ".html").encode()) > _MAX_LEAF_BYTES:
-        digest = hashlib.sha256(name.encode()).hexdigest()[:12]
+        digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:12]
         room = _MAX_LEAF_BYTES - len(f"-{digest}.html")
         stem = stem.encode()[:room].decode(errors="ignore") + "-" + digest
     out = _CHARTS_DIR / (stem + ".html")
@@ -629,7 +631,7 @@ def open_charts(name: str) -> dict:
                           f"(a symlink at the target path?); nothing was written"}
     try:
         fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:  # a lone surrogate prints as "?"
             fh.write(html)
     except OSError as e:
         if e.errno == errno.ELOOP or out.is_symlink():   # O_NOFOLLOW refused a symlink planted after the check
@@ -682,13 +684,14 @@ def _assemble_html(name: str, svgs: list, section_titles: list) -> str:
     </section>"""
 
     ts_str = time.strftime("%Y-%m-%d %H:%M:%S")
+    js_name = json.dumps(name).replace("<", "\\u003c")
 
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Bambu MCP — {name} Dashboard</title>
+<title>Bambu MCP — {escape(name)} Dashboard</title>
 <style>
 *{{box-sizing:border-box;margin:0;padding:0}}
 body{{background:#0d1117;color:#c9d1d9;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:14px;line-height:1.5;padding:16px 20px}}
@@ -703,12 +706,12 @@ h2{{color:#f0f6fc;font-size:0.82rem;padding:9px 14px;background:#1c2128;border-b
 </style>
 </head>
 <body>
-<h1>&#x1F4CA; {name} — Telemetry Dashboard</h1>
+<h1>&#x1F4CA; {escape(name)} — Telemetry Dashboard</h1>
 <div class="sub"><span class="status" id="dot"></span><span id="ts">Generated {ts_str}</span> &nbsp;·&nbsp; live refresh every 30 s</div>
 {sections_html}
 <script>
 (function(){{
-  var printer = (new URLSearchParams(location.search).get('printer')) || {repr(name)};
+  var printer = (new URLSearchParams(location.search).get('printer')) || {js_name};
   function refresh(){{
     fetch('/api/charts_panels?printer=' + encodeURIComponent(printer))
       .then(function(r){{ return r.json(); }})

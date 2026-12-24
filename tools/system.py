@@ -308,6 +308,7 @@ def get_monitoring_history(name: str, raw: bool = False) -> dict:
         log.warning("get_monitoring_history: printer %s not connected", name)
         return _no_printer(name)
     # Append rolling health-history (structured analysis records).
+    from api_server import _HEALTH_FIELDS
     from camera import job_monitor as _jm
     health_history = _jm.get_health_history(name)
     if health_history:
@@ -315,7 +316,7 @@ def get_monitoring_history(name: str, raw: bool = False) -> dict:
             data["health"] = health_history
         else:
             health_stats: dict = {}
-            for field in ("success_pct", "confidence", "hot_pct", "strand_score", "diff_score", "remaining_min"):
+            for field in _HEALTH_FIELDS:
                 values = [r[field] for r in health_history if r.get(field) is not None]
                 if values:
                     health_stats[field] = {
@@ -355,9 +356,7 @@ def get_monitoring_series(name: str, field: str) -> dict:
     scope of monitoring data (one field). If the envelope still exceeds the MCP
     limit, the series is unusually large — check data_collector for retention issues.
     """
-    _HEALTH_FIELDS = frozenset({
-        "success_pct", "confidence", "hot_pct", "strand_score", "diff_score", "remaining_min",
-    })
+    from api_server import _HEALTH_FIELDS
     log.debug("get_monitoring_series: called for name=%s field=%s", name, field)
     from tools._response import compress_if_large
     if field in _HEALTH_FIELDS:

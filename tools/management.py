@@ -106,7 +106,8 @@ def add_printer(
     Returns:
         Success is a ``str``: ``"Printer '<name>' added and session
         started."``. Errors: ``{"error": "Error saving credentials for '<name>': <detail>"}`` when the
-        credential store write fails. ``{"error": "Credentials saved for '<name>' but session failed to
+        credential store write fails or a new ``name`` cannot be used as a file name (empty, only spaces,
+        a path separator, a control character, a lone surrogate, ``.`` or ``..``). ``{"error": "Credentials saved for '<name>' but session failed to
         start: <detail>"}`` when the credentials were saved but the session could not start (no
         session is left registered for the name, so a printer that had one has none now).
         Refused (``user_permission`` False): ``{"error": "user_permission must be True to perform this
@@ -119,9 +120,9 @@ def add_printer(
         monitor start on the printer's first update, so until it has answered once the monitoring
         and chart tools report it as not connected.
     """
-    log.debug("add_printer: called for name=%s ip=%s serial=<redacted> access_code=<redacted> user_permission=%s", name, ip, user_permission)
+    log.debug("add_printer: called for name=%r ip=%s serial=<redacted> access_code=<redacted> user_permission=%s", name, ip, user_permission)
     if not user_permission:
-        log.debug("add_printer: permission denied for %s", name)
+        log.debug("add_printer: permission denied for %r", name)
         return _permission_denied(
             "This would save the given ip, serial and access code under this printer name, "
             "overwriting any credentials already stored for that name, and start an MQTT session for it "
@@ -131,8 +132,8 @@ def add_printer(
         auth.save_printer_credentials(name=name, ip=ip, access_code=access_code, serial=serial)
         log.debug("add_printer: credentials saved for '%s'", name)
     except Exception as e:
-        log.error("add_printer: error saving credentials for %s: %s", name, e, exc_info=True)
-        return f"Error saving credentials for '{name}': {e}"
+        log.error("add_printer: error saving credentials for %r: %s", name, e, exc_info=True)
+        return f"Error saving credentials for {name!r}: {e}"  # the name may hold a character no text can carry
     try:
         session_manager.start_printer(name)
         log.info("add_printer: session started for '%s'", name)

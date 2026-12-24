@@ -42,6 +42,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import asdict
+from html import escape as _html_escape
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
@@ -3109,7 +3110,7 @@ def _build_app():
                     data["health"] = health_history
                 else:
                     health_stats: dict = {}
-                    for field in ("success_pct", "confidence", "hot_pct", "strand_score", "diff_score", "remaining_min"):
+                    for field in _HEALTH_FIELDS:
                         values = [r[field] for r in health_history if r.get(field) is not None]
                         if values:
                             health_stats[field] = {
@@ -3166,7 +3167,7 @@ def _build_app():
             if p is None:
                 return Response(
                     f"<html><body style='background:#0d1117;color:#ff7b72;font-family:sans-serif;padding:40px'>"
-                    f"<h2>Printer '{_rargs().get('printer', '?')}' not connected</h2></body></html>",
+                    f"<h2>Printer '{_html_escape(_rargs().get('printer', '?'))}' not connected</h2></body></html>",
                     mimetype="text/html",
                 ), HTTPStatus.BAD_REQUEST
             from tools.charts import render_charts_html
@@ -3182,7 +3183,7 @@ def _build_app():
             log.error("charts_route: error: %s", e, exc_info=True)
             return Response(
                 f"<html><body style='background:#0d1117;color:#ff7b72;font-family:sans-serif;padding:40px'>"
-                f"<h2>Error: {e}</h2></body></html>",
+                f"<h2>Error: {_html_escape(str(e))}</h2></body></html>",
                 mimetype="text/html",
             ), HTTPStatus.INTERNAL_SERVER_ERROR
 

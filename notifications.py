@@ -275,15 +275,14 @@ class NotificationManager:
             return
 
         prev_codes = ps.last_hms_codes
-        if new_codes == prev_codes:
-            return
         ps.last_hms_codes = new_codes
 
         now = time.monotonic()
-        added = {
-            c for c in new_codes - prev_codes
-            if not (c in ps.hms_alert_times and now - ps.hms_alert_times[c] < HMS_DEBOUNCE_S)
-        }  # a code flapping back in within the window was just alerted
+        in_window = {c for c, t in ps.hms_alert_times.items() if now - t < HMS_DEBOUNCE_S}
+        ps.hms_alerted -= new_codes - prev_codes - in_window  # back after the window: a new occurrence
+        # Every active code without a raised alert is a candidate on every update, so a code held back
+        # inside the window is raised at the first update after it, though the code set did not change.
+        added = new_codes - ps.hms_alerted - in_window
         if added:
             errors_payload = [
                 {
