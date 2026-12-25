@@ -224,8 +224,8 @@ def register_tools(mcp) -> int:
         )
     for fn in fns:
         title, read_only, destructive, idempotent, open_world = ANNOTATIONS[fn.__name__]
-        mcp.add_tool(
-            sdk.published(fn, read_only=read_only),
+        sdk.add_tool(
+            mcp, fn, read_only=read_only,
             title=title,
             annotations=ToolAnnotations(
                 title=title,

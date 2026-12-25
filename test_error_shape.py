@@ -6,7 +6,9 @@ Run directly (no pytest needed):  .venv/bin/python3 test_error_shape.py
 """
 
 import asyncio
+import functools
 import inspect
+import json
 import re
 import sys
 import types
@@ -91,20 +93,10 @@ def test_an_error_passes_the_published_return_type_of_a_text_or_list_tool():
 
     srv = sdk.make_server("t")
     for fn in (get_text, get_list):
-        srv.add_tool(sdk.published(fn, read_only=True))
-        if sdk.MCP_MAJOR == 1:
-            out = asyncio.run(srv.call_tool(fn.__name__, {"name": "p"}))
-            text = (out[0] if isinstance(out, tuple) else out)[0].text
-        else:
-            from mcp.client import Client
-
-            async def go(tool=fn.__name__):
-                async with Client(srv) as client:
-                    result = await client.call_tool(tool, {"name": "p"})
-                    assert not result.is_error, result
-                    return result.content[0].text
-            text = asyncio.run(go())
-        assert '"error": "gone"' in text or '"error":"gone"' in text, text
+        sdk.add_tool(srv, fn, read_only=True)
+        is_error, texts, _ = _through_client(srv, fn.__name__, {"name": "p"})
+        assert not is_error, texts
+        assert '"error": "gone"' in texts[0] or '"error":"gone"' in texts[0], texts
 
 
 def test_get_skill_lists_and_reads_every_file_and_nothing_else():
@@ -165,6 +157,128 @@ def test_a_new_sdk_serves_every_skill_file():
     served = asyncio.run(go())
     for path in sdk.SKILLS_DIR.rglob("*.md"):
         assert f"skill://{path.relative_to(sdk.SKILLS_DIR).as_posix()}" in served, path
+
+
+def _through_client(server_obj, tool: str, args: dict):
+    """One call through a real MCP client: (is_error, text blocks, structured half)."""
+    if sdk.MCP_MAJOR == 1:
+        from mcp.shared.memory import create_connected_server_and_client_session as connect
+        target = server_obj._mcp_server
+    else:
+        from mcp.client import Client as connect
+        target = server_obj
+
+    async def go():
+        async with connect(target) as client:
+            result = await client.call_tool(tool, args)
+            return (sdk._either(result, "is_error", "isError"), [b.text for b in result.content],
+                    sdk._either(result, "structured_content", "structuredContent"))
+    return asyncio.run(go())
+
+
+def _listed(srv):
+    if sdk.MCP_MAJOR == 1:
+        return asyncio.run(srv.list_tools())
+    from mcp.client import Client
+
+    async def go():
+        async with Client(srv) as client:
+            return (await client.list_tools()).tools
+    return asyncio.run(go())
+
+
+def test_every_registered_tool_fails_in_one_shape_on_the_wire():
+    srv = sdk.make_server("t")
+    fns = _registry.registered_tools()
+    for fn in fns:
+        @functools.wraps(fn)
+        def stand_in(*args, **kwargs):
+            raise ValueError("why")
+        sdk.add_tool(srv, stand_in, read_only=_registry.ANNOTATIONS[fn.__name__][1])
+    structured = 0
+    for fn in fns:
+        is_error, texts, data = _through_client(srv, fn.__name__, _kwargs(fn))
+        assert not is_error and len(texts) == 1 and json.loads(texts[0]) == {"error": "why"}, (fn.__name__, texts)
+        assert data is None or data == {"error": "why"}, (fn.__name__, data)
+        structured += data is not None
+    assert len(fns) == len(_registry.ANNOTATIONS) and structured >= 40, (len(fns), structured)
+
+
+def test_every_real_tool_reports_an_unknown_printer_on_the_wire():
+    seen = 0
+    for fn in _registry.registered_tools():
+        if fn.__name__ in NOT_CALLED:
+            continue
+        _, texts, data = _through_client(server.mcp, fn.__name__, _kwargs(fn))
+        try:
+            parsed = json.loads(texts[0])
+        except (IndexError, ValueError):
+            continue
+        if isinstance(parsed, dict) and isinstance(parsed.get("error"), str):
+            seen += 1
+            assert data is None or data == parsed, (fn.__name__, data)
+    assert seen >= 85, f"only {seen} tools were seen to fail on the wire"
+
+
+def t_str(name: str) -> str:
+    return "hello"
+
+
+def t_rows(name: str) -> list[dict]:
+    return [{"a": 1}, {"a": 2}]
+
+
+def t_empty(name: str) -> list[dict]:
+    return []
+
+
+def t_union_dict(name: str) -> dict | list:
+    return {"a": 1}
+
+
+def t_union_list(name: str) -> dict | list:
+    return [1, 2]
+
+
+def t_dict(name: str) -> dict:
+    return {"a": 1}
+
+
+def test_a_success_reply_is_what_the_sdk_builds_by_itself():
+    ours, theirs = sdk.make_server("ours"), sdk.make_server("theirs")
+    tools = (t_str, t_rows, t_empty, t_union_dict, t_union_list, t_dict)
+    for fn in tools:
+        sdk.add_tool(ours, fn, read_only=True)
+        theirs.add_tool(fn)
+    for fn in tools:
+        args = {"name": "p"}
+        assert _through_client(ours, fn.__name__, args) == _through_client(theirs, fn.__name__, args), fn.__name__
+
+
+def test_a_failure_keeps_its_other_keys_on_the_wire():
+    def get_or_fail(name: str) -> str | dict:
+        return {"error": "Error: gone", "detail": 1}
+
+    srv = sdk.make_server("t")
+    sdk.add_tool(srv, get_or_fail, read_only=True)
+    _, texts, data = _through_client(srv, "get_or_fail", {"name": "p"})
+    want = {"error": "gone", "detail": 1}
+    assert json.loads(texts[0]) == want and data == want, (texts, data)
+
+
+def test_the_output_schema_names_the_error():
+    srv = sdk.make_server("t")
+    _registry.register_tools(srv)
+    named = 0
+    for tool in _listed(srv):
+        schema = sdk._either(tool, "output_schema", "outputSchema")
+        if not schema:  # a tool that returns a plain dict: the SDK sends it as text only
+            continue
+        named += 1
+        props = schema["properties"]
+        assert "result" in props and "error" in props and props["error"]["type"] == "string", tool.name
+        assert not {"result", "error"} & set(schema.get("required", [])), tool.name
+    assert named >= 40, named
 
 
 if __name__ == "__main__":

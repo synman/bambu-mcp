@@ -16,7 +16,7 @@
 
 - 118 MCP tools, 89 HTTP routes (via `gen_docs.py`), 1 system prompt
 - Domain knowledge lives in `skills/<name>/SKILL.md`, served over the MCP Skills extension and by `get_skill`. Tool docstrings point there and never to an outside store. Each fact a skill states is pinned by its `test_skill_<name>.py`, so change the code, the skill and the test together
-- Errors: every tool failure reaches the client as `{"error": "<reason>"}`. `sdk.published()` does it for all tools, so a tool may return an `"Error: ..."` text or raise. A call with missing or wrong-typed arguments is refused by the SDK before the tool runs, in the SDK's own shape
+- Errors: every tool failure reaches the client as `{"error": "<reason>"}`, the same in the reply's text and in its structured half. Tools are registered through `sdk.add_tool()`, which wraps `sdk.published()`, so a tool may return an `"Error: ..."` text or raise. A call with missing or wrong-typed arguments is refused by the SDK before the tool runs, in the SDK's own shape
 - Calibration photos: `photo/` grades and scores any camera's photo. It holds no device code. Limits live in `photo/standard.py` only. `photo/stops.py` reads a sliced file for the `print-flaw-tune` skill and `photo/temp_tower.py` reads and ranks a tower for the `temperature-tower` skill, and `photo/tower_build.py` plans, sets and ramps calibration tower files and builds the flow rate test tiles; each keeps its own limits
 - All printer ops route through the bambu-printer-manager library via `session_manager.get_printer(name)`
 - The library is considered stable — do not modify it to solve MCP-layer problems

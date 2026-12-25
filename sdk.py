@@ -1,11 +1,12 @@
 """sdk.py: the one module that knows which major version of the MCP SDK is installed.
 
 Everything else imports the server class, the resource class and the HTTP app builder from here,
-so the server runs unchanged on mcp 1.26+ and on mcp 2.x. `published()` is the wrapper every tool
-is registered through. It gives every tool the same three things:
+so the server runs unchanged on mcp 1.26+ and on mcp 2.x. `add_tool()` is the one way to register a
+tool. It wraps the tool in `published()`, which gives every tool the same three things:
 
   errors   every failure reaches the caller as {"error": "<reason>"}: a refusal text, a dict whose
-           message repeats the word Error, and an exception all leave in that one shape;
+           message repeats the word Error, and an exception all leave in that one shape. `add_tool()`
+           keeps the shape in the structured half of the reply too, not in its text alone;
   overlap  on 2.x a plain function runs on a worker thread, so two calls can overlap. Writes to one
            printer take turns. A stop or a pause never waits for its turn;
   log      one line per call: tool, outcome, milliseconds. Never an argument or an error's text.
@@ -20,25 +21,29 @@ import inspect
 import logging
 import threading
 import time
+import typing
 from pathlib import Path
 
 import logs
+from mcp.types import CallToolResult
 
 try:
     from mcp.server.fastmcp import FastMCP as _Server
     from mcp.server.fastmcp.exceptions import ToolError
     from mcp.server.fastmcp.resources import FunctionResource
+    from mcp.server.fastmcp.utilities.func_metadata import func_metadata
     MCP_MAJOR = 1
     _MemoryBus = object
 except ImportError:
     from mcp.server import MCPServer as _Server
     from mcp.server.mcpserver.exceptions import ToolError
     from mcp.server.mcpserver.resources import FunctionResource
+    from mcp.server.mcpserver.utilities.func_metadata import func_metadata
     from mcp.server.subscriptions import InMemorySubscriptionBus as _MemoryBus
     MCP_MAJOR = 2
 
-__all__ = ["MCP_MAJOR", "SKILLS_DIR", "FunctionResource", "ToolError", "annotation", "http_app", "input_schema",
-           "make_server", "published", "push_resource_updated", "server_version", "write_turn"]
+__all__ = ["MCP_MAJOR", "SKILLS_DIR", "FunctionResource", "ToolError", "add_tool", "annotation", "http_app",
+           "input_schema", "make_server", "published", "push_resource_updated", "server_version", "write_turn"]
 
 # One line per tool call reaches the log even when the server's level is WARNING.
 calls = logging.getLogger("bambu_mcp.calls")
@@ -206,3 +211,47 @@ def published(fn, *, read_only: bool):
     if signature.return_annotation is not inspect.Signature.empty:
         call.__annotations__["return"] = signature.return_annotation
     return call
+
+
+def _is_failure(value) -> bool:
+    return isinstance(value, dict) and isinstance(value.get("error"), str) and bool(value["error"])
+
+
+def _one_reply_shape(call):
+    """`call`, or a wrapper that sends a failure in the structured half as it is in the text.
+
+    When a tool may return more than a plain dict, the SDK files every return under "result", a
+    failure dict too. The wrapper has the SDK build the reply, then takes a failure out of "result".
+    A tool that returns a plain dict needs nothing: the SDK sends it as text only.
+    """
+    meta = func_metadata(call)
+    if not meta.wrap_output:
+        return call
+    signature = inspect.signature(call, eval_str=True)
+    either = typing.TypedDict(f"{call.__name__}Output", {"result": signature.return_annotation, "error": str},
+                              total=False)
+
+    @functools.wraps(call)
+    def wrapper(*args, **kwargs):
+        value = call(*args, **kwargs)
+        reply = meta.convert_result(value)
+        if MCP_MAJOR == 1:
+            content, structured = reply
+            return CallToolResult(content=list(content),
+                                  structuredContent=structured["result"] if _is_failure(value) else structured)
+        if _is_failure(value):
+            reply.structured_content = reply.structured_content["result"]
+        return reply
+
+    annotated = typing.Annotated[CallToolResult, either]
+    wrapper.__signature__ = signature.replace(return_annotation=annotated)
+    wrapper.__annotations__ = {**call.__annotations__, "return": annotated}
+    return wrapper
+
+
+def add_tool(server, fn, *, read_only: bool, **options):
+    """Register `fn` on `server`: the one way to register a tool, so every failure has one shape.
+
+    The shape holds in the reply's text and in its structured half, whatever the tool returns.
+    """
+    server.add_tool(_one_reply_shape(published(fn, read_only=read_only)), **options)

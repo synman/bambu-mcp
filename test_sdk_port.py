@@ -114,7 +114,7 @@ def test_the_model_reads_the_reason_for_a_crash():
         raise ValueError("the reason, in words")
 
     srv = sdk.make_server("t")
-    srv.add_tool(sdk.published(set_thing, read_only=False))
+    sdk.add_tool(srv, set_thing, read_only=False)
     is_error, text = _call(srv, "set_thing", {"name": "p1"})
     assert not is_error and json.loads(text) == {"error": "the reason, in words"}, text
 
