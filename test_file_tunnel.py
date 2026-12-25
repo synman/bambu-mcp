@@ -23,7 +23,7 @@ import tempfile
 import threading
 import time
 import zipfile
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from bpm import filetunnel
@@ -36,6 +36,7 @@ _DOC = Path(__file__).resolve().parent / "docs" / "lan-file-tunnel-protocol.md"
 _FENCE = "`" * 3
 CODE = "12345678"
 SILENT_HOLD = 1.5  # seconds a silent fake waits for the next frame before it hangs up
+MAGIC_LOGIN = 0x0101013F
 MAGIC = 0x0102013F
 USB = "/media/usb0/"
 HIST = "/userdata/model/history/"
@@ -56,7 +57,7 @@ _WRITES_SRC = re.search("## Writes.*?" + _FENCE + "python\n(.*?)" + _FENCE,
                         _TEXT, re.S).group(1)
 Path(_TMP.name, "tunnel6000.py").write_text(_CLIENT_SRC)
 sys.path.insert(0, _TMP.name)
-import tunnel6000 as doc  # noqa: E402
+doc = __import__("tunnel6000")  # by name: an import line would read as an undeclared package
 
 _WRITES = {}
 exec(_WRITES_SRC, _WRITES)  # the doc's own upload and delete_usb helpers
@@ -74,10 +75,12 @@ MODEL_A = _zip({"Metadata/slice_info.config": SLICE_XML, "Metadata/plate_1.png":
 BIG = _zip({"Metadata/slice_info.config": SLICE_XML, "Metadata/plate_1.png": PNG,
             "Metadata/plate_1.gcode": os.urandom(300_000)})
 HISTORY = [(f"hist_{i}.gcode.3mf", MODEL_A) for i in range(8)]
+LIMITS = _zip({"Metadata/small.bin": bytes(243_560), "Metadata/large.bin": bytes(259_145)})
+LOGIN = b"bblp".ljust(8, b"\0") + CODE.encode().ljust(8, b"\0")
 
 
-def _is_int(value):
-    return isinstance(value, int) and not isinstance(value, bool)
+def _is_count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 @functools.lru_cache(maxsize=1)
@@ -180,23 +183,27 @@ class FakePrinter:
         self._frame_seq += 1
 
     def _session(self, sock):
-        _magic, login = self._read_frame(sock)
-        if login[8:].rstrip(b"\0") != CODE.encode():
-            return  # a wrong access code: the fake closes the socket
+        magic, login = self._read_frame(sock)
+        if magic != MAGIC_LOGIN or login != LOGIN:
+            return  # a wrong login layout, user or access code: the fake closes the socket
         self._send(sock, b"\0\0\0\0")
         if self.silent:
             # a client with no timeout of its own then fails late, and never hangs a test run
             sock.settimeout(SILENT_HOLD)
+        ready = False
         while True:
-            _magic, payload = self._read_frame(sock)
+            magic, payload = self._read_frame(sock)
+            if magic != MAGIC:
+                continue
             head, _, rest = payload.partition(b"\n\n")
             msg = json.loads(head)
             if msg.get("mtype") == 12291:
+                ready = True
                 self._send(sock, json.dumps({"result": 0, "sequence": 0}).encode())
                 if self.close_after_login:
                     return
                 continue
-            if self.silent or msg.get("mtype") != 12289:
+            if self.silent or not ready or msg.get("mtype") != 12289:
                 continue
             for reply, body in self._rpc(msg, rest):
                 if self._notify_due:
@@ -238,9 +245,10 @@ class FakePrinter:
         else:
             entries = self._entries(self.history, HIST, 0)
             entries += self._entries(FACTORY, FACTORY_DIR, len(self.history))
-        if _is_int(req.get("start")):
+        # The printer ignores a negative count. A negative start is not measured: ignored here too.
+        if _is_count(req.get("start")):
             entries = entries[req["start"]:]
-        if _is_int(req.get("count")):
+        if _is_count(req.get("count")):
             entries = entries[:req["count"]]
         return [(0, {"file_lists": entries}, None)]
 
@@ -363,6 +371,7 @@ def test_doc_client_lists_both_storages():
         assert [e["name"] for e in internal] == (
             [n for n, _ in HISTORY] + [n for n, _ in FACTORY])
         assert all(set(e) == {"name", "path", "size", "time"} for e in usb + internal)
+        assert [t.list_files(storage=w) for w in ("external", "udisk")] == [usb, internal]
         assert usb[0]["path"] == "/media/usb0/job_1.gcode.3mf"
         assert usb[0]["size"] == len(BIG)
         assert internal[0]["path"] == "/userdata/model/history/hist_0.gcode.3mf"
@@ -377,12 +386,16 @@ def test_doc_client_pages_with_integers_only():
         assert t.list_files(start=1, count=2) == full[1:3]
         assert t.list_files(start=1, count=99) == full[1:]
         assert t.list_files(start="1") == full
+        assert t.list_files(count=0) == []
+        assert t.list_files(count=-1) == full
+        assert t.list_files(start=-1) == t.list_files(start=True) == full
 
 
 def test_doc_client_rejects_an_unknown_list_type():
     with FakePrinter(usb=USB_TWO) as fake, closing(_doc(fake)) as t:
         msg = _raises(doc.TunnelError, lambda: t.list_files(type="photo"))
         assert "result 16" in msg
+        assert all(t.call(1, {"type": k})[0]["result"] == 0 for k in ("timelapse", "video"))
 
 
 def test_doc_client_downloads_a_usb_file_in_frames():
@@ -457,6 +470,8 @@ def test_doc_upload_lands_on_usb_and_overwrites():
 def test_doc_upload_to_internal_evicts_the_oldest_of_eight():
     with FakePrinter(history=HISTORY) as fake, closing(_doc(fake)) as t:
         _WRITES["upload"](t, "new_job.gcode.3mf", MODEL_A, storage="emmc")
+        _WRITES["upload"](t, "new_job.gcode.3mf", MODEL_A, storage="emmc")
+        assert fake.upload_inits == [1, 19]
         hist = [e["name"] for e in t.list_files(storage="internal")
                 if e["path"].startswith(HIST)]
         assert hist == ["new_job.gcode.3mf"] + [n for n, _ in HISTORY[:7]]
@@ -517,6 +532,93 @@ def test_bpm_tunnel_times_out_on_a_silent_printer():
         # bpm gave up on its own clock, before the fake hangs up at SILENT_HOLD
         assert time.monotonic() - started < SILENT_HOLD - 0.5
         assert "closed by the printer" not in msg
+
+
+def _member(t, name):
+    reply, body = t.call(2, {"paths": [USB + name]})
+    return reply["result"], body
+
+
+def test_member_read_follows_the_measured_size_limit():
+    with FakePrinter(usb=[("limits.gcode.3mf", LIMITS)]) as fake, closing(_doc(fake)) as t:
+        assert _member(t, "limits.gcode.3mf#Metadata/small.bin") == (0, bytes(243_560))
+        assert _member(t, "limits.gcode.3mf#Metadata/large.bin")[0] == 14
+
+
+def test_member_read_refuses_a_bare_path_and_an_unknown_member():
+    with FakePrinter(usb=USB_TWO) as fake, closing(_doc(fake)) as t:
+        assert _member(t, "model_a.gcode.3mf#Metadata/slice_info.config") == (0, SLICE_XML)
+        assert _member(t, "model_a.gcode.3mf")[0] == 14
+        assert _member(t, "model_a.gcode.3mf#Metadata/none.config")[0] == 14
+        assert _member(t, "none.gcode.3mf#Metadata/slice_info.config")[0] == 14
+
+
+def test_delete_outside_the_usb_stick_is_refused():
+    with FakePrinter(usb=USB_TWO, history=HISTORY) as fake, closing(_doc(fake)) as t:
+        before = (t.list_files(), t.list_files(storage="internal"))
+        reply, _ = t.call(3, {"paths": [HIST + "hist_0.gcode.3mf"]})
+        assert reply["result"] == 2
+        assert (t.list_files(), t.list_files(storage="internal")) == before
+
+
+def test_fake_printer_answers_malformed_requests_with_result_2():
+    with FakePrinter() as fake, closing(_doc(fake)) as t:
+        # The fake's own rule: how a real printer answers these is not measured.
+        for cmd, req in ((3, {}), (4, {"path": "mem:/16"}), (5, {"frag_id": 0}), (5, {"storage": "x"})):
+            assert t.call(cmd, req)[0]["result"] == 2, (cmd, req)
+
+
+@contextmanager
+def _raw(fake, login, magic=MAGIC_LOGIN):
+    """A bare TLS socket that has sent one login frame. For layouts no real client sends."""
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE  # the fake's certificate is self-signed
+    with socket.create_connection(("127.0.0.1", fake.port), 2) as tcp, ctx.wrap_socket(tcp) as sock:
+        sock.sendall(struct.pack("<IIII", len(login), magic, 0, 0) + login)
+        yield sock
+
+
+def _answer(sock):
+    """The payload of the next frame, b"" for a hang-up, None for silence."""
+    try:
+        head = FakePrinter._read_exact(sock, 16)
+        return FakePrinter._read_exact(sock, struct.unpack("<IIII", head)[0])
+    except TimeoutError:
+        return None
+    except ConnectionError:
+        return b""
+
+
+def test_fake_printer_takes_only_the_documented_login():
+    # The fake's own rule. How a real printer answers a wrong layout is not measured.
+    with FakePrinter() as fake:
+        for login, magic, answer in ((LOGIN, MAGIC_LOGIN, b"\0\0\0\0"),
+                                     (LOGIN, MAGIC, b""),
+                                     (b"user".ljust(8, b"\0") + LOGIN[8:], MAGIC_LOGIN, b""),
+                                     (LOGIN.ljust(64, b"\0"), MAGIC_LOGIN, b"")):
+            with _raw(fake, login, magic) as sock:
+                assert _answer(sock) == answer, (login, hex(magic))
+
+
+def test_fake_printer_answers_only_known_commands_after_setup():
+    ask = json.dumps({"mtype": 12289, "cmdtype": 1, "sequence": 7, "req": {"type": "model"}}).encode()
+    setup = json.dumps({"mtype": 12291, "sequence": 0, "req": {}}).encode()
+    with FakePrinter(usb=USB_TWO) as fake, _raw(fake, LOGIN) as sock:
+        def send(payload, magic=MAGIC):
+            sock.sendall(struct.pack("<IIII", len(payload), magic, 0, 0) + payload)
+        assert _answer(sock) == b"\0\0\0\0"
+        sock.settimeout(0.3)
+        send(ask)
+        assert _answer(sock) is None
+        send(setup, MAGIC_LOGIN)
+        assert _answer(sock) is None
+        send(setup)
+        assert json.loads(_answer(sock))["result"] == 0
+        send(ask)
+        assert json.loads(_answer(sock))["sequence"] == 7
+        send(ask.replace(b'"cmdtype": 1', b'"cmdtype": 6'))
+        assert _answer(sock) is None
 
 
 def test_fake_printer_hangs_up_after_its_silent_hold():
