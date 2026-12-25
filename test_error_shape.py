@@ -146,6 +146,17 @@ def test_the_instructions_name_every_skill_and_fit():
         assert folder.parent.name in text, folder.parent.name
 
 
+def test_every_skill_header_is_plain_text_a_newer_sdk_can_load():
+    """The newer SDK reads the header as YAML at start and refuses to serve a bad one. The older one never looks."""
+    heads = {p.parent.name: p.read_text(encoding="utf-8").split("---")[1].strip().splitlines()
+             for p in sdk.SKILLS_DIR.glob("*/SKILL.md")}
+    assert heads
+    for name, head in heads.items():
+        for line in (line for line in head if line[0] != " "):  # an indented line belongs to a ">-" block: any text will do
+            value = line.split(": ", 1)[1]
+            assert value == ">-" or ": " not in value and " #" not in value and value[-1] != ":" and value[0].isalnum(), (name, line[:60])
+
+
 def test_a_new_sdk_serves_every_skill_file():
     if sdk.MCP_MAJOR == 1:
         return

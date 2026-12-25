@@ -315,9 +315,10 @@ Judge a flow calibration print from a photo, whatever camera took it.
 - capture_photo(name, frames=8, bursts=3, ambient_check=False, clear_glare=""): averages bursts from the printer's camera into one still and its repeats for scoring; ambient_check also measures other light with the chamber light off; clear_glare (tile plan or boxes) blinks the lamp to get glare off the tiles
 - judge_flow_tiles(photo, tiles, ...): grades the photo, scores the tiles it can, builds a report page; tiles is boxes or the tile plan's file name
 - compare_flow_tile_photos(photos, ...): measures the print lines across two or more photos, calls each tile flat, over or under
+- rank_flow_tiles(photos, ...): ranks flow or speed tiles over several photos with the lamp light taken out, builds the final report page
 - judge_flow_tower(breaks, ...): turns the layer where a max flow tower breaks into a speed limit
 
-Find why one spot of a finished print came out worse than the rest, pick a nozzle temperature from a tower, and build the file of a calibration tower or of the flow rate tiles.
+Find why one spot of a finished print came out worse than the rest, pick a nozzle temperature from a tower, and build the file of a calibration tower or of the flow rate and speed tiles.
 
 ### Print Tuning (tools/print_tuning.py)
 - compare_gcode_stops(gcode_file, box, ...): nozzle stops and filament laid in one area of a sliced file against the rest
@@ -328,6 +329,7 @@ Find why one spot of a finished print came out worse than the rest, pick a nozzl
 - ramp_flow_tower(gcode_file, start, end): sets each layer's wall speed in a sliced vase so flow rises with height
 - read_flow_tower(gcode_file, plate): the flow a sliced max flow tower really asks for, by height
 - build_flow_rate_tiles(project_file, model_file, ...): the project file of the flow rate test tiles and a tile plan, placed for the printer's camera
+- build_flow_speed_tiles(project_file, speeds, ...): the same for a plate of tiles that differ only in volumetric speed
 
 ### Skills
 Load a skill by name, or read it with get_skill(name) when your client does not load served skills.

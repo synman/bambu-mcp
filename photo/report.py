@@ -71,6 +71,18 @@ def _shown(img):
     return small, scale, 1 / min(1, PAGE_W / small.width, PHOTO_H / small.height)
 
 
+def _outlined(img, quads, say):
+    """The photo sized for the page with every tile outlined and named."""
+    small, scale, px = _shown(img)
+    draw, font = ImageDraw.Draw(small), ImageFont.load_default(size=22 * px)
+    for k, q in quads.items():
+        pts = [(x * scale, y * scale) for x, y in q]
+        draw.line([*pts, pts[0]], fill="#ffffff", width=round(2 * px))
+        at = tuple(sum(axis) / 4 for axis in zip(*pts))
+        draw.text(at, say(k), font=font, fill="#ffffff", anchor="mm", stroke_width=round(3 * px), stroke_fill=INK)
+    return small
+
+
 def _page(title, line, facts, body, limits):
     fact_html = "".join(f"<div><span>{esc(a)}</span><b>{esc(b)}</b></div>" for a, b in facts)
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -163,13 +175,7 @@ def texture_page(names_, imgs, result, shots, quads, facts=()):
             f'<th>Times the flattest</th><th>Skew</th><th>Why not</th></tr>{rows}</table></div>'
             f'<ul>{"".join(f"<li>{esc(w[0].upper() + w[1:])}.</li>" for w in result["warnings"])}</ul></section>')
     for name, img, seen, quad in zip(names_, imgs, shots, quads):
-        small, scale, px = _shown(img)
-        draw, font = ImageDraw.Draw(small), ImageFont.load_default(size=22 * px)
-        for k, q in quad.items():
-            pts = [(x * scale, y * scale) for x, y in q]
-            draw.line([*pts, pts[0]], fill="#ffffff", width=round(2 * px))
-            at, text = tuple(sum(axis) / 4 for axis in zip(*pts)), signed(k).replace(MINUS, "-")
-            draw.text(at, text, font=font, fill="#ffffff", anchor="mm", stroke_width=round(3 * px), stroke_fill=INK)
+        small = _outlined(img, quad, lambda k: signed(k).replace(MINUS, "-"))
         cells = "".join(f'<div class="tile"><img src="{_uri(texture.close_up(m))}" alt="Centre of tile {signed(k)}"><div class="lab">{signed(k)}</div>'
                         f'<div class="tag">{esc(m["fault"])}</div></div>' for k, m in seen.items())
         nums = "".join(f"<tr><td>{signed(k)}</td><td>{m['lines']:.1f}</td><td>{m['rest']:.1f}</td><td>{m['total']:.1f}</td><td>{m['skew']:+.2f}</td>"
@@ -200,6 +206,57 @@ def texture_sheet(names_, result, shots):
     path = public_url.GENERATED_DIR / f"flow_sheet_{time.strftime('%Y%m%d-%H%M%S')}_{uuid.uuid4().hex[:6]}.png"
     sheet.save(path)
     return path
+
+
+def ranked_page(result, shots, raw, history=(), facts=()):
+    """The scores with the light taken out, how the tests led here, and every photo with its outlines.
+
+    shots: (caption, img, outlines) per photo. raw: the first photo's own numbers per tile, from standard.measure.
+    """
+    speed = result["unit"] == "mm3/s"
+    say = str if speed else signed
+    unit = " mm\u00b3/s" if speed else ""
+    pick, scores = result["pick"], result["scores"]
+    listed = ", ".join(say(k) for k in result["tied"])
+    if pick is None:
+        head, line = ("No speed stands out", "The photos show no first rough speed.") if speed else (f"It is between {listed}", "A fingertip has to pick.")
+    elif not result["provisional"]:
+        head, line = f"{say(pick)}{unit} wins", "Your own pick decided it."
+    elif speed:
+        head, line = (f"The photos point to {say(pick)}{unit}",
+                      f"Provisional. The top turns rough at {say(result['rough_from'])}, and this is the fastest speed under it. Under the limit faster is better, "
+                      "so the smoothest tile is not the pick. A fingertip has to confirm it. It goes in the filament preset as Max volumetric speed.")
+    else:
+        head, line = f"The photos point to {say(pick)}", "Provisional until a fingertip confirms it."
+    most = max(s["score"] for s in scores.values())
+    top = max(float(np.percentile(np.concatenate([m["patch"].ravel() for m in raw.values()]), 99.5)), 1e-6) if raw else 1
+    cells, rows = [], []
+    for k, s in scores.items():
+        tag = "pick" if k == pick else "roughest" if s["score"] == most else "smoothest" if k == result["smoothest"] else ""
+        close = _uri(Image.fromarray((np.clip(raw[k]["patch"] / top, 0, 1) ** (1 / 2.2) * 255).astype("uint8")).resize((400, 200), Image.LANCZOS)) if k in raw else ""
+        cells.append(f'<div class="tile{" pick" if k == pick else ""}" tabindex="0" data-tip="{esc(say(k) + unit)}\nscore {s["score"]:.2f}">'
+                     + (f'<img src="{close}" alt="Centre of tile {esc(say(k))}">' if close else "")
+                     + f'<div class="plot"><span>{s["score"]:.2f}</span><div class="bar" style="height:{max(1, round(BAR_PX * s["score"] / most))}px"></div></div>'
+                     f'<div class="lab">{esc(say(k))}</div><div class="tag">{tag}</div></div>')
+        rows.append(f"<tr><td>{esc(say(k))}</td><td>{s['score']:.2f}</td><td>{s['low']:.2f} to {s['high']:.2f}</td><td>{s['photos']}</td>"
+                    f"<td>{format(raw[k]['rough'] * 100, '.1f') + '%' if k in raw else ''}</td></tr>")
+    rows += [f"<tr><td>{esc(say(k))}</td><td></td><td></td><td></td><td></td><td>{esc(why)}</td></tr>" for k, why in result["left_out"].items()]
+    warns = "".join(f"<li>{esc(w[0].upper() + w[1:])}.</li>" for w in result["warnings"])
+    body = (f'<section><h2>Final scores, lamp light taken out</h2><p class="sub">1 is the average tile and lower is smoother. Built from {len(shots)} photos. '
+            f'Two scores under {result["gap"]:.1f} times apart are a tie.</p><div class="strip" style="margin-top:16px">{"".join(cells)}</div><ul>{warns}</ul>'
+            f'<div class="wide"><table><tr><th>{"Speed, mm\u00b3/s" if speed else "Tile"}</th><th>Final score</th><th>Range over the checks</th><th>Photos</th>'
+            f'<th>Raw, first photo</th>{"<th>Left out</th>" if result["left_out"] else ""}</tr>{"".join(rows)}</table></div>'
+            '<p class="sub" style="margin-top:10px">The range is how far a score moves when the sum is done another way and, from 3 photos on, when one is left out. A photo counts only when glare left enough of the tile. The raw number and the close-ups follow where a tile sits under the lamps, so do not pick from them.</p></section>')
+    if history:
+        cell = '<td style="text-align:left">'
+        body += ('<section><h2>How the tests led here</h2><div class="wide"><table><tr><th>Test</th><th style="text-align:left">Result</th><th style="text-align:left">Decided by</th></tr>'
+                 + "".join(f"<tr><td>{esc(h['test'])}</td>{cell}{esc(h['result'])}</td>{cell}{esc(h['decided_by'])}</td></tr>" for h in history) + "</table></div></section>")
+    pics = [(caption, _outlined(img, quads, lambda k: say(k).replace(MINUS, "-"))) for caption, img, quads in shots]
+    small = "".join(f'<div><img class="photo" src="{_uri(p.resize((520, round(p.height * 520 / p.width)), Image.LANCZOS))}" alt="{esc(c)}"><p class="sub">{esc(c)}</p></div>' for c, p in pics[1:])
+    body += (f'<section><h2>The photos</h2><p class="sub">Each outline must sit on its tile. One that does not means a wrong bed height, and then the scores are wrong too.</p>'
+             f'<img class="photo" src="{_uri(pics[0][1])}" alt="{esc(pics[0][0])}"><p class="sub">{esc(pics[0][0])}</p>'
+             f'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px">{small}</div></section>')
+    return _page(head, line, facts, body, "These scores read light, not touch. How many times rougher a tile scores is not how much rougher it feels. A camera can call a tile smooth that a fingertip finds rough, and it does not see too much flow.")
 
 
 def tower_page(result, table, margin, source, img=None, read=None, check=None, facts=()):

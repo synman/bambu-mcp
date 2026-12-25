@@ -1,6 +1,6 @@
 ---
 name: flow-tile-judge
-description: Judge filament flow calibration prints from a photo taken by any camera, a phone or the printer's own. Two jobs. Flow rate (flow ratio, extrusion multiplier) tiles, coarse or fine pass, turned into a new flow ratio. And the max volumetric speed (max flow) tower, turned into a speed limit. Use when a user prints or photographs either one, or asks "which tile is best", "look at my flow tiles", "under or over extruded", "5 feels the smoothest", "what flow ratio do I set", "why was my photo refused", "where does the tower break", "what max volumetric speed do I set". Not for K value or pressure advance lines, temperature towers or a finished part.
+description: Judge filament flow calibration prints from a photo taken by any camera, a phone or the printer's own. Three jobs. Flow rate (flow ratio, extrusion multiplier) tiles, coarse or fine pass, turned into a new flow ratio. And the max volumetric speed (max flow) tower, turned into a speed limit. And the speed plate, which finds the fastest volumetric speed that still prints a smooth top, ranked from several photos. Use when a user prints or photographs any of them, or asks "which tile is best", "look at my flow tiles", "under or over extruded", "5 feels the smoothest", "what flow ratio do I set", "why was my photo refused", "where does the tower break", "what max volumetric speed do I set", "show me the calibration report". Not for K value or pressure advance lines, temperature towers or a finished part.
 ---
 
 # Flow tiles and the max flow tower
@@ -12,11 +12,14 @@ choice, and on dark filament it can name a likely winner. When touch and photo d
 |---|---|
 | `judge_flow_tiles` | grades the photo, scores the tiles it can, works out the new ratio, builds a report page |
 | `compare_flow_tile_photos` | measures the print lines in two or more tilted photos, calls each tile flat, over or under |
+| `rank_flow_tiles` | ranks the tiles of a planned plate over several printer camera photos with the lamp light taken out, builds the final report page |
+| `build_flow_speed_tiles` | builds a plate of tiles that differ only in volumetric speed |
 | `judge_flow_tower` | turns the layer where the wall breaks into a limit, builds a report page |
 | `capture_photo` | averages bursts from the printer's camera into one still and its repeat pictures, can measure other light with the chamber light off, can clear the lamp's glare off the tiles, and says whether the chamber light was on |
 
 For the tower, read `references/max-flow-tower.md` now. It also shows how to build the tower's file with
-`plan_calibration_tower`, `apply_slice_settings`, `ramp_flow_tower` and `read_flow_tower`. The rest of this page is about tiles.
+`plan_calibration_tower`, `apply_slice_settings`, `ramp_flow_tower` and `read_flow_tower`. For the speed plate, or when the printer's
+camera cannot separate the tiles of a planned plate, read `references/speed-plate.md`. The rest of this page is about flow rate tiles.
 
 ## Build the tiles with no slicer window
 
@@ -151,7 +154,7 @@ the user's job.
 
 ## 6. Tell the user
 
-Link `report_url` (null when the server cannot serve links, then give `report_path`, a file on the server): it shows the photo with each tile outlined, close-ups under one shared brightness, the scores and the checks.
+Every calibration ends with its report page in front of the user. Open `report_url` for them, or link it (null when the server cannot serve links, then give `report_path`, a file on the server): it shows the photo with each tile outlined, close-ups under one shared brightness, the scores and the checks.
 Keep the message short: the pick or the set it is between, whether a finger confirmed it, any tile left out, and the new ratio.
 
 ## When a call fails
@@ -164,6 +167,7 @@ Keep the message short: the pick or the set it is between, whether a finger conf
 | corners do not go around the face | list them in order around the tile |
 | touch_pick ... is not one of the tiles | pass a label you also gave in `tiles` |
 | taken with the chamber light off | it is the dark picture of an ambient check, or the light was off: pass the lit photo |
+| that tile plan is a speed plate | one photo cannot rank speeds: use `rank_flow_tiles`, see `references/speed-plate.md` |
 | not a tile plan from build_flow_rate_tiles | pass the `plan` name the build returned |
 | no glare to clear | nothing on the tiles is blown out: capture without `clear_glare` |
 | frames were caught as the lamp faded | too few were usable: try once more, then see Limits in `references/printer-camera.md` |

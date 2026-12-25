@@ -11,10 +11,10 @@ and stop the local stream server (start_stream, stop_stream), and for set_user_p
 writes only the server's local preference file. The tools that only show data are
 read-only even though they write a temp file or open a viewer or browser tab (view_stream,
 open_charts, open_job_state, open_plate_layout, open_plate_viewer, judge_flow_tiles,
-compare_flow_tile_photos, judge_flow_tower), as is analyze_active_job,
+compare_flow_tile_photos, rank_flow_tiles, judge_flow_tower), as is analyze_active_job,
 compare_gcode_stops and read_temperature_tower only read an uploaded file and rank_temperature_tower only does
 arithmetic, so all three are idempotent; so are plan_calibration_tower (arithmetic) and read_flow_tower (reads an
-uploaded file), while apply_slice_settings, ramp_flow_tower and build_flow_rate_tiles write a new file in the uploads
+uploaded file), while apply_slice_settings, ramp_flow_tower, build_flow_rate_tiles and build_flow_speed_tiles write a new file in the uploads
 folder and refuse to write it twice, so they are neither read-only nor idempotent;
 whose store_as_reference option is an opt-in mode; they are not idempotent because each repeat
 opens another window. get_pending_alerts is read-only because its purpose is to read, with the
@@ -136,6 +136,8 @@ ANNOTATIONS: dict[str, tuple[str, bool, bool, bool, bool]] = {
     "ramp_flow_tower": ("Bambu: Ramp Flow Tower", False, False, False, False),
     "read_flow_tower": ("Bambu: Read Flow Tower", True, False, True, False),
     "build_flow_rate_tiles": ("Bambu: Build Flow Rate Tiles", False, False, False, False),
+    "build_flow_speed_tiles": ("Bambu: Build Flow Speed Tiles", False, False, False, False),
+    "rank_flow_tiles": ("Bambu: Rank Flow Tiles", True, False, False, False),
     "compare_flow_tile_photos": ("Bambu: Compare Flow Tile Photos", True, False, False, False),
     "judge_flow_tiles": ("Bambu: Judge Flow Tiles", True, False, False, False),
     "judge_flow_tower": ("Bambu: Judge Max Flow Tower", True, False, False, False),

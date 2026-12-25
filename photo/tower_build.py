@@ -1,5 +1,5 @@
 """photo/tower_build.py: plan a calibration tower, set a project file for it, ramp a flow tower and check the result,
-and build the project file of the flow rate test tiles.
+and build the project files of the flow rate and flow speed test tiles.
 
 Every function takes bytes or text and returns bytes or a dict. Nothing here reads or writes a file.
 """
@@ -11,12 +11,13 @@ import hashlib
 import io
 import json
 import math
+import random
 import re
 import statistics
 import zipfile
 from collections.abc import Callable
 
-from photo import tower
+from photo import tile_shapes, tower
 
 STEP_MM = 10                # a temperature tower's steps are this tall
 DEFAULT_STEP_C = 5
@@ -57,6 +58,13 @@ TILE_LAYERS_ABOVE_FIRST = 6
 TILE_LINE_ANGLE = 45 if TILE_LAYERS_ABOVE_FIRST % 2 == 0 else 135
 FACE_DEPTH_MM = 20.0        # the face is 20 mm deep; the label tab adds the rest on one long side
 TILE_SPEEDS = ("internal_solid_infill_speed", "top_surface_speed")
+SPEED_PREFIX = "flowspeed_"
+SPEED_COUNT = (2, 12)
+SPEED_RANGE = (0.5, 99.9)   # mm3/s: what fits in three digits under a tab
+SLOW_SPEEDS = ("outer_wall_speed", "inner_wall_speed", "sparse_infill_speed", "gap_infill_speed", "bridge_speed")
+FIRST_SPEEDS = ("initial_layer_speed", "initial_layer_infill_speed")
+CAP_ROOM = 1.1              # the filament's own cap goes this far over the fastest tile, so it never slows one down
+_LAYOUTS = 500
 _MODEL = "3D/3dmodel.model"
 _MODEL_SETTINGS = "Metadata/model_settings.config"
 # What a new tile project keeps of the old one. The rest belongs to the old object or its pictures.
@@ -381,7 +389,8 @@ def _test_tiles(model_bytes: bytes) -> list[dict]:
             points = [tuple(x * move[i] + y * move[3 + i] + z * move[6 + i] + move[9 + i] for i in range(3))
                       for x, y, z in points]
         percent = -int(found.group(2)) if found.group(1) else int(found.group(2))
-        tiles.append({"name": name, "percent": percent, "mesh": mesh.group(0), "points": points})
+        tiles.append({"name": name, "label": str(percent), "rank": (abs(percent), -percent), "percent": percent,
+                      "mesh": mesh.group(0), "points": points})
     return tiles
 
 
@@ -482,11 +491,108 @@ def flow_tiles(project_bytes: bytes, model_bytes: bytes, nozzle_mm: float, max_f
     place, when given, picks each tile's centre: it gets the tile sizes in priority order and returns the centres,
     or None to keep the centred block.
     """
-    nozzle_mm, max_flow_mm3s = float(nozzle_mm), float(max_flow_mm3s)
-    if not NOZZLE_MM[0] <= nozzle_mm <= NOZZLE_MM[1]:
-        raise ValueError(f"nozzle_mm is the nozzle diameter, {NOZZLE_MM[0]:g} to {NOZZLE_MM[1]:g}")
+    max_flow_mm3s = float(max_flow_mm3s)
     if not 0 < max_flow_mm3s < math.inf:
         raise ValueError("max_flow_mm3s must be above 0")
+
+    def rates(project, _used, width, layer, tiles):
+        cap = math.floor(max_flow_mm3s / (width * layer) + 1e-9)
+        if cap < 1:
+            raise ValueError("max_flow_mm3s is too low for this nozzle: the speed would be under 1 mm/s")
+        speeds = _tile_speeds(project, cap)
+        shared = {key: ",".join(map(str, value)) for key, value in speeds.items()}
+        flows = [f"{1 + tile['percent'] / 100:.2f}" for tile in tiles]
+        return ([shared | {"print_flow_ratio": flow} for flow in flows], [{"flow_ratio": float(flow)} for flow in flows],
+                {"top_speed": max(speeds["top_surface_speed"])})
+
+    return _tile_project(project_bytes, nozzle_mm, place, lambda: _test_tiles(model_bytes), rates)
+
+
+def spread_order(count: int, shuffle: int) -> list[int]:
+    """Which place each tile gets, so that speed does not rise with place. Another shuffle gives another order."""
+    rng, middle = random.Random(0), (count - 1) / 2
+    drawn = dict.fromkeys(tuple(rng.sample(range(count), count)) for _ in range(_LAYOUTS))
+    ranked = sorted(drawn, key=lambda order: abs(sum((i - middle) * (at - middle) for i, at in enumerate(order))))
+    return list(ranked[shuffle % len(ranked)])
+
+
+def speed_tiles(project_bytes: bytes, speeds, nozzle_mm: float, flow_ratio: float, shuffle: int = 0,
+                place: Callable[..., list | None] | None = None) -> tuple[bytes, dict]:
+    """A new project whose tiles differ only in the volumetric speed of their solid and top layers."""
+    try:
+        values = sorted(round(float(v), 1) for v in speeds)
+    except (TypeError, ValueError):
+        raise ValueError("speeds is a list of volumetric speeds in mm3/s, such as [8, 10, 12]") from None
+    low, high = SPEED_COUNT
+    if not low <= len(values) <= high or len(set(values)) != len(values):
+        raise ValueError(f"give {low} to {high} different speeds, at least 0.1 mm3/s apart")
+    if not SPEED_RANGE[0] <= values[0] <= values[-1] <= SPEED_RANGE[1]:
+        raise ValueError(f"each speed is {SPEED_RANGE[0]:g} to {SPEED_RANGE[1]:g} mm3/s")
+    flow_ratio = float(flow_ratio)
+    if not 0.5 <= flow_ratio <= 1.5:
+        raise ValueError("flow_ratio is the ratio to print every tile at, such as 0.98")
+
+    digits = 0 if all(value == int(value) for value in values) else 1
+
+    def tiles():
+        made = []
+        for value, at in zip(values, spread_order(len(values), int(shuffle))):
+            label = f"{value:.{digits}f}"
+            mesh, points = tile_shapes.mesh(label, at)
+            made.append({"name": SPEED_PREFIX + label, "label": label, "rank": at, "speed": value,
+                         "mesh": mesh, "points": points})
+        return made
+
+    def rates(project, used, width, layer, made):
+        section = layer * (width - layer * (1 - math.pi / 4)) * flow_ratio  # the slicer's own line shape: round at both sides
+        lines = {tile["speed"]: round(tile["speed"] / section, 1) for tile in made}
+        slow = lines[values[0]]
+        variants = len(_tile_speeds(project, slow)["top_surface_speed"])
+        shared = {key: ",".join([f"{slow:g}"] * variants) for key in SLOW_SPEEDS} | {"print_flow_ratio": "1"}
+        cap = round(values[-1] * CAP_ROOM, 1)
+        _set_filament(project, used, "filament_flow_ratio", lambda _: f"{flow_ratio:g}")
+        _set_filament(project, used, "filament_max_volumetric_speed", lambda old: f"{max(float(old), cap):g}")
+        _set_filament(project, used, "slow_down_layer_time", lambda _: "0")
+        for key in FIRST_SPEEDS:
+            if isinstance(project.get(key), list):
+                project[key] = [f"{min(float(v), slow):g}" for v in project[key]]
+        return ([shared | {key: ",".join([f"{lines[t['speed']]:g}"] * variants) for key in TILE_SPEEDS} for t in made],
+                [{"mm3s": t["speed"], "speed_mm_s": lines[t["speed"]]} for t in made],
+                {"top_speed": lines[values[-1]], "flow_ratio": flow_ratio, "unit": "mm3/s"})
+
+    return _tile_project(project_bytes, nozzle_mm, place, tiles, rates)
+
+
+def _set_filament(project: dict, used: str, key: str, new: Callable[[str], str]) -> None:
+    """Change one setting of the filament in use, for every extruder variant it is listed under."""
+    old, owner = project.get(key), project.get("filament_self_index")
+    if not isinstance(old, list) or not old:
+        raise ValueError(f"not a 3MF project (no usable {key})")
+    if not isinstance(owner, list) or len(owner) != len(old):
+        owner = [str(i + 1) for i in range(len(old))]
+    if used not in owner:
+        raise ValueError(f"not a 3MF project ({key} has no value for filament {used})")
+    try:
+        project[key] = [new(value) if who == used else value for value, who in zip(old, owner)]
+    except (TypeError, ValueError):
+        raise ValueError(f"not a 3MF project (no usable {key})") from None
+    if project[key] != old:
+        _mark_different(project, int(used), [key])
+
+
+def _mark_different(project: dict, at: int, keys: list[str]) -> None:
+    """The slicer keeps a value over its preset's only when the project lists it as different. Entry 0 is the print preset."""
+    differs = project.get("different_settings_to_system")
+    if isinstance(differs, list) and at < len(differs) and keys:
+        differs[at] = ";".join(sorted(set(filter(None, differs[at].split(";"))) | set(keys)))
+
+
+def _tile_project(project_bytes: bytes, nozzle_mm: float, place, make: Callable[[], list[dict]],
+                  rates: Callable) -> tuple[bytes, dict]:
+    """The project of a plate of test tiles. rates gives each tile's own settings, its report entries and the plate's."""
+    nozzle_mm = float(nozzle_mm)
+    if not NOZZLE_MM[0] <= nozzle_mm <= NOZZLE_MM[1]:
+        raise ValueError(f"nozzle_mm is the nozzle diameter, {NOZZLE_MM[0]:g} to {NOZZLE_MM[1]:g}")
     wrong = "not a 3MF project"
     with _open(project_bytes, wrong) as z:
         names = z.namelist()
@@ -513,7 +619,7 @@ def flow_tiles(project_bytes: bytes, model_bytes: bytes, nozzle_mm: float, max_f
     extruder = r'<metadata key="extruder" value="(\d+)"'
     used = (part and re.search(extruder, part.group(0))) or re.search(extruder, base[0])
     used = used.group(1) if used else "1"
-    tiles = _test_tiles(model_bytes)
+    tiles = make()
 
     layer = round(nozzle_mm / 2, 3)
     first = max(first_set, layer)
@@ -524,25 +630,23 @@ def flow_tiles(project_bytes: bytes, model_bytes: bytes, nozzle_mm: float, max_f
     if xy_scale <= TILE_GROW_ABOVE:
         xy_scale = 1.0
     width = round(nozzle_mm * 1.2, 3)
-    cap = math.floor(max_flow_mm3s / (width * layer) + 1e-9)
-    if cap < 1:
-        raise ValueError("max_flow_mm3s is too low for this nozzle: the speed would be under 1 mm/s")
-    speeds = _tile_speeds(project, cap)
-    variants = len(speeds["top_surface_speed"])
+    before = json.loads(json.dumps(project))
+    own, entry, facts = rates(project, used, width, layer, tiles)
+    variants = len(_tile_speeds(project, 1)["top_surface_speed"])
     common = {
         "wall_loops": "3", "top_one_wall_type": "topmost", "sparse_infill_density": "35%",
         "top_area_threshold": "100%", "bottom_shell_layers": "1", "top_shell_layers": "5", "detect_thin_wall": "1",
         "filter_out_gap_fill": "0", "sparse_infill_pattern": "zig-zag", "top_surface_line_width": f"{width:g}",
         "internal_solid_infill_line_width": f"{width:g}", "top_surface_pattern": "monotonic",
         "infill_direction": "45", "ironing_type": "no ironing",
-    } | {key: ",".join(map(str, value)) for key, value in speeds.items()}
+    }
     common["top_solid_infill_flow_ratio"] = ",".join(["1"] * variants)
 
     (mid_x, mid_y, _), _ = _box([p for t in tiles for p in t["points"]])
     boxes = [_box(tile["points"]) for tile in tiles]
     spots = None
     if place is not None:
-        by_priority = sorted(range(len(tiles)), key=lambda i: (abs(tiles[i]["percent"]), -tiles[i]["percent"]))
+        by_priority = sorted(range(len(tiles)), key=lambda i: tiles[i]["rank"])
         ranked = [(boxes[i][1][0] * xy_scale, boxes[i][1][1] * xy_scale) for i in by_priority]
         found = place(ranked, area, height_mm, width, float(TILE_LINE_ANGLE))
         if found is not None:
@@ -578,8 +682,7 @@ def flow_tiles(project_bytes: bytes, model_bytes: bytes, nozzle_mm: float, max_f
             f'transform="{xy_scale:.6g} 0 0 0 {xy_scale:.6g} 0 0 0 {z_scale:.6g} '
             f'{x:.6f} {y:.6f} {size[2] / 2 * z_scale:.6f}" printable="1"/>\n')
         rels.append(f' <Relationship Target="/{path}" Id="rel-{i + 1}" Type="{_REL_TYPE}"/>\n')
-        flow = f"{1 + tile['percent'] / 100:.2f}"
-        settings = {"name": tile["name"], "extruder": used} | common | {"print_flow_ratio": flow}
+        settings = {"name": tile["name"], "extruder": used} | common | own[i]
         faces = mesh.count("<triangle ")
         configs.append(
             f'  <object id="{object_id}">\n'
@@ -593,7 +696,7 @@ def flow_tiles(project_bytes: bytes, model_bytes: bytes, nozzle_mm: float, max_f
             f'    <model_instance>\n      <metadata key="object_id" value="{object_id}"/>\n'
             '      <metadata key="instance_id" value="0"/>\n'
             f'      <metadata key="identify_id" value="{101 + i}"/>\n    </model_instance>\n')
-        report.append({"label": str(tile["percent"]), "flow_ratio": float(flow), "x": round(x, 3), "y": round(y, 3),
+        report.append({"label": tile["label"], **entry[i], "x": round(x, 3), "y": round(y, 3),
                        "size": [round(size[0] * xy_scale, 3), round(size[1] * xy_scale, 3)], "face": face})
         depths.append(size[1] * xy_scale)
 
@@ -619,12 +722,8 @@ def flow_tiles(project_bytes: bytes, model_bytes: bytes, nozzle_mm: float, max_f
 
     changes = {"layer_height": f"{layer:g}", "initial_layer_print_height": f"{first:g}",
                "reduce_crossing_wall": "1"} | QUIET
-    changed = [k for k, v in changes.items() if project.get(k) != v]
     project.update(changes)
-    # the slicer keeps a value over its preset's only when the project lists it as different
-    differs = project.get("different_settings_to_system")
-    if isinstance(differs, list) and differs and changed:
-        differs[0] = ";".join(sorted(set(filter(None, differs[0].split(";"))) | set(changed)))
+    _mark_different(project, 0, [k for k in (*changes, *FIRST_SPEEDS) if project.get(k) != before.get(k)])
     entries[PROJECT] = json.dumps(project, indent=4).encode("utf-8")
 
     out = io.BytesIO()
@@ -633,7 +732,7 @@ def flow_tiles(project_bytes: bytes, model_bytes: bytes, nozzle_mm: float, max_f
             z.writestr(name, data)
     return out.getvalue(), {
         "tiles": report, "layer_height": layer, "first_layer": first, "z_scale": round(z_scale, 4),
-        "xy_scale": round(xy_scale, 4), "top_speed": max(speeds["top_surface_speed"]),
+        "xy_scale": round(xy_scale, 4), **facts,
         "layout": _rows(report, min(depths)),
         "line_mm": width, "line_angle": TILE_LINE_ANGLE, "height": height_mm,
         "printer_model": project.get("printer_model") or "", "area": list(area), "placed": spots is not None,

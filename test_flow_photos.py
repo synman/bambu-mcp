@@ -334,7 +334,7 @@ def test_a_runaway_tower_is_refused_before_it_is_built():
 def test_only_the_names_this_server_makes_are_served():
     with _dirs():
         for name, ok in (("photo_H2D_20261222-010203_0a1b2c.png", True), ("flow_report_tiles_20261222-010203_0a1b2c.html", True),
-                         ("photo_passport.png", False), ("flow_report_x.html", False), ("photo_H2D_20261222-010203_0a1b2c.html", False)):
+                         ("flow_report_ranked_20261222-010203_0a1b2c.html", True), ("photo_passport.png", False), ("flow_report_x.html", False), ("photo_H2D_20261222-010203_0a1b2c.html", False)):
             (public_url.GENERATED_DIR / name).write_text("x")
             assert (public_url.generated_file(name) is not None) == ok, name
 

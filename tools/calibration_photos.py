@@ -8,13 +8,19 @@ import math
 from contextlib import closing
 
 import public_url
+from camera import plate_view
 from camera.rtsps_stream import _redact_url
-from photo import fade, report, source, standard as std, texture, tiles as tile_scores, tower
+from photo import fade, light, report, source, standard as std, texture, tiles as tile_scores, tower
 from session_manager import session_manager
 from tools import camera
 from tools.climate import _light_node_command
 
 log = logging.getLogger("bambu_mcp." + __name__)
+
+SPEED_UNIT = "mm3/s"
+MAX_RANKED = 16  # photos in one ranking
+MAX_BED_Z = 400.0
+MAX_LINE_MM = 5.0       # no nozzle prints a wider line
 
 FILE_OFF = 0.15  # a flow ratio over 1 moves a tower a few percent off the typed range, never this much
 
@@ -183,6 +189,8 @@ def judge_flow_tiles(photo: str, tiles: dict | str, nozzle_mm: float = 0.4, touc
         out = []
         if from_plan:
             plan = _plan(tiles)
+            if plan.get("unit") == SPEED_UNIT:
+                raise ValueError("that tile plan is a speed plate: one photo cannot rank it, use rank_flow_tiles")
             if not by_printer:
                 raise ValueError("a tile plan's boxes fit only a capture_photo picture: "
                                  "give the boxes yourself for another camera")
@@ -311,6 +319,151 @@ def compare_flow_tile_photos(photos: list[dict], filament: str = "") -> dict:
                      "sheet_url": public_url.generated_url(sheet), "sheet_path": str(sheet)}
 
 
+def rank_flow_tiles(photos: list[dict], touch_pick: str = "", filament: str = "", history: list[dict] | None = None) -> dict:
+    """
+    Rank flow or speed tiles from several printer camera photos with the lamp light taken out, and build the final report.
+
+    WHEN to use: a speed plate from ``build_flow_speed_tiles`` is printed, or ``judge_flow_tiles`` could not
+    separate a planned plate. One photo's raw score follows where a tile sits under the lamps. Load the
+    ``flow-tile-judge`` skill first: it says how to take the photos. This tool moves nothing.
+
+    Args:
+        photos: 2 to 16 ``capture_photo`` pictures of one print, or of two plates with the same labels:
+            ``[{"photo": <file name>, "tiles": <tile plan file name>, "bed_z": 50}, ...]``. ``bed_z`` is the bed
+            height the picture was taken at. Leave it out for a bed that stands where the print left it.
+        touch_pick: Label the user's fingertip found best. It outranks the photos.
+        filament: Text for the report page.
+        history: Earlier tests to list on the page: ``[{"test": ..., "result": ..., "decided_by": ...}, ...]``.
+
+    Returns:
+        ``scores`` per label: ``score`` (1 is the average tile, lower is smoother), ``low`` and ``high`` over all
+        checks, and ``photos`` that read it. ``gap``: scores under this many times apart are a tie. ``halves``: the
+        method's own error. ``smoothest`` and ``tied`` with it. For a speed plate ``clean_to``, the fastest speed
+        before the first jump, and ``rough_from``, null when there is none. ``left_out`` with reasons, ``unit``,
+        ``warnings``, ``pick``, ``provisional`` and ``report_url``: open that page for the user.
+        ``{"error": ...}`` for a missing photo, a plan or bed height that does not fit, or too few readable tiles.
+    """
+    try:
+        shots, plans, history = _ranked_shots(photos), {}, _history(history)
+        for shot in shots:
+            plan = plans.get(shot["tiles"]) or _ranked_plan(shot["tiles"])
+            plans[shot["tiles"]] = plan
+            _read_shot(shot, plan)
+        first = plans[shots[0]["tiles"]]
+        if any(plan.get("unit") != first.get("unit") or {t["label"] for t in plan["tiles"]} != {t["label"] for t in first["tiles"]}
+               for plan in plans.values()):
+            raise ValueError("those tile plans do not hold the same labels: rank one kind of plate at a time")
+        solved = light.solve([shot["patches"] for shot in shots])
+        scores, speed = solved["scores"], first.get("unit") == SPEED_UNIT
+        smoothest = min(scores, key=lambda k: scores[k]["score"])
+        tied = [k for k in scores if scores[k]["score"] < solved["gap"] * scores[smoothest]["score"]]
+        clean_to, rough_from, steady = light.first_break(scores, solved["gap"]) if speed else (None, None, None)
+        labels = [t["label"] for t in first["tiles"]]
+        touch = None
+        if str(touch_pick).strip():
+            touch = next((k for k in labels if _same(k, touch_pick)), None)
+            if touch is None:
+                raise ValueError(f"touch_pick '{touch_pick}' is not one of the tiles: {', '.join(labels)}")
+    except ValueError as exc:
+        return {"error": str(exc)}
+    warnings = []
+    if len({(shot["tiles"], shot["bed_z"]) for shot in shots}) == 1:
+        warnings.append("every photo is from one bed height, so the light is hard to tell from the tiles: add photos at other heights")
+    if len(plans) == 1:
+        warnings.append("each tile was printed in one place, so tile and place are partly mixed: a second plate in another order settles it")
+    if speed and clean_to is None:
+        warnings.append(f"no speed from {min(scores, key=float)} to {max(scores, key=float)} is the first rough one, so the limit may lie outside this range")
+    if steady is False:
+        warnings.append(f"a speed above {rough_from} reads as smooth as the slow ones, so {rough_from} may only sit in a bad place")
+    if touch is not None and clean_to is not None and float(touch) > float(clean_to):
+        warnings.append(f"the fingertip and the photos disagree: the photos have the first rough speed at {rough_from}")
+    pick = touch if touch is not None else clean_to if speed else smoothest if len(tied) == 1 else None
+    result = {"unit": SPEED_UNIT if speed else "percent",
+              "scores": {k: {a: round(v, 3) for a, v in s.items()} for k, s in scores.items()}, "gap": round(solved["gap"], 2),
+              "halves": round(solved["halves"], 2), "smoothest": smoothest, "tied": tied, "clean_to": clean_to, "rough_from": rough_from,
+              "left_out": {k: f"read in {n} of {len(shots)} photos, needs {light.MIN_PHOTOS} that read another tile too"
+                           for k, n in solved["left_out"].items()},
+              "warnings": warnings, "pick": pick, "provisional": touch is None}
+    lead = shots[0]
+    raw = {k: std.measure(lead["img"], q, first["line_mm"] / first["xy_scale"]) for k, q in lead["quads"].items() if k in scores}
+    facts = [(a, b) for a, b in (("Filament", filament), ("Nozzle", f"{first['nozzle_mm']:g} mm"),
+                                 ("Flow ratio", f"{first['flow_ratio']:g}" if first.get("flow_ratio") else "")) if b]
+    page = report.ranked_page(result, [(f"Bed at {s['bed_z']:g} mm", s["img"], s["quads"]) for s in shots], raw, history, facts)
+    path = report.save("ranked", page)
+    log.info("rank_flow_tiles: photos=%d tiles=%d gap=%.2f clean_to=%s", len(shots), len(scores), solved["gap"], clean_to)
+    return result | {"report_url": public_url.generated_url(path), "report_path": str(path)}
+
+
+def _ranked_shots(photos) -> list[dict]:
+    if not isinstance(photos, list) or not 2 <= len(photos) <= MAX_RANKED:
+        raise ValueError(f"give 2 to {MAX_RANKED} photos of the same tiles")
+    if not all(isinstance(p, dict) and p.get("photo") and isinstance(p.get("tiles"), str) for p in photos):
+        raise ValueError('each photo is {"photo": file name, "tiles": tile plan file name, "bed_z": bed height in mm}')
+    if len({str(p["photo"]) for p in photos}) != len(photos):
+        raise ValueError("the same photo is listed twice")
+    return [{"photo": str(p["photo"]), "tiles": p["tiles"], "bed_z": p.get("bed_z")} for p in photos]
+
+
+def _history(history) -> list[dict]:
+    keys = ("test", "result", "decided_by")
+    if not isinstance(history or [], list) or not all(isinstance(h, dict) and all(str(h.get(k, "")).strip() for k in keys) for h in history or []):
+        raise ValueError('each history row is {"test": ..., "result": ..., "decided_by": ...}')
+    return [{k: str(h[k]) for k in keys} for h in history or []]
+
+
+def _ranked_plan(name: str) -> dict:
+    """The tile plan with the parts that place each tile at any bed height, checked: the file may have been edited by hand."""
+    plan = _plan(name)
+    try:
+        tiles = [{"label": t["label"], "face": [(float(x), float(y)) for x, y in t["face"]]} for t in plan["tiles"]]
+        numbers = [plan["height"], plan["camera"]["bed_z"], plan["nozzle_mm"], *(float(t["label"]) for t in tiles)]
+        whole = (all(math.isfinite(n) for n in numbers) and plan["height"] > 0 and len(tiles) > 1 and all(len(t["face"]) == 4 for t in tiles)
+                 and all(isinstance(t["label"], str) for t in tiles) and isinstance(plan["printer_model"], str)
+                 and plan["line_mm"] < MAX_LINE_MM and isinstance(plan.get("flow_ratio", 1), (int, float)))
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        log.debug("_ranked_plan: %s: %s", name, type(exc).__name__)
+        whole = False
+    if not whole:
+        raise ValueError(f"'{name}' is not a whole tile plan: build the plate again, or use the plan file as it was written")
+    return plan | {"tiles": tiles}
+
+
+def _read_shot(shot: dict, plan: dict) -> None:
+    """Add the picture, the bed height, each seen tile's outline and its patches, averaged over the repeat pictures."""
+    view = plate_view.view(plan.get("printer_model"))
+    if view is None:
+        raise ValueError("this server has no lens fit for that plan's printer, so it cannot place the tiles at another bed height")
+    taken = source.facts(shot["photo"])
+    if taken.get("camera") != "printer":
+        raise ValueError(f"'{shot['photo']}' is not a capture_photo picture: a tile plan fits only those")
+    img = source.load(shot["photo"])
+    if list(img.size) != list(view.picture):
+        raise ValueError(f"'{shot['photo']}' is {img.width} x {img.height} and that printer's camera gives {view.picture[0]} x {view.picture[1]}")
+    try:
+        bed_z = float(plan["camera"]["bed_z"] if shot["bed_z"] is None else shot["bed_z"])
+    except (TypeError, ValueError):
+        raise ValueError("bed_z is the bed height in mm") from None
+    if not 0 < bed_z <= MAX_BED_Z:
+        raise ValueError(f"bed_z is the bed height in mm, above 0 and up to {MAX_BED_Z:g}")
+    boxes = {t["label"]: (view.box(t["face"], plan["height"], bed_z), t["face"]) for t in plan["tiles"]}
+    seen = {k: face for k, (box, face) in boxes.items() if all(0 <= u <= img.width and 0 <= v <= img.height for u, v in box)}
+    quads = {k: boxes[k][0] for k in seen}
+    repeats, pics = taken.get("repeats"), []
+    for name in repeats if isinstance(repeats, list) else []:
+        try:
+            pics.append(source.load(name))
+        except ValueError as exc:
+            log.warning("rank_flow_tiles: repeat picture not usable: %s", type(exc).__name__)
+    found = {}
+    for k, face in seen.items():
+        same = {}
+        for pic in pics or [img]:
+            for *where, rough in light.patches(pic, quads[k], face):
+                same.setdefault(tuple(where), []).append(math.exp(rough))
+        found[k] = [(*where, math.log(sum(v) / len(v))) for where, v in same.items()]
+    shot.update(img=img, bed_z=bed_z, quads=quads, patches={t["label"]: found.get(t["label"], []) for t in plan["tiles"]})
+
+
 def judge_flow_tower(breaks: list[dict], start: float = 0.0, end: float = 0.0, step: float = 0.0, nozzle_mm: float = 0.4,
                      gcode_file: str = "", photo: str = "", photo_rows: dict | None = None,
                      margin: float = tower.MARGIN, filament: str = "") -> dict:
@@ -391,7 +544,7 @@ def _same(label, pick) -> bool:
 
 
 def _plan(name: str) -> dict:
-    """The tile plan that build_flow_rate_tiles wrote under this name. ValueError when it is not one."""
+    """The tile plan that a tile builder wrote under this name. ValueError when it is not one."""
     path = source.find(name)
     try:
         plan = json.loads(path.read_text(encoding="utf-8"))
@@ -400,7 +553,7 @@ def _plan(name: str) -> dict:
         plan = None
     if not isinstance(plan, dict) or not all(isinstance(plan.get(k), (int, float)) and plan[k] > 0
                                              for k in ("nozzle_mm", "line_mm", "xy_scale")):
-        raise ValueError(f"'{name}' is not a tile plan from build_flow_rate_tiles")
+        raise ValueError(f"'{name}' is not a tile plan from build_flow_rate_tiles or build_flow_speed_tiles")
     if not isinstance(plan.get("camera"), dict) or not {"boxes", "picture"} <= set(plan["camera"]):
         raise ValueError("that tile plan has no camera view for its printer: give the boxes yourself")
     return plan

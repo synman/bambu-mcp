@@ -296,26 +296,74 @@ def build_flow_rate_tiles(project_file: str, model_file: str, nozzle_mm: float, 
     if place not in ("camera", "grid"):
         return {"error": 'place is "camera" or "grid"'}
     try:
-        path = source.find(project_file)
         model = source.find(model_file).read_bytes()
-        project = path.read_bytes()
-        data, info = tower_build.flow_tiles(project, model, nozzle_mm, max_flow_mm3s)
-        view = plate_view.view(info["printer_model"])
-        if place == "camera" and view is not None:
-            data, info = tower_build.flow_tiles(project, model, nozzle_mm, max_flow_mm3s, view.place)
-        camera = _camera_view(view, info) if view is not None else None
-        name = _write_new(f"{_stem(path.name)}.flow_tiles.3mf", data)
-        plan = {"file": name, "nozzle_mm": float(nozzle_mm), "line_mm": info["line_mm"], "xy_scale": info["xy_scale"],
-                "height": info["height"], "printer_model": info["printer_model"], "placed": info["placed"],
-                "tiles": info["tiles"], "camera": camera}
-        try:
-            plan_name = _write_new(f"{_stem(path.name)}.flow_tiles.json", json.dumps(plan, indent=1).encode("utf-8"))
-        except (ValueError, OSError):
-            source.find(name).unlink()
-            raise
+        built = _build_tiles(project_file, "flow_tiles", nozzle_mm, place,
+                             lambda project, spot: tower_build.flow_tiles(project, model, nozzle_mm, max_flow_mm3s, spot))
     except (ValueError, TypeError, OSError) as exc:
         return {"error": str(exc)}
-    log.info("build_flow_rate_tiles: tiles=%d top_speed=%d", len(info["tiles"]), info["top_speed"])
+    log.info("build_flow_rate_tiles: tiles=%d top_speed=%d", len(built["tiles"]), built["top_speed"])
+    return built
+
+
+def build_flow_speed_tiles(project_file: str, speeds: list[float], nozzle_mm: float, flow_ratio: float, shuffle: int = 0,
+                           place: str = "camera") -> dict:
+    """
+    Build the project file of a speed plate: flat tiles that differ only in the volumetric speed of their top skin.
+
+    WHEN to use: a max flow tower gave a rough limit and you want the fastest speed that still prints a
+    smooth top. Load the ``flow-tile-judge`` skill first. It makes new files on this server and sends
+    nothing to a printer.
+
+    Args:
+        project_file: File name of an unsliced ``.3mf`` project with one object and the right printer, nozzle
+            and filament preset, uploaded to ``/api/upload_file_to_host``. Its object is replaced.
+        speeds: 2 to 12 volumetric speeds in mm3/s, 0.5 to 99.9, such as ``[3.0, 3.1, 3.2]``. Each tile has its
+            own speed cut under its tab. Walls and the first layer print at the slowest one.
+        nozzle_mm: Nozzle diameter of the project's preset, 0.1 to 1.2.
+        flow_ratio: Flow ratio to print every tile at, such as 0.98. It replaces the filament's own in this file.
+        shuffle: Another whole number puts the speeds in other places. Print a second plate with another
+            shuffle to tell a rough speed from a bad place.
+        place: "camera" (default) puts the tiles where the printer's own camera sees their lines best, when this
+            server has a lens fit for the printer model. "grid" keeps a centred block.
+
+    Returns:
+        ``file`` (the new ``<name>.speed_tiles.3mf``) and ``plan`` (the new ``<name>.speed_tiles.json``: pass it to
+        ``rank_flow_tiles``), both with ``_<shuffle>`` in the name when it is not 0. ``tiles`` lists each ``label``,
+        ``mm3s``, ``speed_mm_s``, ``x``, ``y``, ``size`` and ``face``. The rest is as in ``build_flow_rate_tiles``, plus
+        ``flow_ratio`` and ``unit``. The filament's cap is raised over the fastest tile and its layer time
+        slowdown is off, in this file only. ``{"error": ...}`` for a bad file, speed, ratio, nozzle or
+        ``place``, or a file that already exists.
+    """
+    if place not in ("camera", "grid"):
+        return {"error": 'place is "camera" or "grid"'}
+    try:
+        kind = "speed_tiles" + (f"_{int(shuffle)}" if int(shuffle) else "")
+        built = _build_tiles(project_file, kind, nozzle_mm, place,
+                             lambda project, spot: tower_build.speed_tiles(project, speeds, nozzle_mm, flow_ratio, shuffle, spot))
+    except (ValueError, TypeError, OverflowError, OSError) as exc:
+        return {"error": str(exc)}
+    log.info("build_flow_speed_tiles: tiles=%d top_speed=%g", len(built["tiles"]), built["top_speed"])
+    return built
+
+
+def _build_tiles(project_file: str, kind: str, nozzle_mm: float, place: str, make) -> dict:
+    """Write the project and its tile plan as new files. make(project bytes, placement or None) builds the project."""
+    path = source.find(project_file)
+    project = path.read_bytes()
+    data, info = make(project, None)
+    view = plate_view.view(info["printer_model"])
+    if place == "camera" and view is not None:
+        data, info = make(project, view.place)
+    camera = _camera_view(view, info) if view is not None else None
+    name = _write_new(f"{_stem(path.name)}.{kind}.3mf", data)
+    plan = {"file": name, "nozzle_mm": float(nozzle_mm), "line_mm": info["line_mm"], "xy_scale": info["xy_scale"],
+            "height": info["height"], "printer_model": info["printer_model"], "placed": info["placed"],
+            "tiles": info["tiles"], "camera": camera} | {k: info[k] for k in ("unit", "flow_ratio") if k in info}
+    try:
+        plan_name = _write_new(f"{_stem(path.name)}.{kind}.json", json.dumps(plan, indent=1).encode("utf-8"))
+    except (ValueError, OSError):
+        source.find(name).unlink()
+        raise
     return {"file": name, "plan": plan_name, "camera": camera, **info}
 
 

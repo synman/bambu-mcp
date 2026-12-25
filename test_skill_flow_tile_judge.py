@@ -17,13 +17,14 @@ sys.path.insert(0, str(ROOT))
 import test_tower_build as fixtures  # noqa: E402
 from camera import plate_view  # noqa: E402
 from camera.protocol import TCP_TLS_MODELS  # noqa: E402
-from photo import fade, source, standard as std, tiles, tower, tower_build  # noqa: E402
+from photo import fade, light, source, standard as std, tiles, tower, tower_build  # noqa: E402
 from tools import _registry, calibration_photos as tool, camera as cam, print_tuning  # noqa: E402
 
 FOLDER = ROOT / "skills" / "flow-tile-judge"
 MAIN = (FOLDER / "SKILL.md").read_text()
 TOWER = (FOLDER / "references" / "max-flow-tower.md").read_text()
 CAMERA = (FOLDER / "references" / "printer-camera.md").read_text()
+SPEED = (FOLDER / "references" / "speed-plate.md").read_text()
 
 
 def _flat(text):
@@ -118,13 +119,13 @@ def test_the_tile_build_section_states_what_the_code_does():
     doc = _flat(inspect.getdoc(print_tuning.build_flow_rate_tiles))
     for want in ("calib/filament_flow/flowrate-test-pass1.3mf", "flowrate-test-pass2.3mf", "from back to front"):
         assert want in text and want in doc, want
-    assert "with one object" in text and "one object" in inspect.getsource(tower_build.flow_tiles)
-    assert "`mat.flow_tiles.3mf`" in text and '.flow_tiles.3mf"' in inspect.getsource(print_tuning.build_flow_rate_tiles)
+    assert "with one object" in text and "one object" in inspect.getsource(tower_build._tile_project)
+    assert "`mat.flow_tiles.3mf`" in text and '"flow_tiles"' in inspect.getsource(print_tuning.build_flow_rate_tiles)
     assert "1 + label / 100" in text and "1 + tile['percent'] / 100" in inspect.getsource(tower_build.flow_tiles)
     assert "BambuStudio --slice 1 --outputdir OUT --export-3mf tiles.gcode.3mf mat.flow_tiles.3mf" in section
     assert "`Metadata/slice_info.config`" in text and "flow dynamics calibration off" in text
     assert "`apply_slice_settings`" in text and "apply_slice_settings" in {fn.__name__ for fn in _registry.registered_tools()}
-    source = inspect.getsource(tower_build.flow_tiles)
+    source = inspect.getsource(tower_build.flow_tiles) + inspect.getsource(tower_build._tile_project)
     assert "nozzle_temperature" not in source and "filament_max_volumetric_speed" not in source
 
 
@@ -137,14 +138,14 @@ def test_the_error_words_are_the_ones_raised():
     code = " ".join(inspect.getsource(m) for m in (source, std, tiles, tool, fade, cam))
     for words in ("no file named", "is not a picture this server can read", "is not inside the", "do not go around the face", "is not one of the tiles",
                   "taken with the chamber light off", "is not a tile plan from build_flow_rate_tiles", "fit only a capture_photo picture",
-                  "no camera view for its printer", "tile plan's boxes are for a", "no glare to clear",
+                  "no camera view for its printer", "that tile plan is a speed plate", "tile plan's boxes are for a", "no glare to clear",
                   "frames were caught as the lamp faded", "sends no video"):
         assert words in code, words
         assert words.removeprefix("is ") in _flat(MAIN), words
 
 
 def test_the_photo_skill_ties_to_no_device():
-    for text in (MAIN, TOWER, CAMERA):
+    for text in (MAIN, TOWER, CAMERA, SPEED):
         assert "adb" not in text.lower() and "pixel phone" not in text.lower()
 
 
@@ -245,11 +246,11 @@ def test_a_tile_is_open_only_when_every_repeat_says_so():
 
 def test_the_camera_page_names_the_plan_fields_the_build_returns():
     text = _flat(CAMERA)
-    code = inspect.getsource(print_tuning._camera_view) + inspect.getsource(print_tuning.build_flow_rate_tiles)
+    code = "".join(map(inspect.getsource, (print_tuning._camera_view, print_tuning.build_flow_rate_tiles, print_tuning._build_tiles)))
     for field in ("line_px", "min_line_px", "resolved", "boxes", "picture", "bed_z", "out_of_view"):
         assert f"`camera.{field}`" in text and f'"{field}"' in code, field
     assert "`placed`" in text and "`plan`" in text and '"plan"' in code
-    assert "`mat.flow_tiles.json`" in text and "`mat.flow_tiles.json`" in _flat(MAIN) and '.flow_tiles.json"' in code
+    assert "`mat.flow_tiles.json`" in text and "`mat.flow_tiles.json`" in _flat(MAIN) and '"flow_tiles"' in code and '{kind}.json"' in code
     assert '`judge_flow_tiles(photo, tiles="mat.flow_tiles.json")`' in text
     assert inspect.signature(print_tuning.build_flow_rate_tiles).parameters["place"].default == "camera"
     assert f"`min_line_px` is under {plate_view.RESOLVES_PX:g}" in text
@@ -259,8 +260,41 @@ def test_the_camera_page_names_the_plan_fields_the_build_returns():
     assert 'plan["line_mm"] / plan["xy_scale"]' in inspect.getsource(tool.judge_flow_tiles)
     assert "divided by the build's ``xy_scale``" in tool.judge_flow_tiles.__doc__
     assert "tiles too big to all fit" in text
-    assert "nozzle_mm * 1.2" in inspect.getsource(tower_build.flow_tiles)
+    assert "nozzle_mm * 1.2" in inspect.getsource(tower_build._tile_project)
     assert f"not the usual {std.LINE_PER_NOZZLE:g}" in _flat(MAIN)
+
+
+def test_the_speed_page_shows_calls_that_fit_and_names_what_they_write():
+    text = _flat(SPEED)
+    registered = {fn.__name__ for fn in _registry.registered_tools()}
+    for fn in (print_tuning.build_flow_speed_tiles, tool.rank_flow_tiles):
+        call = re.search(rf"`{fn.__name__}(\(.*?\))`", SPEED).group(1)
+        inspect.signature(fn).bind(*eval(f"(lambda *a, **k: (a, k)){call}")[0])  # noqa: S307
+        assert set(eval(f"(lambda *a, **k: k){call}")) <= set(inspect.signature(fn).parameters)  # noqa: S307
+        assert fn.__name__ in registered and f"`{fn.__name__}`" in _flat(MAIN), fn.__name__
+    code = inspect.getsource(print_tuning)
+    assert "`mat.speed_tiles.3mf`" in text and "`mat.speed_tiles.json`" in text and '"speed_tiles"' in code and "`references/speed-plate.md`" in _flat(MAIN)
+    speeds = eval(re.search(r"`build_flow_speed_tiles\(\"mat.3mf\", (\[.*?\])", SPEED).group(1))  # noqa: S307
+    assert tower_build.SPEED_COUNT[0] <= len(speeds) <= tower_build.SPEED_COUNT[1]
+    assert "raised that cap over the fastest tile, in this file only" in text and tower_build.CAP_ROOM > 1
+    assert "The walls and the first layer run at the slowest speed" in text
+    assert "shuffle=1" in text and "shuffle" in inspect.signature(print_tuning.build_flow_speed_tiles).parameters
+
+
+def test_the_speed_page_states_the_ranking_rules_the_code_keeps():
+    text = _flat(SPEED)
+    ranking = inspect.getsource(tool.rank_flow_tiles)
+    for field in re.findall(r"^\| `(\w+)` \|", SPEED, re.M):
+        assert f'"{field}"' in ranking, field
+    assert f"Never under {light.MIN_GAP:g}" in text and f"Over {light.MIN_GAP:g} it widens `gap`" in text
+    assert f"A tile needs {light.MIN_PHOTOS} photos" in text
+    assert light.first_break({"1": {"score": 1}, "2": {"score": 2}, "3": {"score": 2}}, 2) == ("1", "2", True)
+    assert "A jump is a score at least `gap` times over every slower tile" in text
+    assert "The pick on a speed plate is `clean_to`, not the smoothest tile" in text and "clean_to if speed" in ranking
+    assert "Leave it out for the photo where the print left the bed" in text and 'plan["camera"]["bed_z"]' in inspect.getsource(tool._read_shot)
+    assert "`provisional` stays true until you pass a `touch_pick`" in text and '"provisional": touch is None' in ranking
+    assert "Every calibration ends with its page open in front of the user" in text
+    assert "`rank_flow_tiles` takes the height as `bed_z`" in _flat(CAMERA) and "read `speed-plate.md`" in _flat(CAMERA)
 
 
 def test_the_h2d_numbers_on_the_camera_page_come_out_of_the_lens_fit():

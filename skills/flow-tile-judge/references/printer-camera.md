@@ -101,12 +101,13 @@ one tile was still the only one open in every burst.
 - A score mixes the tile's flow with its place on the plate. The lamps rake across the plate, so on one still plate the printed
   lines faded up to 10 times from one side of a tile to the other, and a tile is one flow. A low score may only mean a dull
   place. Two tiles compare fairly where their edges meet, since the light there is the same. The build prints each label in one
-  place, so the tools cannot divide the light out. Say so, and let the fingertip settle tiles that sit far apart.
+  place, so no single photo can divide the light out. `rank_flow_tiles` does it from photos at several bed heights: read
+  `speed-plate.md`. The fingertip still settles it.
 - The top tile can score smoothest of all. That may be overfill that has flowed flat.
 - The tabs are too small here to read a minus sign. With a plan the labels come from the build. Without one, two digits plus the
   plate layout leave the layout or its mirror, and the stripes settle it: the heavily striped corner is the lowest flow.
 - If `left_out` still says glare after `clear_glare`, the bed height can be changed so the glare band moves. That is a write too: `send_gcode` with `G90`
   then `G1 Z50 F1200`, one height per go-ahead, printer idle, homed since it was switched on, and nothing in the way of the
   bed. Never move a printer that has not been homed. On the H2D, Z 40 to 60 gave raking light with the least glare. Z 20 is
-  too flat a view and Z 220 loses the front row. Read `raw-commands` first. After a move the plan's outlines no longer fit, so
-  give four corners per tile.
+  too flat a view and Z 220 loses the front row. Read `raw-commands` first. After a move the plan's outlines no longer fit
+  `judge_flow_tiles`, so give it four corners per tile. `rank_flow_tiles` takes the height as `bed_z` and works the outlines out.
