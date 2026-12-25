@@ -233,9 +233,9 @@ Standalone scripts only, not installed with the server: `matplotlib` and `scipy`
 Known gap: `camera/coord_transform.py` imports `matplotlib.path` inside a function, and
 `matplotlib` is not declared. Declaring it is a dependency change and waits for the owner.
 
-`test_dependencies.py` enforces this section. A third-party import in a tracked Python file
-that is not declared, listed above or in that test fails it, and so does a declared package that
-nothing imports.
+`test_dependencies.py` enforces this section. A third-party import in a Python file that git
+tracks or does not ignore fails it unless it is declared, listed above or in that test. So does a
+declared package that nothing imports.
 
 ---
 

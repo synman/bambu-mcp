@@ -2,9 +2,9 @@
 
 An application references nothing outside itself in code, comments or docs: no sibling tool, no
 host, no person's account, no home directory layout. Where it finds its environment is read from the
-process environment, never written in source. This scans every text file the repo tracks for such names.
-The banned names are assembled from pieces so this file does not hold them itself. A planted fault
-in a scratch tree proves the scan can fail, and a second proves it ignores what it should.
+process environment, never written in source. This scans every text file git tracks or does not
+ignore for such names. The banned names are assembled from pieces so this file does not hold them
+itself. A planted fault in a scratch tree proves the scan can fail, and a second proves it ignores what it should.
 
 An exception would be listed in EXEMPT with its reason, so it stays visible.
 
@@ -47,8 +47,8 @@ EXEMPT: dict[str, str] = {}
 
 
 def tracked(root: Path):
-    """Files git tracks in *root*; every file when it is not a git tree."""
-    done = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, text=True)
+    """Files git tracks in *root* and new ones it does not ignore; every file when it is not a git tree."""
+    done = subprocess.run(["git", "ls-files", "-zco", "--exclude-standard"], cwd=root, capture_output=True, text=True)
     if done.returncode != 0:
         return sorted(p for p in root.rglob("*") if p.is_file())
     return [root / name for name in done.stdout.split("\0") if name]
@@ -89,6 +89,16 @@ def test_the_scan_catches_a_planted_fault_and_skips_what_it_should():
         (root / "image.png").write_bytes(b"\x89PNG /Users/x")
         found = scan(root)
         assert len(found) == 1 and found[0].startswith("bad.py:1:"), found
+
+
+def test_the_scan_sees_a_new_file_before_it_is_added():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        (root / ".gitignore").write_text("skip.py\n")
+        (root / "new.py").write_text("")
+        (root / "skip.py").write_text("")
+        assert root / "new.py" in tracked(root) and root / "skip.py" not in tracked(root)
 
 
 def test_every_exemption_still_exists_and_still_needs_it():
