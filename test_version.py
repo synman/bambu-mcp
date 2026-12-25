@@ -14,6 +14,8 @@ import importlib.util
 import json
 import os
 import re
+import signal
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -137,6 +139,31 @@ def test_the_gate_names_this_app_and_its_version_file():
     assert gate.VERSION_FILE == "server.py"
     assert gate.VERSION_RE.search((ROOT / gate.VERSION_FILE).read_text()).group(1) == server.__version__
     assert gate.is_serving(gate.VERSION_FILE)
+
+
+def _start(before: str, after: str) -> subprocess.CompletedProcess:
+    code = f"import signal\n{before}\nimport server\n{after}"
+    return subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
+
+
+def test_the_server_loads_where_the_log_level_signals_do_not_exist():
+    done = _start("del signal.SIGUSR1, signal.SIGUSR2", "print(server.__version__)")
+    assert done.returncode == 0, done.stderr[-600:]
+    assert done.stdout.split()[-1] == server.__version__
+
+
+def test_each_log_level_signal_is_handled_where_it_exists():
+    if not hasattr(signal, "SIGUSR1"):
+        return  # Windows has neither signal
+    check = ("import logging, os, logs\n"
+             "own, bpm = logging.getLogger(logs.PACKAGE), logging.getLogger('bpm')\n"
+             "for number, name, other in ((signal.SIGUSR1, own, bpm), (signal.SIGUSR2, bpm, own)):\n"
+             "    a, b = name.level, other.level\n"
+             "    signal.getsignal(number)(number, None)\n"
+             "    print(name.level != a, other.level == b)")
+    done = _start("", check)
+    assert done.returncode == 0, done.stderr[-600:]
+    assert done.stdout.split() == ["True"] * 4, done.stdout
 
 
 def _match(path: str, pattern: str) -> bool:

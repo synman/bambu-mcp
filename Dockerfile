@@ -8,10 +8,9 @@ WORKDIR /app
 COPY --from=bpm pyproject.toml README.md LICENSE /bpm/
 COPY --from=bpm src /bpm/src
 COPY pyproject.toml ./
-# Every declared package but bpm, which comes from the context above. matplotlib draws the
-# dashboard and is not declared in pyproject.toml (README, Dependencies).
+# Every declared package but bpm, which comes from the context above.
 RUN python -c "import tomllib; print('\n'.join(d for d in tomllib.load(open('pyproject.toml','rb'))['project']['dependencies'] if not d.startswith('bambu-printer-manager')))" > /tmp/requirements.txt \
- && pip install --no-cache-dir -r /tmp/requirements.txt matplotlib /bpm \
+ && pip install --no-cache-dir -r /tmp/requirements.txt /bpm \
  && rm -rf /bpm /tmp/requirements.txt
 COPY *.py ./
 COPY camera ./camera

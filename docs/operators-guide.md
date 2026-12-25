@@ -252,7 +252,7 @@ The level changes on a running server in three ways:
   It can never hide a warning or an error, and every change writes one `WARNING` line.
   A line may name the server's own loggers and `bpm`. A line that names any other library is refused.
 - **The REST routes below**, which last until the next restart or the next change of the switch file.
-- **`SIGUSR1` and `SIGUSR2`**, when REST is unreachable.
+- **`SIGUSR1` and `SIGUSR2`**, when REST is unreachable. Windows has neither signal.
 
 `BAMBU_MCP_FTPS_TIMEOUT` is unrelated and still a genuine env knob (session start,
 `session_manager.py:57`): seconds to wait for the FTPS control connection behind every

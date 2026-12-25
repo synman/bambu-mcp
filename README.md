@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 1.14.0** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 1.14.1** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
@@ -220,6 +220,7 @@ Declared in `pyproject.toml`:
 | `mcp` | the MCP server and its streamable-http transport |
 | `flask`, `flask-cors` | the REST API |
 | `av`, `pillow`, `numpy` | camera frames, stills and the job-health image analysis |
+| `matplotlib` | the chart tools (`tools/charts.py`) and the camera coordinate transform |
 | `cryptography`, `keyring` | the encrypted printer-credential file and its master key |
 | `zeroconf` | the mDNS record that advertises the API |
 | `setproctitle` | the process title |
@@ -228,11 +229,8 @@ Used through a declared package, so not declared again: `pydantic`, `starlette` 
 (through `mcp`, for alert models and the HTTP mount) and `webcolors` (through
 `bambu-printer-manager`, for filament colour names).
 
-Standalone scripts only, not installed with the server: `matplotlib` and `scipy`
-(`thermal_snapshot_monitor.py` and the plot scripts in `docs/`).
-
-Known gap: `camera/coord_transform.py` imports `matplotlib.path` inside a function, and
-`matplotlib` is not declared. Declaring it is a dependency change and waits for the owner.
+Standalone scripts only, not installed with the server: `scipy`
+(`thermal_snapshot_monitor.py`).
 
 `test_dependencies.py` enforces this section. A third-party import in a Python file that git
 tracks or does not ignore fails it unless it is declared, listed above or in that test. So does a
