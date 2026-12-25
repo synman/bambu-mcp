@@ -26,6 +26,7 @@ VIA_DECLARED = {
     "pydantic": "mcp",
     "starlette": "mcp",
     "webcolors": "bambu-printer-manager",
+    "ifaddr": "zeroconf",
 }
 # import name -> why only the standalone scripts need it
 SCRIPTS_ONLY = {

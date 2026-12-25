@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 1.1.1** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 1.2.0** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
@@ -52,11 +52,16 @@ Run it again after any upstream dependency change.
 
 ### Add your first printer
 
-1. **Discover**: call `discover_printers()` to find printers on your network by SSDP.
-2. **Get access code**: on the printer touchscreen, Settings, Network, Access Code.
-3. **Add**: call `add_printer(...)` with the name, IP, serial and access code, and
-   `user_permission=True`.
-4. **Verify**: call `get_printer_state(name="myprinter")`.
+1. **Discover**: call `discover_printers()`. It listens for the printers' SSDP announcements
+   (it can share UDP 2021 with Bambu Studio) and, when it hears none, scans this computer's private
+   /24 networks on TCP 8883 and reads each printer's serial from its TLS certificate. For a
+   printer on another network pass `subnet="192.168.20.0/24"` or its address.
+2. **Add**: call `add_printer(...)` with the name, IP and serial, and `user_permission=True`.
+   Leave `access_code` out: the server reads it from the settings Bambu Studio or OrcaSlicer
+   saved on this computer, and otherwise opens a window on this computer to type it into
+   (printer touchscreen: Settings, Network, Access Code). The code never has to be pasted
+   into a chat.
+3. **Verify**: call `get_printer_state(name="myprinter")`.
 
 ---
 
@@ -174,8 +179,9 @@ Declared in `pyproject.toml`:
 | `setproctitle` | the process title |
 
 Used through a declared package, so not declared again: `pydantic` and `starlette` (through
-`mcp`, for alert models and the HTTP app in tests) and `webcolors` (through
-`bambu-printer-manager`, for filament colour names).
+`mcp`, for alert models and the HTTP app in tests), `webcolors` (through
+`bambu-printer-manager`, for filament colour names) and `ifaddr` (through `zeroconf`, for
+the network adapters that LAN discovery listens on and scans).
 
 Standalone scripts only, not installed with the server: `scipy`
 (`thermal_snapshot_monitor.py`).

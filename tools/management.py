@@ -8,11 +8,23 @@ credentials, and inspecting connection status.
 from __future__ import annotations
 
 import logging
+import threading
+import time
 
 log = logging.getLogger(__name__)
 
 from session_manager import remember_connection, session_manager
 import auth
+import local_prompt
+import studio_config
+
+# Access-code windows opened by add_printer: name -> {"thread", "failed", "at"}.
+# "thread" is the worker waiting on an open window (None once it has closed); "failed" is why
+# the last window for that name added nothing, kept so the next add_printer call can say so.
+_code_windows: dict[str, dict] = {}
+_code_window_lock = threading.Lock()
+_CODE_WINDOW_REPORT_SECONDS = 600
+_ASK = "ask"
 
 
 def _permission_denied(consequence: str) -> str:
@@ -66,7 +78,7 @@ def add_printer(
     name: str,
     ip: str,
     serial: str,
-    access_code: str,
+    access_code: str = "",
     user_permission: bool = False,
 ) -> str:
     """
@@ -83,7 +95,9 @@ def add_printer(
     replaces the existing one: the old MQTT session is stopped first, so it is a restart with no
     orphaned client, but telemetry and control are briefly interrupted (an active print is not
     cancelled). With ``user_permission`` unset the tool changes nothing (no credential is saved,
-    no session is started) and returns the refusal string naming that consequence.
+    no session is started, no window is opened) and returns the refusal string naming that
+    consequence. With ``access_code`` left empty the server obtains the code itself on the
+    computer it runs on, so it never passes through the conversation: see ``access_code``.
 
     Sibling disambiguation: ``add_printer`` writes all three credentials and starts a session.
     ``update_printer_credentials`` changes only the fields you pass for an already-configured
@@ -95,8 +109,15 @@ def add_printer(
         name: User-chosen identifier for the printer. Reusing an existing name overwrites it.
         ip: The printer's local IP address.
         serial: The printer's hardware serial number.
-        access_code: The 8-character LAN access code, shown on the printer touchscreen at
-            Settings -> Network -> LAN -> Access Code. A wrong code typically shows up as a
+        access_code: Leave empty (the default) and do not ask the user for the code: the server
+            reads it from the settings Bambu Studio or OrcaSlicer saved on this computer for
+            this serial, and when there is none it opens a window on this computer in which the
+            user types it (it is on the printer touchscreen at Settings -> Network -> LAN ->
+            Access Code). Opening the window does not wait for the user: the call returns at
+            once and the printer is added when they press Save, within five minutes. Pass
+            "ask" to skip the saved settings and open the window (use it when the saved code
+            turned out to be wrong). Pass the 8-character code itself only when the user has
+            already written it in the conversation. A wrong code typically shows up as a
             session that does not STAY connected rather than an immediate connected=False: the
             library sets CONNECTED without inspecting the broker's reason code, so re-check
             ``get_printer_connection_status`` a few times rather than trusting one read.
@@ -105,7 +126,15 @@ def add_printer(
 
     Returns:
         A ``str`` in every case, never a dict. Success: ``"Printer '<name>' added and session
-        started."``. Errors: ``"Error saving credentials for '<name>': <detail>"`` when the
+        started."``, followed by ``" The access code was read from the slicer's saved settings
+        on this computer."`` when it was. When a window was opened instead: a string starting
+        ``"Waiting for the access code for '<name>'"``; nothing is saved yet, and the printer
+        appears in ``get_configured_printers`` once the user has answered the window. Calling
+        again with an empty ``access_code`` while that window is open returns a string starting
+        ``"Still waiting"`` and opens no second window; after a window closed without adding the
+        printer, the next such call returns the reason once (starting ``"No access code was
+        entered for '<name>'"``, or one of the error strings below) and the call after that opens
+        a new window. Errors: ``"Error saving credentials for '<name>': <detail>"`` when the
         credential store write fails; ``"Credentials saved for '<name>' but session failed to
         start: <detail>"`` when the credentials were saved but the session could not start (no
         session is left registered for the name, so a printer that had one has none now).
@@ -130,6 +159,26 @@ def add_printer(
             "overwriting any credentials already stored for that name, and start an MQTT session for it "
             "(restarting the existing session if the name already has one)."
         )
+    given = str(access_code or "").strip()
+    if given and given.lower() != _ASK:
+        return _save_and_start(name, ip, serial, access_code)
+    saved = None
+    if not given:
+        try:
+            saved = studio_config.lookup(serial)
+        except Exception as e:
+            log.warning("add_printer: saved access codes unreadable: %s", e)
+    if saved:
+        log.info("add_printer: using the access code the slicer saved for serial %s", serial)
+        outcome = _save_and_start(name, ip, serial, saved)
+        if outcome.startswith("Printer "):
+            outcome += " The access code was read from the slicer's saved settings on this computer."
+        return outcome
+    return _open_code_window(name, ip, serial)
+
+
+def _save_and_start(name: str, ip: str, serial: str, access_code: str) -> str:
+    # Save the credentials and start the session; returns add_printer's result string.
     try:
         auth.save_printer_credentials(name=name, ip=ip, access_code=access_code, serial=serial)
         log.debug("add_printer: credentials saved for '%s'", name)
@@ -143,6 +192,64 @@ def add_printer(
     except Exception as e:
         log.error("add_printer: session failed to start for %s: %s", name, e, exc_info=True)
         return f"Credentials saved for '{name}' but session failed to start: {e}"
+
+
+def _open_code_window(name: str, ip: str, serial: str) -> str:
+    # Start (or report on) the window in which the user types the access code on this computer.
+    with _code_window_lock:
+        entry = _code_windows.get(name)
+        if entry and entry["thread"] is not None and entry["thread"].is_alive():
+            return (
+                f"Still waiting: the access-code window for '{name}' is open on the computer "
+                "running this server and has not been answered. Nothing is saved yet."
+            )
+        if entry and entry["failed"]:
+            del _code_windows[name]
+            if time.monotonic() - entry["at"] < _CODE_WINDOW_REPORT_SECONDS:
+                return entry["failed"] + " Call add_printer again to open the window again."
+        thread = threading.Thread(
+            target=_add_when_code_is_typed,
+            args=(name, ip, serial),
+            name=f"bambu-code-window-{name}",
+            daemon=True,
+        )
+        _code_windows[name] = {"thread": thread, "failed": "", "at": time.monotonic()}
+        thread.start()
+    log.info("add_printer: opened the access-code window for '%s'", name)
+    return (
+        f"Waiting for the access code for '{name}': no code is saved for serial {serial} on this "
+        "computer, so a window is now open on the computer running this server. Ask the user to "
+        "type the code there (printer screen: Settings > Network > Access Code) and press Save. "
+        "The printer is added the moment they do, with nothing more to call; the window closes "
+        f"by itself after {int(local_prompt.DEFAULT_TIMEOUT // 60)} minutes. Nothing is saved yet: "
+        "confirm with get_configured_printers, or call add_printer again to see whether the "
+        "window is still open."
+    )
+
+
+def _add_when_code_is_typed(name: str, ip: str, serial: str) -> None:
+    # Worker thread: wait for the access-code window, then add the printer.
+    failed = ""
+    try:
+        code, why_not = local_prompt.ask_access_code(f"{name}  (serial {serial}, at {ip})")
+        if code:
+            outcome = _save_and_start(name, ip, serial, code)
+            log.info("add_printer: access-code window answered for '%s': %s", name, outcome)
+            if not outcome.startswith("Printer "):
+                failed = outcome
+        else:
+            failed = (
+                f"No access code was entered for '{name}': {why_not}. Nothing was saved. If no "
+                "window can open on this computer, the code has to be passed as access_code."
+            )
+    except Exception as e:
+        log.error("add_printer: access-code window failed for %s: %s", name, e, exc_info=True)
+        failed = f"No access code was entered for '{name}': the window failed ({e}). Nothing was saved."
+    with _code_window_lock:
+        if failed:
+            _code_windows[name] = {"thread": None, "failed": failed, "at": time.monotonic()}
+        else:
+            _code_windows.pop(name, None)
 
 
 def remove_printer(name: str, user_permission: bool = False) -> str:

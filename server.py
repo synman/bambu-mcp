@@ -114,7 +114,7 @@ def _cycle_bpm_log_level() -> None:
 # ── FastMCP server ─────────────────────────────────────────────────────────────
 # Version of record. Bumped by hand with every change to a serving file; hooks/version_bump_gate.py
 # blocks a commit that skips it, and pyproject.toml must read the same string (test_version.py).
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 
 mcp = FastMCP(
     name="bambu-mcp",
