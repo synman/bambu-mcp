@@ -230,6 +230,20 @@ def test_ports_magic_and_defaults():
         assert f"0x{magic:08X}" in tunnel, hex(magic)
 
 
+def test_member_size_limit_matches_the_measurement():
+    # Measured on an H2D: 243,560 bytes read back whole, 259,145 bytes and up gave result 14.
+    skill_rows = [r for r in _rows(_section("references/file-tunnel.md", "What the tunnel can do (H2D)"))
+                  if r[0] == "Read one member of a 3MF"]
+    doc = (Path(__file__).resolve().parent / "docs" / "lan-file-tunnel-protocol.md").read_text()
+    doc_rows = [line for line in doc.splitlines()
+                if line.startswith(("| Read one member of a 3MF |", "| `result 14` on `SUB_FILE` |"))]
+    assert len(skill_rows) == 1 and len(doc_rows) == 2
+    for text in (skill_rows[0][1], *doc_rows):
+        assert "243,560 bytes" in text and "259,145 bytes" in text, text
+        assert "uncompressed" in text, text
+        assert not re.search(r"\b(250|450|453) ?KB", text), text
+
+
 def test_camera_model_split():
     tcp = {m.name for m in camera_protocol.TCP_TLS_MODELS}
     assert {n.split("_")[0][:2] for n in tcp} == {"A1", "A2", "P1"}, tcp

@@ -33,7 +33,7 @@ the slicer onto the stick. A printer reads internal storage for its own screen r
 |---|---|---|
 | List, page | yes | yes |
 | Download | yes | no (`result 2`) |
-| Read one member of a 3MF | yes, small members only (about 250 KB works, about 450 KB fails with `14`) | no |
+| Read one member of a 3MF | yes, small members only (243,560 bytes works, 259,145 bytes or more fails with `14`, by uncompressed size) | no |
 | Upload | yes | yes, but it silently evicts the oldest of the 8 jobs |
 | Delete | yes, by full path | no (a name form reports success and removes nothing) |
 | Rename | no command | no |
