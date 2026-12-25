@@ -40,7 +40,7 @@ On the H2D with a 0.6 mm nozzle the lens fit gives the worst tile 3.0 pixels per
 | `ambient_share` null, with a `warning` | the two pictures could not be compared. Capture again |
 | `ambient_share` over 0.25, with a `warning` | other light, such as daylight through the door, is on the plate. Shade the printer or wait for dark, then capture again |
 | `still` false | a frame was dropped because something moved or the light changed. Capture again |
-| `chamber_light_on` false, with a `warning` | only without `ambient_check`: the photo was taken in the dark and does not score |
+| `chamber_light_on` false, with a `warning` | only without `ambient_check`: the photo was taken in the dark, or with only another light node on, which the printer does not report. Either way it does not score |
 | `repeats` | the repeat pictures, one per burst, each from its own stretch of time. `judge_flow_tiles` finds them by itself |
 
 4. `judge_flow_tiles(photo, tiles="mat.flow_tiles.json")`, with the capture's `photo` and the build's `plan`. The nozzle, the line
@@ -71,6 +71,10 @@ one tile was still the only one open in every burst.
 
 - The camera cannot rank the closed tiles, and it does not see too much flow. Give the open set, the flipped set and the set it
   could not separate, then ask for the touch pick among those.
+- A score mixes the tile's flow with its place on the plate. The lamps rake across the plate, so on one still plate the printed
+  lines faded up to 10 times from one side of a tile to the other, and a tile is one flow. A low score may only mean a dull
+  place. Two tiles compare fairly where their edges meet, since the light there is the same. The build prints each label in one
+  place, so the tools cannot divide the light out. Say so, and let the fingertip settle tiles that sit far apart.
 - The top tile can score smoothest of all. That may be overfill that has flowed flat.
 - The tabs are too small here to read a minus sign. With a plan the labels come from the build. Without one, two digits plus the
   plate layout leave the layout or its mirror, and the stripes settle it: the heavily striped corner is the lowest flow.

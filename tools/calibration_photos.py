@@ -94,8 +94,9 @@ def capture_photo(name: str, frames: int = 8, bursts: int = 3, ambient_check: bo
 
 AMBIENT_GO = ("ambient_check turns the chamber light off for a few seconds and on again. Get the user's "
               "go-ahead, then call again with user_permission=True.")
-LIGHT_OFF = ("The chamber light is off, so this photo was taken in the dark and will not score. Ask the "
-             "user for the go-ahead, turn the light on with set_chamber_light, wait 6 seconds and capture again.")
+LIGHT_OFF = ("The chamber light reads off, so this photo was taken in the dark, or with only another light node on, "
+             "which the printer does not report. It will not score. Ask the user for the go-ahead, turn "
+             "the light on with set_chamber_light, wait 6 seconds and capture again.")
 
 
 def _light_on(name: str) -> bool | None:

@@ -9,9 +9,12 @@ import sys
 import types
 from pathlib import Path
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
+import test_tower_build as fixtures  # noqa: E402
 from camera import plate_view  # noqa: E402
 from photo import source, standard as std, tiles, tower, tower_build  # noqa: E402
 from tools import _registry, calibration_photos as tool, print_tuning  # noqa: E402
@@ -170,6 +173,32 @@ def test_the_camera_page_states_the_capture_and_judge_rules_the_code_keeps():
     assert "every node ends as `chamber_light` was" in text and "leaves them all as ``chamber_light`` was" in tool.capture_photo.__doc__
     assert "`ambient_share` null" in text and '"ambient_share": None' in inspect.getsource(tool.capture_photo)
     assert "each from its own stretch of time" in text and "array_split" in inspect.getsource(source.capture)
+
+
+def test_the_camera_page_says_a_score_mixes_flow_with_place():
+    """The same surface under fading light scores differently from place to place, so a score alone is not flow."""
+    from PIL import Image
+    line_mm, px, (w, h) = 0.72, 6.0, (400, 200)
+    y, x = np.mgrid[0:h, 0:w]
+    wave = np.sin(2 * np.pi * (x + y) / 2 ** 0.5 / px)
+
+    def rough(strength):
+        img = Image.fromarray(np.clip(128 * (1 + strength * wave), 0, 255).astype(np.uint8)).convert("RGB")
+        return std.measure(img, [(0, 0), (w, 0), (w, h), (0, h)], line_mm)["rough"]
+
+    faded = rough(np.linspace(0.3, 0.03, w)[None, :])
+    assert rough(0.3) > faded > rough(0.03), "one flow, three lights, three scores"
+    text = _flat(CAMERA)
+    assert "A score mixes the tile's flow with its place on the plate" in text
+    assert "The build prints each label in one place" in text
+    built = fixtures.tb.flow_tiles(fixtures._base(), fixtures._model(), 0.6, 7)[1]
+    labels = [label for row in built["layout"] for label in row]
+    assert len(labels) > 5 and len(labels) == len(set(labels)), labels
+
+
+def test_a_dark_warning_owns_up_to_the_light_nodes_it_cannot_see():
+    assert "only another light node on, which the printer does not report" in _flat(CAMERA)
+    assert "only another light node on, which the printer does not report" in tool.LIGHT_OFF
 
 
 def test_a_tile_is_open_only_when_every_repeat_says_so():
