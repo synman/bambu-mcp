@@ -4,7 +4,7 @@ Reference for the Bambu Lab **LAN file tunnel** on TCP port 6000 (H2 series, P2S
 answers, and what fails. It is the only LAN route to the printer's internal (eMMC) model cache and the only way to read one member of a 3MF without downloading it. **The reference client is read-only** — it never uploads,
 deletes, or changes printer state. The tested write helpers under Writes are separate and need the operator's explicit permission each time.
 
-- **Scope / owner:** `bambu-mcp` docs (agent-managed). Applies to the ecosystem (`bpm`, `the web app`, `bambu-mcp`); none of them has a `:6000` client today.
+- **Scope / owner:** `bambu-mcp` docs (agent-managed). Applies to the ecosystem (`bpm`, `the web app`, `bambu-mcp`). `bpm` has a small read-only client, `bpm.filetunnel.FileTunnel`, that reads one member of the current or last job's project (`mem:/16`) and nothing else. The web app and `bambu-mcp` have no client of their own: they go through `bpm`.
 - **Not covered:** the A1/P1 MJPEG camera (also port 6000, different protocol): see `skills/raw-commands/references/file-tunnel.md`.
 - **Command reference, internal storage and the capability bits** are in `skills/raw-commands/references/file-tunnel.md`, which the server also serves to agents.
 
@@ -308,7 +308,7 @@ Stop and report to the operator (do not retry loops) if login is refused repeate
 
 ## Verification
 
-Offline first: `.venv/bin/python3 test_file_tunnel.py` takes the client and the write helpers out of this page and runs them against a fake printer on loopback. It reads the first Python block under `## Reference client` and under `## Writes`, so keep both headings and blocks in place. It proves the client against the rules written on this page, not against a printer.
+Offline first: `.venv/bin/python3 test_file_tunnel.py` takes the client and the write helpers out of this page and runs them against a fake printer on loopback, with `bpm`'s `FileTunnel` beside them. It reads the first Python block under `## Reference client` and under `## Writes`, so keep both headings and blocks in place. It proves the client against the rules written on this page, not against a printer.
 
 Run against a real printer before trusting a change to this page or the client. Read-only: `LIST_INFO`, one `SUB_FILE`, one small `FILE_DOWNLOAD`, and one download that is expected to be refused. Needs a USB stick holding at least one model under 300 KB, at least one internal file, and a printer that has run a job since boot.
 
