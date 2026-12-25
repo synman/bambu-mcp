@@ -34,6 +34,7 @@ so no level stays raised.
 from __future__ import annotations
 
 import errno
+import functools
 import io
 import itertools
 import json
@@ -1108,13 +1109,24 @@ def _pieces(canary: str) -> list[str]:
     return telling or every
 
 
+@functools.lru_cache(maxsize=4096)
+def _forms(canary: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The URL-quoted forms of a value and its telling pieces.
+
+    Both come from the value alone, so they are built once for a value and kept. A check reads
+    thousands of lines against the same few values, and building them per line was most of its time.
+    """
+    return (quote(canary), quote(canary, safe=""), quote_plus(canary)), tuple(_pieces(canary))
+
+
 def _leak_form(text: str, canary: str) -> str:
     """How the value shows in the text: exactly, URL-quoted or as a piece of it. "" when it does not."""
     if canary in text:
         return "exact"
-    if any(form in text for form in (quote(canary), quote(canary, safe=""), quote_plus(canary))):
+    quoted, pieces = _forms(canary)
+    if any(form in text for form in quoted):
         return "URL-quoted"
-    part = next((p for p in _pieces(canary) if p in text), None)
+    part = next((p for p in pieces if p in text), None)
     return "" if part is None else f"a piece: {part!r}"
 
 

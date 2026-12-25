@@ -7,6 +7,7 @@ The bound has three numbers: `<PREFIX>_LOG_MAX_BYTES`, `<PREFIX>_LOG_KEEP` and
 - a file several processes write, capped at start: `caps_at_start`
 - a rotation config the repo ships: `config_bounds`, `rotation_lands_in_new_file`
 - stderr under a supervisor whose unit the repo ships: `config_bounds`
+- a file a supervisor redirects stdout and stderr into: `stream_stays_bounded`
 - a folder or file per name, session or job: `folders_stay_bounded`
 
 Every folder a check writes under must be in the system temp folder, or under the `allowed_root` the
@@ -270,6 +271,79 @@ def rotation_lands_in_new_file(write_line, path, rotate=None, *, allowed_root=No
     )
 
 
+def _raw_chunk(turn: int, size: int) -> bytes:
+    """`size` bytes of plain lines, the last one marked with the round."""
+    last = f"stream-raw {turn} {os.urandom(4).hex()}\n".encode()
+    filler = bytearray(os.urandom(size // 2 + 1).hex().encode()[: max(size - len(last), 0)])
+    filler[63::64] = b"\n" * len(filler[63::64])
+    filler[-1:] = b"\n" if filler else b""
+    return bytes(filler) + last
+
+
+def stream_stays_bounded(start, path, max_bytes: int, *, kept: int = 1, times: float = 3.0, parts: int = 8,
+                         slack: int = 4096, allowed_root=None) -> None:  # fmt: skip
+    """The file a supervisor redirects a job's stdout and stderr into stays bounded, whatever name the job is told.
+
+    `path` stands for that file, in a temp folder of its own that exists. One descriptor, open for
+    append through the whole check, is the supervisor's. Each round writes a raw chunk to it, as a
+    traceback or a child's output would, then calls `start(stream)`: one run of the real job entry with
+    stdout and stderr both on `stream`, waited for. `kept` is how many old copies may stay: every
+    other file that appears in the folder and is not empty counts as one, whatever its name. The
+    rounds go on until the file was cut `kept + 1` times, one more than the copies kept, so a job
+    that deletes no old copy is seen whatever `kept` is.
+
+    The one descriptor is the one a job that keeps running has. So a job that renames the file aside
+    reads red here, even under a supervisor that opens the file anew at each start: copy, then empty.
+    Not seen: a copy moved to another folder, and a child the job leaves writing after it ends.
+    """
+    path = Path(path)
+    folder = _folder(path.parent, allowed_root)
+    assert not path.is_symlink(), f"{path} is a link: the check would write through it"
+    there_before = set(_files(folder))
+    assert parts >= 2, f"parts is {parts}: give 2 or more, so that no one round fills the cap"
+    assert times >= 2, f"times is {times}: give 2 or more, so that the cap is passed more than once"
+    step = max_bytes // parts
+    bound = max_bytes + step + slack
+    need = kept + 1
+    most_rounds = max(int(times * parts) + 1, need * (parts + 2))
+    written = turn = cuts = 0
+    with path.open("ab") as stream:
+        while (written < times * max_bytes or cuts < need) and turn < most_rounds:
+            turn += 1
+            before = path.stat().st_size if path.exists() else 0
+            chunk = _raw_chunk(turn, step)
+            stream.write(chunk)
+            stream.flush()
+            written += len(chunk)
+            start(stream)
+            there = path.stat() if path.exists() else None
+            size = there.st_size if there else 0
+            assert size <= bound, (
+                f"{path} holds {size} bytes after round {turn} where the bound is {bound}: the job does not bound "
+                "the file its stdout and stderr go into"
+            )
+            assert there and os.path.samestat(there, os.fstat(stream.fileno())), (
+                f"the job moved the log aside in round {turn}: the supervisor's stream still writes to the old "
+                f"file, so every later line is lost to {path} and the old file grows unseen"
+            )
+            cuts += size < before + len(chunk)
+    copies = [p for p in _files(folder) if p != path and p not in there_before and p.stat().st_size]
+    names = [p.name for p in copies]
+    assert len(copies) <= kept, f"{len(copies)} old copies where {kept} are kept: {names}"
+    total = sum(p.stat().st_size for p in [path, *copies])
+    most = (kept + 1) * bound
+    assert total <= most, f"{total} bytes where the bound is {most}: {[path.name, *names]}"
+    assert cuts, (
+        f"the cap was never reached or never acted on: {path} was not once emptied or cut in {turn} rounds, "
+        "so this run proved nothing"
+    )
+    assert cuts >= need, (
+        f"{path} was cut {cuts} times in {turn} rounds where {need} cuts are needed to see an old copy deleted "
+        f"with {kept} kept, so this run proved nothing about old copies"
+    )
+    steps.debug("the stream file was cut %d times in %d rounds", cuts, turn)
+
+
 def folders_stay_bounded(make_one, root, *, max_count: int | None = None, max_days: int | None = None,
                          allowed_root=None) -> None:  # fmt: skip
     """A folder or file made per name, session or job: their number is capped, or they age out.
@@ -530,13 +604,16 @@ def _compose(text: str) -> list[Bounds]:
         logs = logs if isinstance(logs, dict) else {}
         options = logs.get("options") if isinstance(logs.get("options"), dict) else {}
         held = {key: value for key, value in options.items() if isinstance(value, str)}
-        json_file = logs.get("driver") == "json-file"
+        driver = logs.get("driver")
+        capped = driver in ("json-file", "local")
+        # `json-file` compresses only when told to; `local` compresses unless told not to
+        compress = held.get("compress", "true" if driver == "local" else "").lower() == "true"
         found.append(_bounds(
             [name],
-            _positive(held.get("max-size")) if json_file else None,
-            _positive(held.get("max-file")) if json_file else None,
-            "none, by driver" if json_file else None,
-            json_file and held.get("compress", "").lower() == "true",
+            _positive(held.get("max-size")) if capped else None,
+            _positive(held.get("max-file")) if capped else None,
+            "none, by driver" if capped else None,
+            capped and compress,
         ))  # fmt: skip
     return found
 
@@ -548,8 +625,10 @@ def config_bounds(text: str, kind: str) -> list[Bounds]:
     """What a shipped rotation config bounds: `kind` is logrotate, newsyslog, journald or compose.
 
     One result per stanza, line or service, each with the paths it covers and what is `missing` of
-    size, count, age and compress. A `json-file` compose block has no age by design, so its age reads
-    `none, by driver` and is no miss. A service with no such block misses all four. A config that
+    size, count, age and compress. A `json-file` or `local` compose block has no age by design, so its
+    age reads `none, by driver` and is no miss. Both must spell `max-size` and `max-file`. `json-file`
+    must spell `compress: "true"`; `local` compresses unless it spells `compress: "false"`. A service
+    with neither driver misses all four. A config that
     holds nothing to read raises: it bounds nothing.
     """
     found = _PARSERS[kind](text)
