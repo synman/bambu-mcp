@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 1.13.4** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 1.14.0** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
@@ -62,11 +62,16 @@ Run it again after any upstream dependency change.
 
 ### Add your first printer
 
-1. **Discover**: call `discover_printers()` to find printers on your network by SSDP.
-2. **Get access code**: on the printer touchscreen, Settings, Network, Access Code.
-3. **Add**: call `add_printer(...)` with the name, IP, serial and access code, and
-   `user_permission=True`.
-4. **Verify**: call `get_printer_state(name="myprinter")`.
+1. **Discover**: call `discover_printers()`. It listens for the printers' SSDP announcements
+   (it can share UDP 2021 with Bambu Studio) and, when it hears none, scans this computer's private
+   /24 networks on TCP 8883 and reads each printer's serial from its TLS certificate. For a
+   printer on another network pass `subnet="192.168.20.0/24"` or its address.
+2. **Add**: call `add_printer(...)` with the name, IP and serial, and `user_permission=True`.
+   Leave `access_code` out: the server reads it from the settings Bambu Studio or OrcaSlicer
+   saved on this computer, and otherwise opens a window on this computer to type it into
+   (printer touchscreen: Settings, Network, Access Code). The code never has to be pasted
+   into a chat.
+3. **Verify**: call `get_printer_state(name="myprinter")`.
 
 ---
 
@@ -219,19 +224,18 @@ Declared in `pyproject.toml`:
 | `mcp` | the MCP server and its streamable-http transport |
 | `flask`, `flask-cors` | the REST API |
 | `av`, `pillow`, `numpy` | camera frames, stills and the job-health image analysis |
+| `matplotlib` | the chart tools (`tools/charts.py`) and the camera coordinate transform |
 | `cryptography`, `keyring` | the encrypted printer-credential file and its master key |
 | `zeroconf` | the mDNS record that advertises the API |
 | `setproctitle` | the process title |
 
 Used through a declared package, so not declared again: `pydantic`, `starlette` and `uvicorn`
-(through `mcp`, for alert models and the HTTP mount) and `webcolors` (through
-`bambu-printer-manager`, for filament colour names).
+(through `mcp`, for alert models and the HTTP mount), `webcolors` (through
+`bambu-printer-manager`, for filament colour names) and `ifaddr` (through `zeroconf`, for the
+network adapters that LAN discovery listens on and scans).
 
-Standalone scripts only, not installed with the server: `matplotlib` and `scipy`
-(`thermal_snapshot_monitor.py` and the plot scripts in `docs/`).
-
-Known gap: `camera/coord_transform.py` imports `matplotlib.path` inside a function, and
-`matplotlib` is not declared. Declaring it is a dependency change and waits for the owner.
+Standalone scripts only, not installed with the server: `scipy`
+(`thermal_snapshot_monitor.py`).
 
 `test_dependencies.py` enforces this section. A third-party import in a Python file that git
 tracks or does not ignore fails it unless it is declared, listed above or in that test. So does a

@@ -62,7 +62,7 @@ def _cycle_bpm_log_level() -> None:
 # ── MCP server ─────────────────────────────────────────────────────────────
 # Version of record. Bumped by hand with every change to a serving file; hooks/version_bump_gate.py
 # blocks a commit that skips it, and pyproject.toml must read the same string (test_version.py).
-__version__ = "1.13.4"
+__version__ = "1.14.0"
 
 mcp = sdk.make_server(
     "bambu-mcp",
@@ -246,8 +246,11 @@ def _signal_handler(signum: int, _frame) -> None:
 for _sig in (signal.SIGTERM, signal.SIGINT):
     signal.signal(_sig, _signal_handler)
 
-signal.signal(signal.SIGUSR1, lambda _sig, _frame: _cycle_log_level())
-signal.signal(signal.SIGUSR2, lambda _sig, _frame: _cycle_bpm_log_level())
+# SIGUSR1/SIGUSR2 do not exist on Windows; skip the log-level hotkeys there.
+if hasattr(signal, "SIGUSR1"):
+    signal.signal(signal.SIGUSR1, lambda _sig, _frame: _cycle_log_level())
+if hasattr(signal, "SIGUSR2"):
+    signal.signal(signal.SIGUSR2, lambda _sig, _frame: _cycle_bpm_log_level())
 
 
 def _http_app(host: str, port: int):

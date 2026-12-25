@@ -27,19 +27,16 @@ VIA_DECLARED = {
     "starlette": "mcp",
     "uvicorn": "mcp",
     "webcolors": "bambu-printer-manager",
+    "ifaddr": "zeroconf",
 }
 # import name -> why only the standalone scripts need it
 SCRIPTS_ONLY = {
-    "matplotlib": "thermal_snapshot_monitor.py and docs/*.py draw plots",
-    "mpl_toolkits": "part of matplotlib",
     "scipy": "thermal_snapshot_monitor.py image filters",
 }
 SCRIPT_FILES = ("thermal_snapshot_monitor.py", "docs/")
 # import name -> reason it is used by served code but not declared. Declaring it is a dependency
 # change that needs the owner's approval, so it is listed here instead of hidden.
-KNOWN_UNDECLARED = {
-    "matplotlib": "camera/coord_transform.py imports matplotlib.path inside a function",
-}
+KNOWN_UNDECLARED = {}
 # files that do not parse, and why (a test that skipped them silently would hide the gap)
 UNPARSEABLE: dict[str, str] = {}
 

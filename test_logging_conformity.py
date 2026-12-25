@@ -50,6 +50,7 @@ SILENT_BY_DESIGN = {
     "camera/mjpeg_server.py start": "the wait for the port retries every 50 ms: a line per pass floods the log",
     "camera/mse_relay.py start": "the wait for the relay's port retries in a tight loop: a line per pass floods the log",
     "sdk.py <module>": "the SDK version fallback runs at import, before logging is set up",
+    "lan_discovery.py probe": "a closed port is the answer of nearly every address a scan tries: a line per address floods the log",
 }
 # These open a window, scan a network or change this machine: a test never calls them.
 OPENS_SOMETHING = {"open_charts", "open_job_state", "open_plate_layout", "open_plate_viewer", "view_stream",

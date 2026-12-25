@@ -20,7 +20,8 @@
 - Calibration photos: `photo/` grades and scores any camera's photo. It holds no device code. Limits live in `photo/standard.py` only. `photo/stops.py` reads a sliced file for the `print-flaw-tune` skill and `photo/temp_tower.py` reads and ranks a tower for the `temperature-tower` skill, and `photo/tower_build.py` plans, sets and ramps calibration tower files and builds the flow rate test tiles; each keeps its own limits
 - All printer ops route through the bambu-printer-manager library via `session_manager.get_printer(name)`
 - The library is considered stable — do not modify it to solve MCP-layer problems
-- No tool may open its own direct FTPS/MQTT/socket/HTTP connection (camera streaming excepted)
+- No tool may open its own direct FTPS/MQTT/socket/HTTP connection (camera streaming excepted; LAN discovery goes through `lan_discovery.py`, which listens for SSDP and reads the TLS certificate on TCP 8883 because bpm's `BambuDiscovery` cannot share UDP 2021 with Bambu Studio and hides a failed bind)
+- Access codes stay out of MCP requests and responses where they can: `add_printer` with no `access_code` takes it from the slicer's saved settings (`studio_config.py`) or from a window on the server's own screen (`local_prompt.py`)
 - REST API server, camera stream servers and their relay children draw ports from a shared `PortPool` (default 49152-49351)
 - Port discovery: `get_server_info()` MCP tool or `GET /api/server_info` — never hardcode ports
 - Camera subsystem: `camera/mse_relay.py` runs bambu-mse-stream (vendored at a pinned commit as `camera/mse_relay_server.py`) as one child per streaming printer; `camera/mjpeg_server.py` serves the HUD page and proxies the relay's fMP4. RTSPS (H2D/X1) + TCP-TLS (A1/P1) single-frame clients remain for snapshots with no stream running; anomaly detection
