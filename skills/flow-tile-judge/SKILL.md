@@ -13,7 +13,7 @@ choice, and on dark filament it can name a likely winner. When touch and photo d
 | `judge_flow_tiles` | grades the photo, scores the tiles it can, works out the new ratio, builds a report page |
 | `compare_flow_tile_photos` | measures the print lines in two or more tilted photos, calls each tile flat, over or under |
 | `judge_flow_tower` | turns the layer where the wall breaks into a limit, builds a report page |
-| `capture_photo` | averages bursts from the printer's camera into one still and its repeat pictures, can measure other light with the chamber light off, and says whether the chamber light was on |
+| `capture_photo` | averages bursts from the printer's camera into one still and its repeat pictures, can measure other light with the chamber light off, can clear the lamp's glare off the tiles, and says whether the chamber light was on |
 
 For the tower, read `references/max-flow-tower.md` now. It also shows how to build the tower's file with
 `plan_calibration_tower`, `apply_slice_settings`, `ramp_flow_tower` and `read_flow_tower`. The rest of this page is about tiles.
@@ -99,7 +99,7 @@ outlines then come from the plan.
 | size | 4 pixels per printed line | get closer, or use a better camera |
 | sharpness | line detail of 0.3 | focus, hold still, use more light |
 | contrast | dark seams over 10% of the most open tile | normal on white or light filament: go to touch |
-| glare and dark | every tile usable | see `left_out`, then move the lamp |
+| glare and dark | every tile usable | see `left_out`, then move the lamp. For the printer's own camera capture again with `clear_glare` |
 | even light | brightest tile within 3 times the darkest | trust small gaps less |
 | tilt | both sides of the face seen at scales within 2 times of each other | shoot from straight above, or fix the boxes |
 
@@ -165,6 +165,9 @@ Keep the message short: the pick or the set it is between, whether a finger conf
 | touch_pick ... is not one of the tiles | pass a label you also gave in `tiles` |
 | taken with the chamber light off | it is the dark picture of an ambient check, or the light was off: pass the lit photo |
 | not a tile plan from build_flow_rate_tiles | pass the `plan` name the build returned |
+| no glare to clear | nothing on the tiles is blown out: capture without `clear_glare` |
+| frames were caught as the lamp faded | too few were usable: try once more, then see Limits in `references/printer-camera.md` |
+| sends no video | `clear_glare` cannot work on this printer's camera: capture without it |
 | fit only a capture_photo picture | a plan's outlines are for the printer's camera: draw boxes for any other photo |
 | no camera view for its printer | the server has no lens fit for that printer: draw the boxes yourself |
 | tile plan's boxes are for a ... camera picture | the plan is for another printer's camera: pass the right plan, or draw the boxes yourself |

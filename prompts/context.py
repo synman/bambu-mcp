@@ -312,7 +312,7 @@ Last-resort tool for sending raw MQTT JSON commands when no dedicated tool exist
 Judge a flow calibration print from a photo, whatever camera took it.
 
 ### Calibration Photos (tools/calibration_photos.py)
-- capture_photo(name, frames=8, bursts=3, ambient_check=False): averages bursts from the printer's camera into one still and its repeats for scoring; ambient_check also measures other light with the chamber light off
+- capture_photo(name, frames=8, bursts=3, ambient_check=False, clear_glare=""): averages bursts from the printer's camera into one still and its repeats for scoring; ambient_check also measures other light with the chamber light off; clear_glare (tile plan or boxes) blinks the lamp to get glare off the tiles
 - judge_flow_tiles(photo, tiles, ...): grades the photo, scores the tiles it can, builds a report page; tiles is boxes or the tile plan's file name
 - compare_flow_tile_photos(photos, ...): measures the print lines across two or more photos, calls each tile flat, over or under
 - judge_flow_tower(breaks, ...): turns the layer where a max flow tower breaks into a speed limit

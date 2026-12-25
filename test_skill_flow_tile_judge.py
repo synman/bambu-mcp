@@ -16,8 +16,9 @@ sys.path.insert(0, str(ROOT))
 
 import test_tower_build as fixtures  # noqa: E402
 from camera import plate_view  # noqa: E402
-from photo import source, standard as std, tiles, tower, tower_build  # noqa: E402
-from tools import _registry, calibration_photos as tool, print_tuning  # noqa: E402
+from camera.protocol import TCP_TLS_MODELS  # noqa: E402
+from photo import fade, source, standard as std, tiles, tower, tower_build  # noqa: E402
+from tools import _registry, calibration_photos as tool, camera as cam, print_tuning  # noqa: E402
 
 FOLDER = ROOT / "skills" / "flow-tile-judge"
 MAIN = (FOLDER / "SKILL.md").read_text()
@@ -133,10 +134,11 @@ def test_the_example_box_has_the_shape_of_a_face():
 
 
 def test_the_error_words_are_the_ones_raised():
-    code = " ".join(inspect.getsource(m) for m in (source, std, tiles, tool))
+    code = " ".join(inspect.getsource(m) for m in (source, std, tiles, tool, fade, cam))
     for words in ("no file named", "is not a picture this server can read", "is not inside the", "do not go around the face", "is not one of the tiles",
                   "taken with the chamber light off", "is not a tile plan from build_flow_rate_tiles", "fit only a capture_photo picture",
-                  "no camera view for its printer", "tile plan's boxes are for a"):
+                  "no camera view for its printer", "tile plan's boxes are for a", "no glare to clear",
+                  "frames were caught as the lamp faded", "sends no video"):
         assert words in code, words
         assert words.removeprefix("is ") in _flat(MAIN), words
 
@@ -172,7 +174,25 @@ def test_the_camera_page_states_the_capture_and_judge_rules_the_code_keeps():
     assert "puts the light back as it was" in text and "light ends as it was" in source.lit_and_dark.__doc__
     assert "every node ends as `chamber_light` was" in text and "leaves them all as ``chamber_light`` was" in tool.capture_photo.__doc__
     assert "`ambient_share` null" in text and '"ambient_share": None' in inspect.getsource(tool.capture_photo)
-    assert "each from its own stretch of time" in text and "array_split" in inspect.getsource(source.capture)
+    assert "each from its own stretch of time" in text and "array_split" in inspect.getsource(source._store)
+
+
+def test_the_camera_page_states_the_glare_rules_the_code_keeps():
+    text = _flat(CAMERA)
+    capture = inspect.signature(tool.capture_photo).parameters
+    assert {"clear_glare", "user_permission"} <= set(capture)
+    assert '`capture_photo(name, clear_glare="mat.flow_tiles.json", user_permission=True)`' in text
+    assert f"At least {fade.MIN_FRAMES} are needed" in text and "up to `frames` times `bursts`" in text
+    assert "It takes up to a minute" in text and source.PAIR_TIME_LIMIT_S < 60
+    assert "averages the frames where every tile is lit and clear" in text
+    assert "puts the light back as it was" in text and "light ends as it was" in source.without_glare.__doc__
+    assert '`clear_glare={"0": [left, top, right, bottom]}`' in text and tool._outlines({"0": [1, 2, 5, 9]})[1] is None
+    assert "The A1, A2L and P1 series send single pictures and are refused before the light is touched" in text
+    assert {m.name for m in TCP_TLS_MODELS} == {"A1", "A1_MINI", "A2L", "P1P", "P1S"}
+    for key in ("glare_before", "glare_after", "frames_averaged", "ambient_share"):
+        assert f"`{key}`" in text and key in tool.capture_photo.__doc__, key
+    assert text.index("When glare leaves a tile out") < text.index("`send_gcode`"), "clearing the glare comes before moving the bed"
+    assert "with `clear_glare`" in _flat(MAIN) and "`clear_glare`" in (FOLDER.parent / "camera-and-charts" / "SKILL.md").read_text()
 
 
 def test_the_camera_page_says_a_score_mixes_flow_with_place():

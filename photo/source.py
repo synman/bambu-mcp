@@ -18,6 +18,7 @@ from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
 
 import public_url
+from photo import fade
 
 log = logging.getLogger("bambu_mcp." + __name__)
 
@@ -139,6 +140,11 @@ def capture(printer, frames, bursts=1, facts=None, stop=None):
     if len({s.size for s in shots}) != 1:
         return {"error": "the camera changed its picture size during the burst, try again"}
     kept = still(shots)
+    return _store(printer, shots, kept, bursts, facts) | {"still": len(kept) == len(shots)}
+
+
+def _store(printer, shots, kept, bursts=1, facts=None):
+    """Save the average of the `kept` shots and one repeat picture per burst, with their facts, and describe them."""
     safe = re.sub(r"[^A-Za-z0-9_-]", "_", printer)
     stamp, tag = time.strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex[:6]
     base = {"camera": "printer", "printer": printer, "frames_averaged": len(kept), "frames_taken": len(shots)}
@@ -155,9 +161,9 @@ def capture(printer, frames, bursts=1, facts=None, stop=None):
     name = f"photo_{safe}_{stamp}_{tag}.png"
     path = public_url.GENERATED_DIR / name
     _save(mean, path, {**base, "repeats": repeats})
-    return {"photo": name, "url": public_url.generated_url(path), "width": shots[0].width, "height": shots[0].height,
+    high, wide = mean.shape[:2]
+    return {"photo": name, "url": public_url.generated_url(path), "width": wide, "height": high,
             "frames_averaged": len(kept), "frames_taken": len(shots), "repeats": repeats,
-            "still": len(kept) == len(shots),
             "blown_out": round(float((mean.max(axis=2) >= 250).mean()), 3)}
 
 
@@ -205,3 +211,18 @@ def lit_and_dark(printer, frames, bursts, switch, was_on, facts=None, sleep=time
         except Exception as exc:
             log.error("lit_and_dark: the light could not be put back: %s", type(exc).__name__)
         raise
+
+
+def without_glare(printer, video, switch, nodes, was_on, frames, bursts, outlines, size):
+    """Pictures of the tiles caught as the lamp fades, plus one with it off; the light ends as it was.
+
+    `video`, `switch(on, node)`, `nodes`, `outlines` and `size` are as in `fade.catch`. `was_on` is as in `lit_and_dark`.
+    """
+    try:
+        got = fade.catch(video, switch, nodes, frames * bursts, outlines, size, time.monotonic() + PAIR_TIME_LIMIT_S)
+    finally:
+        switch(was_on is not False, "")
+    dark = _store(printer, got.dark, range(len(got.dark)), facts={"light_on": False})
+    lit = _store(printer, got.frames, range(len(got.frames)), bursts,
+                 {"light_on": True, "dark_photo": dark["photo"], "glare_cleared": True})
+    return lit | {"dark_photo": dark["photo"], "glare_before": round(got.before, 3), "glare_after": round(got.after, 3)}

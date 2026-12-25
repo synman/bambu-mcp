@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+from contextlib import closing
 
 import public_url
-from photo import report, source, standard as std, texture, tiles as tile_scores, tower
+from camera.rtsps_stream import _redact_url
+from photo import fade, report, source, standard as std, texture, tiles as tile_scores, tower
 from session_manager import session_manager
+from tools import camera
+from tools.climate import _light_node_command
 
 log = logging.getLogger("bambu_mcp." + __name__)
 
@@ -15,35 +20,34 @@ FILE_OFF = 0.15  # a flow ratio over 1 moves a tower a few percent off the typed
 
 
 def capture_photo(name: str, frames: int = 8, bursts: int = 3, ambient_check: bool = False,
-                  user_permission: bool = False) -> dict:
+                  user_permission: bool = False, clear_glare: dict | str = "") -> dict:
     """
     Average bursts from the printer's camera into still pictures, kept on the server for scoring.
 
     WHEN to use: you want ``judge_flow_tiles`` to score what is on the printer's plate now. The bed must
-    be still. It takes 10 to 50 seconds. It sends nothing to the printer unless ``ambient_check`` is set.
+    be still. It takes 10 to 60 seconds. Only ``ambient_check`` and ``clear_glare`` touch the printer: its light.
 
-    Sibling disambiguation: ``get_snapshot`` returns one frame at once, for looking. A photo from a phone
-    or any other camera needs no capture: POST it to ``/api/upload_file_to_host`` and use its file name.
+    Sibling disambiguation: ``get_snapshot`` returns one frame at once, for looking. A photo from another
+    camera needs no capture: POST it to ``/api/upload_file_to_host`` and use its file name.
 
     Args:
         name: Configured printer name (see ``get_configured_printers``).
-        frames: How many frames to average in each burst, 1 to 16. Default 8.
-        bursts: How many repeat pictures to take, 1 to 3. Default 3. ``judge_flow_tiles`` compares them, so a
-            tile that flips between them is not called.
+        frames: Frames to average in each burst, 1 to 16. Default 8.
+        bursts: Repeat pictures to take, 1 to 3. Default 3. ``judge_flow_tiles`` compares them.
         ambient_check: Also take one picture with the light off first, to measure the other light on the plate.
             It switches every light node, then leaves them all as ``chamber_light`` was.
-        user_permission: Needed only for ``ambient_check``, which switches the light off for a few seconds:
-            get the user's go-ahead first.
+        user_permission: Needed for both light options: get the user's go-ahead first.
+        clear_glare: For tiles the lamp blows out: their tile plan's file name, or ``{label: box}`` as in
+            ``judge_flow_tiles``. Blinks the light, keeps frames caught as it fades, and measures other light too.
 
     Returns:
-        ``{"photo": <name to pass on>, "url": <link to the PNG>, "width", "height", "frames_averaged",
-        "frames_taken", "repeats": <file names of the repeat pictures>, "still": false when a frame was dropped
-        because something moved or the light changed, "blown_out": <share of the picture that is pure white>,
-        "chamber_light_on": true, false, or null when the light state could not be read}``. With
-        ``ambient_check`` it also holds ``"dark_photo"`` and ``"ambient_share"`` (the share of the light on the
-        picture that other light gives). ``"warning"`` says what is weak, such as a photo taken in the dark.
-        ``{"error": ...}`` when the printer has no session or camera, the camera fails, a count is out of range,
-        or ``ambient_check`` has no ``user_permission``.
+        ``photo`` (name to pass on), ``url``, ``width``, ``height``, ``frames_averaged``, ``frames_taken``,
+        ``"repeats"`` (names), ``"still"`` (false when a frame was dropped for motion or a light change), ``blown_out``
+        (share that is pure white), ``"chamber_light_on"`` (null when unreadable). With either light option also
+        ``"dark_photo"`` and ``"ambient_share"`` (share of the light that is not the lamp's). With ``clear_glare``
+        also ``"glare_before"`` and ``"glare_after"`` (blown out share of the tiles), and no ``still``.
+        ``warning`` says what is weak. ``{"error": ...}`` for no session, camera or permission, a bad count or
+        box, or too few frames caught.
     """
     if isinstance(frames, bool) or not isinstance(frames, int) or not 1 <= frames <= source.MAX_FRAMES:
         return {"error": f"frames is a whole number from 1 to {source.MAX_FRAMES}"}
@@ -51,8 +55,10 @@ def capture_photo(name: str, frames: int = 8, bursts: int = 3, ambient_check: bo
         return {"error": f"bursts is a whole number from 1 to {source.MAX_BURSTS}"}
     if frames * bursts > source.MAX_TOTAL:
         return {"error": f"frames times bursts is at most {source.MAX_TOTAL}"}
+    if clear_glare and frames * bursts < fade.MIN_FRAMES:
+        return {"error": f"with clear_glare, frames times bursts is at least {fade.MIN_FRAMES}"}
     light = _light_on(name)
-    if not ambient_check:
+    if not ambient_check and not clear_glare:
         result = source.capture(name, frames, bursts, {"light_on": light})
         if "error" in result:
             return result
@@ -61,25 +67,41 @@ def capture_photo(name: str, frames: int = 8, bursts: int = 3, ambient_check: bo
             result["warning"] = LIGHT_OFF
         return result
     if not user_permission:
-        return {"error": AMBIENT_GO}
+        return {"error": GLARE_GO if clear_glare else AMBIENT_GO}
     printer = session_manager.get_printer(name)
     if printer is None:
         return {"error": f"Printer '{name}' not connected"}
 
-    def switch(on):
-        printer.light_state = on
+    def switch(on, node=""):
+        if node:
+            printer.send_anything(_light_node_command(node, on))
+        else:
+            printer.light_state = on
 
+    if clear_glare:
+        try:
+            outlines, size = _outlines(clear_glare)
+            frames_live = camera._video(printer)
+        except ValueError as exc:
+            return {"error": str(exc)}
     try:
-        result = source.lit_and_dark(name, frames, bursts, switch, light)
+        if clear_glare:
+            with closing(frames_live) as video:
+                result = source.without_glare(name, video, switch, FADE_NODES, light, frames, bursts, outlines, size)
+        else:
+            result = source.lit_and_dark(name, frames, bursts, switch, light)
+    except fade.NotCaught as exc:  # the light is as it was
+        return {"error": str(exc)}
     except Exception as exc:
-        log.error("capture_photo: ambient check failed: %s", type(exc).__name__)
-        return {"error": f"the ambient check failed and the chamber light may not be as it was: {exc}. "
+        log.error("capture_photo: light capture failed: %s", type(exc).__name__)
+        return {"error": f"the capture failed and the chamber light may not be as it was: {_redact_url(str(exc))}. "
                          "Look with get_chamber_light and set it with set_chamber_light"}
     if "error" in result:
         return result
     result["chamber_light_on"] = True
     try:
-        share = std.ambient_share(source.load(result["dark_photo"]), source.load(result["photo"]))
+        share = std.ambient_share(source.load(result["dark_photo"]), source.load(result["photo"]),
+                                  outlines if clear_glare else None)
     except ValueError as exc:
         log.warning("capture_photo: other light not measured: %s", exc)
         return result | {"ambient_share": None, "warning": f"The other light was not measured: {exc}. The photo is good, "
@@ -92,6 +114,11 @@ def capture_photo(name: str, frames: int = 8, bursts: int = 3, ambient_check: bo
     return result
 
 
+# The lamps clear_glare blinks, in order; "" is all of them. On the H2D the second lamp alone gives far more good frames
+# than all lamps do. A printer without that lamp ignores the command, its plate stays dark, and all lamps are tried next.
+FADE_NODES = ("chamber_light2", "")
+GLARE_GO = ("clear_glare blinks the chamber light for up to a minute and leaves it as it was. Get the user's "
+            "go-ahead, then call again with user_permission=True.")
 AMBIENT_GO = ("ambient_check turns the chamber light off for a few seconds and on again. Get the user's "
               "go-ahead, then call again with user_permission=True.")
 LIGHT_OFF = ("The chamber light reads off, so this photo was taken in the dark, or with only another light node on, "
@@ -342,6 +369,17 @@ def judge_flow_tower(breaks: list[dict], start: float = 0.0, end: float = 0.0, s
     except (ValueError, TypeError) as exc:
         return {"error": str(exc)}
     return result | {"mark_check": check, "flow_source": how, "report_url": public_url.generated_url(path), "report_path": str(path)}
+
+
+def _outlines(tiles: dict | str) -> tuple:
+    """The corners of each tile and the picture size they are for (None when not known), from a plan's name or boxes."""
+    if isinstance(tiles, str):
+        view = _plan(tiles)["camera"]
+        out = view.get("out_of_view") or []
+        return [std.corners(k, box, view["picture"]) for k, box in view["boxes"].items() if k not in out], view["picture"]
+    if not isinstance(tiles, dict):
+        raise ValueError("clear_glare is a tile plan's file name or {label: box}")
+    return [std.corners(k, box, (math.inf, math.inf)) for k, box in tiles.items()], None
 
 
 def _same(label, pick) -> bool:

@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 1.13.5** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 1.14.0** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
@@ -28,7 +28,8 @@ MCP tool reference and REST API reference.
   `printer-state`, `filament`, `camera-and-charts`, `raw-commands`, `flow-tile-judge`, `print-flaw-tune` and `temperature-tower`. A client that
   supports the MCP Skills extension loads them itself (mcp 2.4 or later). `get_skill` reads them on any client.
 - Flow calibration photos from any camera: the server grades the photo first, then scores the tiles or
-  the max flow tower and builds a report page.
+  the max flow tower and builds a report page. For the printer's own camera it can place the tiles where that
+  camera sees best and clear the lamp's glare off them.
 - One error shape: a tool that fails returns `{"error": "<reason>"}`, the same in the reply's text and
   in its structured half. A call with a missing or wrong-typed argument never reaches the tool: the
   MCP SDK refuses it with its own error.

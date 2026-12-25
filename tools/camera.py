@@ -192,6 +192,44 @@ def _capture_jpeg(printer) -> bytes:
     raise ValueError(f"No camera protocol for this printer model")
 
 
+def _video(printer):
+    """The camera's frames as they come, each as (grey picture, function that returns the colour one).
+
+    A running stream's relay is read when there is one, so no second camera connection is opened.
+    """
+    if get_protocol(printer) != "rtsps":
+        raise ValueError("this printer's camera sends no video, so a fading lamp cannot be caught")
+    return _frames(printer)
+
+
+def _frames(printer):
+    import av
+    from camera.rtsps_stream import _AV_OPTIONS, _build_url
+    ip = printer.config.hostname
+    relay, conn = mse_relay.for_host(ip), None
+    log.debug("_video: opening %s", "the live camera relay" if relay is not None else "the camera")
+    try:
+        if relay is not None:
+            conn, response = relay.open_stream()
+            if response.status != 200:
+                raise RuntimeError(f"the camera relay answered {response.status}")
+            container = av.open(response, format="mp4")
+        else:
+            container = av.open(_build_url(ip, printer.config.access_code), options=dict(_AV_OPTIONS), timeout=15.0)
+        with container:
+            for packet in container.demux(video=0):
+                try:
+                    pictures = packet.decode()
+                except av.error.InvalidDataError:
+                    log.debug("_video: a damaged packet was skipped")
+                    continue
+                for picture in pictures:
+                    yield picture.to_ndarray(format="gray"), lambda p=picture: p.to_ndarray(format="rgb24")
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 def _start_relay(name: str, printer) -> mse_relay.RelayProcess:
     """Start the printer's camera relay child (camera/mse_relay.py) and return it once it listens."""
     protocol = get_protocol(printer)

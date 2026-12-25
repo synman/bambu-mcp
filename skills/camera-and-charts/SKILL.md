@@ -107,6 +107,7 @@ fetch opens a new camera connection (15 s timeout for RTSPS, 30 s for TCP-TLS).
 |---|---|
 | General viewing | Light on. |
 | Glare, bright window, blue patch | Daylight through the glass door. Cover it or wait; it can change readings far more than the thing you measure. |
+| A chamber lamp leaves a white patch on the part | `capture_photo` with `clear_glare` and a box around the part: it averages frames caught as the lamp goes off. See `flow-tile-judge`. |
 | Comparing frames | Same light, same room light, same bed height, same resolution and quality. |
 | Light reads off but the frame is not dark | Other sources reach the chamber. It is not a true dark frame. |
 | Noisy detail | Average several stills. This does not add resolution. |
