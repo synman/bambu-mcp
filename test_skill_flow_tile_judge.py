@@ -196,6 +196,18 @@ def test_the_camera_page_says_a_score_mixes_flow_with_place():
     assert len(labels) > 5 and len(labels) == len(set(labels)), labels
 
 
+def test_the_camera_page_calls_the_other_light_share_a_top_figure():
+    """A camera that turns itself up in the dark raises the share, so the page may not state it as the true share."""
+    from PIL import Image
+    lit = Image.new("RGB", (40, 40), (150, 150, 150))
+    true, settled = (std.ambient_share(Image.new("RGB", (40, 40), (v,) * 3), lit) for v in (4, 32))
+    assert settled > 5 * true > 0, (true, settled)
+    text = _flat(CAMERA)
+    assert "The number reads high, never low, since the camera turns itself up in the dark" in text
+    assert "An upper bound" in std.ambient_share.__doc__
+    assert "Other light may give up to" in inspect.getsource(tool.capture_photo)
+
+
 def test_a_dark_warning_owns_up_to_the_light_nodes_it_cannot_see():
     assert "only another light node on, which the printer does not report" in _flat(CAMERA)
     assert "only another light node on, which the printer does not report" in tool.LIGHT_OFF

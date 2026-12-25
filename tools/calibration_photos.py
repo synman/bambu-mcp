@@ -86,7 +86,7 @@ def capture_photo(name: str, frames: int = 8, bursts: int = 3, ambient_check: bo
                          "but judge_flow_tiles reads it strictly. Capture again to measure it."}
     result["ambient_share"] = round(share, 2)
     if share > std.AMBIENT_MAX:
-        result["warning"] = (f"Other light gives {share:.0%} of this picture's light, over the {std.AMBIENT_MAX:.0%} "
+        result["warning"] = (f"Other light may give up to {share:.0%} of this picture's light, over the {std.AMBIENT_MAX:.0%} "
                              "limit, so judge_flow_tiles will call a tile open only when it stands far out. Shade "
                              "the printer or wait for dark, then capture again.")
     return result

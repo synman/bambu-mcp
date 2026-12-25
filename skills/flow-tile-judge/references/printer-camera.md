@@ -38,7 +38,7 @@ On the H2D with a 0.6 mm nozzle the lens fit gives the worst tile 3.0 pixels per
 | Field | Do |
 |---|---|
 | `ambient_share` null, with a `warning` | the two pictures could not be compared. Capture again |
-| `ambient_share` over 0.25, with a `warning` | other light, such as daylight through the door, is on the plate. Shade the printer or wait for dark, then capture again |
+| `ambient_share` over 0.25, with a `warning` | other light, such as daylight through the door, may be on the plate. Shade the printer or wait for dark, then capture again |
 | `still` false | a frame was dropped because something moved or the light changed. Capture again |
 | `chamber_light_on` false, with a `warning` | only without `ambient_check`: the photo was taken in the dark, or with only another light node on, which the printer does not report. Either way it does not score |
 | `repeats` | the repeat pictures, one per burst, each from its own stretch of time. `judge_flow_tiles` finds them by itself |
@@ -56,7 +56,10 @@ A capture is judged from its repeat pictures, not from one picture.
 - `more_open` holds only the tiles that read open in **every** repeat. Report these.
 - `repeats.flipped` holds the tiles that read open in some repeats and closed in others. The camera does not call them, and
   neither do you.
-- The `other light` check says how much of the light on the tiles stays when the chamber light is off. The limit is 25%.
+- The `other light` check says how much of the light on the tiles stays, at most, when the chamber light is off. The limit is 25%.
+  The number reads high, never low, since the camera turns itself up in the dark: on one H2D the dark picture settled at 32 of
+  255, but read about 4 just after the light went off. So a share under the limit clears the photo, and one over it is only a
+  maybe.
 - `strict` is 3 when other light was over the limit or was not measured, or when only one burst was taken. Then a tile is called
   open only when it stands 3 times further out than usual, and a warning says why. A strict read that names a tile still
   counts. A strict read that names none proves little.
