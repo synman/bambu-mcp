@@ -278,7 +278,7 @@ class _plate:
         self.built = tuning.build_flow_speed_tiles("mat.3mf", SPEEDS, 0.6, 0.97)
         assert "error" not in self.built, self.built
         self.plan = json.loads((self.d.up / self.built["plan"]).read_text())
-        rough = {"3.0": 0.08, "3.5": 0.08, "4.0": 0.08, "4.5": 0.32}
+        rough = {"3.0": 0.08, "3.5": 0.055, "4.0": 0.08, "4.5": 0.32}
         import public_url
         self.gen = public_url.GENERATED_DIR
         self.photos = [{"photo": _photo(self.plan, self.gen, _name(1), self.plan["camera"]["bed_z"], -0.5, rough, repeats=1), "tiles": self.built["plan"]}]
@@ -301,6 +301,7 @@ def test_the_plate_goes_from_build_to_report():
         r = tool.rank_flow_tiles(p.photos, filament="green TPU", history=history)
         assert "error" not in r, r
         assert (r["clean_to"], r["rough_from"], r["pick"], r["provisional"], r["unit"]) == ("4.0", "4.5", "4.0", True, "mm3/s"), r
+        assert r["smoothest"] == "3.5", "the pick is the fastest clean speed, not the smoothest tile"
         assert {s["photos"] for s in r["scores"].values()} == {3} and r["left_out"] == {} and set(r["tied"]) == {"3.0", "3.5", "4.0"}, r
         page = Path(r["report_path"]).read_text(encoding="utf-8")
         for want in ("The photos point to 4.0 mm\u00b3/s", "turns rough at 4.5", "Max volumetric speed", "green TPU", "0.97", "8 &lt;b&gt;",
