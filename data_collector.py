@@ -10,11 +10,14 @@ gcode_state_durations tracking for time-in-state analysis.
 
 from __future__ import annotations
 
+import logging
 import time
 import threading
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
+
+log = logging.getLogger("bambu_mcp." + __name__)
 
 _RETENTION_SECONDS = 3600  # 60 minutes
 _INTERVAL_SECONDS = 2.5
@@ -132,8 +135,8 @@ class PrinterDataCollector:
                     t0_tgt = float(getattr(state, "active_nozzle_temp_target", 0) or 0.0)
                     self.collections["tool_target"].add(t0_tgt)
                     self._maybe_event("tool_target", t0_tgt, "Nozzle → {:.0f}°C", now)
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("telemetry: tool temperatures not collected: %s", type(exc).__name__)
 
             try:
                 climate = state.climate
@@ -160,8 +163,8 @@ class PrinterDataCollector:
                     self.collections["heatbreak_fan"].add(
                         climate.heatbreak_fan_speed_percent or 0.0
                     )
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("telemetry: climate values not collected: %s", type(exc).__name__)
 
             # gcode_state_durations
             try:
@@ -180,8 +183,8 @@ class PrinterDataCollector:
                     self.gcode_state_durations[gcode_state] = (
                         self.gcode_state_durations.get(gcode_state, 0.0) + elapsed
                     )
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("telemetry: gcode state not tracked: %s", type(exc).__name__)
 
             # Prune old events
             cutoff = now - self._EVENT_RETENTION

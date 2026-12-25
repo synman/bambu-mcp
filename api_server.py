@@ -33,6 +33,7 @@ Reference: the Swagger UI at /api/docs lists every route.
 from __future__ import annotations
 
 import inspect
+import json
 import logging
 import os
 import re
@@ -41,11 +42,16 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import asdict
+from html import escape as _html_escape
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
 
-log = logging.getLogger(__name__)
+import admin_gate
+import logs
+import public_url
+
+log = logging.getLogger("bambu_mcp." + __name__)
 
 # The MCP stdio transport exits when stdin closes (nohup / Claude Desktop shutdown).
 # Python would then run logging.shutdown() via atexit, closing the file handler while
@@ -65,7 +71,7 @@ _zc_info = None          # ServiceInfo registered with Zeroconf
 _log_level_setter = None  # callable(level_name: str) -> str, injected by server.py
 # Set by server.py from its __version__ before start(); None only if api_server runs without it.
 SERVER_VERSION: str | None = None
-_UPLOADS = os.path.join(os.path.dirname(__file__), "uploads")
+_UPLOADS = os.environ.get("BAMBU_MCP_UPLOADS_DIR") or os.path.join(os.path.dirname(__file__), "uploads")
 
 
 def _safe_upload_path(name: str) -> Path | None:
@@ -122,7 +128,8 @@ def _bpm_enum_names(enum_cls_path: str, exclude: list | None = None) -> list[str
         module_path, cls_name = enum_cls_path.rsplit(".", 1)
         cls = getattr(importlib.import_module(module_path), cls_name)
         return [e.name.lower() for e in cls if e.name not in (exclude or [])]
-    except Exception:
+    except Exception as exc:
+        log.debug("bpm enum names unavailable; using an empty list: %s", type(exc).__name__)
         return []
 
 
@@ -133,7 +140,8 @@ def _bpm_enum_values(enum_cls_path: str, exclude: list | None = None) -> list:
         module_path, cls_name = enum_cls_path.rsplit(".", 1)
         cls = getattr(importlib.import_module(module_path), cls_name)
         return [e.value for e in cls if e.value not in (exclude or [])]
-    except Exception:
+    except Exception as exc:
+        log.debug("bpm enum values unavailable; using an empty list: %s", type(exc).__name__)
         return []
 
 
@@ -144,6 +152,9 @@ _ROUTE_ENUM_VALUES: dict[tuple[str, str], list] = {
     # ── Print control ──────────────────────────────────────────────────────────
     ("set_speed_level",              "level"):         _bpm_enum_names("bpm.bambutools.SpeedLevel"),
     ("print_3mf",                    "plate"):         _bpm_enum_names("bpm.bambutools.PlateType", exclude=["NONE"]),
+    ("print_3mf",                    "bl"):            ["off", "on", "auto"],
+    ("print_3mf",                    "flow"):          ["off", "on", "auto"],
+    ("print_3mf",                    "nozzle_offset"): ["off", "on", "auto"],
     ("plate_thumbnail",              "quality"):       ["preview", "standard", "full"],
     ("plate_topview",                "quality"):       ["preview", "standard", "full"],
     # ── Climate ────────────────────────────────────────────────────────────────
@@ -215,6 +226,7 @@ _ROUTE_PARAM_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("rename_printer",                  "printer"):     _PRINTER_DESC,
     ("clear_print_error",              "printer"):     _PRINTER_DESC,
     ("select_extrusion_calibration",   "printer"):     _PRINTER_DESC,
+    ("extrusion_calibrations",         "printer"):     _PRINTER_DESC,
     ("turn_on_ams_dryer",              "printer"):     _PRINTER_DESC,
     ("turn_off_ams_dryer",             "printer"):     _PRINTER_DESC,
     ("get_detector_settings",          "printer"):     _PRINTER_DESC,
@@ -238,13 +250,14 @@ _ROUTE_PARAM_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("print_3mf",                       "platenum"):    "Plate number within the .3mf project (1-based).",
     ("print_3mf",                       "plate"):       "Build plate surface type.",
     ("print_3mf",                       "use_ams"):     "Print from the AMS. With no ams_mapping the mapping is resolved from the loaded spools by type and colour; the request is refused (400) when a filament has no loaded match. With use_ams=false the plate's own extruder assignment picks the external holder, and a dual-nozzle plate with no extruder map is refused (400).",
-    ("print_3mf",                       "ams_mapping"): "JSON array indexed by 1-based filament id, each an absolute tray id (4-slot AMS ams_id*4+slot, AMS HT 128+slot, -1 unused), e.g. [1,-1,128]. Omit to resolve from the loaded spools — the project file carries no usable mapping.",
-    ("print_3mf",                       "bl"):          "Run bed leveling before printing.",
-    ("print_3mf",                       "flow"):        "Run flow/extrusion calibration before printing.",
+    ("print_3mf",                       "ams_mapping"): "JSON array indexed by 1-based filament id, each an absolute tray id (4-slot AMS ams_id*4+slot, AMS HT 128+slot, -1 unused), e.g. [1,-1,128]. An external holder (254, 255) may stand beside AMS trays, e.g. [128,-1,-1,255]; a list of holders and -1 only prints without the AMS. A number that is no tray is refused (400). Omit to resolve from the loaded spools — the project file carries no usable mapping.",
+    ("print_3mf",                       "bl"):          "Bed leveling before printing. auto runs a quick check and skips it when it is not needed. true and false still work. Default off.",
+    ("print_3mf",                       "flow"):        "Flow dynamics calibration before printing. auto skips it when the filament was calibrated recently. true and false still work. Default off.",
+    ("print_3mf",                       "nozzle_offset"): "Nozzle offset calibration before printing, on printers with two nozzles. Others ignore it. Default auto.",
     ("print_3mf",                       "tl"):          "Record a timelapse of the print.",
     ("skip_objects",                    "objects"):     "Comma-separated list of object identify_id values to skip.",
     # ── Spool / AMS ────────────────────────────────────────────────────────────
-    ("set_spool_details",               "tray_id"):       "Absolute tray ID: ams_unit_index × 4 + slot (0–3). External spool: 254 (single-nozzle printer, or the left holder of a dual-nozzle printer) or 255 (right holder).",
+    ("set_spool_details",               "tray_id"):       "Absolute tray ID: ams_id × 4 + slot (0–3), or ams_id (128 and up) for AMS HT. External spool: 254 (single-nozzle printer, or the left holder of a dual-nozzle printer) or 255 (right holder).",
     ("set_spool_details",               "tray_info_idx"): "Bambu filament catalog ID (e.g. GFA00). Use 'no_filament' to clear.",
     ("set_spool_details",               "tray_id_name"):  "Filament brand/product name label.",
     ("set_spool_details",               "tray_type"):     "Filament type string (e.g. PLA, PETG, ABS).",
@@ -301,7 +314,7 @@ _ROUTE_PARAM_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("clear_print_error",              "print_error"): "Integer error code to clear. Pass 0 to clear any active error.",
     ("clear_print_error",              "subtask_id"):  "Subtask ID of the failed job (from get_job_info). Pass empty string if not known.",
     # ── Extrusion calibration ──────────────────────────────────────────────────
-    ("select_extrusion_calibration",   "tray_id"):     "Absolute tray ID: ams_unit_index × 4 + slot (0–3). External spool: 254 (single-nozzle printer, or the left holder of a dual-nozzle printer) or 255 (right holder).",
+    ("select_extrusion_calibration",   "tray_id"):     "Absolute tray ID: ams_id × 4 + slot (0–3), or ams_id (128 and up) for AMS HT. External spool: 254 (single-nozzle printer, or the left holder of a dual-nozzle printer) or 255 (right holder).",
     ("select_extrusion_calibration",   "cali_idx"):    "Calibration profile index to activate. Use -1 for automatic best-match.",
     # ── AMS dryer ─────────────────────────────────────────────────────────────
     ("turn_on_ams_dryer",              "ams_id"):      "Internal AMS unit ID (chip_id). AMS 2 Pro starts at 0; AMS HT starts at 128.",
@@ -322,7 +335,8 @@ def _extract_query_params(view_func: Callable) -> list[dict]:
     log.debug("_extract_query_params: func=%s", view_func.__name__)
     try:
         source = inspect.getsource(view_func)
-    except OSError:
+    except OSError as exc:
+        log.debug("view source unavailable; no query parameters listed: %s", type(exc).__name__)
         return []
     matches = re.findall(
         r"(?:request\.args|_rargs\(\))\.get\(\s*['\"]([^'\"]+)['\"](?:\s*,\s*([^\)]+))?\)",
@@ -388,6 +402,7 @@ _ROUTE_TAGS: dict[str, str] = {
     "set_ams_user_setting": "AMS & Filament",
     "set_spool_k_factor": "AMS & Filament",
     "select_extrusion_calibration": "AMS & Filament",
+    "extrusion_calibrations": "AMS & Filament",
     "turn_on_ams_dryer": "AMS & Filament",
     "turn_off_ams_dryer": "AMS & Filament",
     # Hardware
@@ -531,8 +546,9 @@ _ROUTE_EXAMPLES: dict[str, dict] = {
             "plate": "TEXTURED_PLATE",
             "use_ams": "true",
             "ams_mapping": "",
-            "bl": "true",
-            "flow": "false",
+            "bl": "on",
+            "flow": "off",
+            "nozzle_offset": "auto",
             "tl": "false",
         },
     },
@@ -632,6 +648,14 @@ _ROUTE_EXAMPLES: dict[str, dict] = {
         "response": {"status": "success"},
         "params": {"printer": "H2D", "cmd": "RESUME"},
     },
+    "extrusion_calibrations": {
+        "response": {
+            "calibrations": [{"cali_idx": 2, "extruder_id": 0, "filament_id": "GFB00", "k_value": "0.024000",
+                              "name": "Right Nozzle_HF_Bambu ABS", "nozzle_diameter": "0.6", "nozzle_id": "HH00-0.6"}],
+            "trays": [{"id": 2, "ams_id": 0, "slot_id": 2, "type": "ABS", "tray_info_idx": "GFB00", "cali_idx": 2, "k": 0.024}],
+        },
+        "params": {"printer": "H2D"},
+    },
     "select_extrusion_calibration": {
         "response": {"status": "success"},
         "params": {"printer": "H2D", "tray_id": "0", "cali_idx": "-1"},
@@ -710,9 +734,9 @@ _ROUTE_EXAMPLES: dict[str, dict] = {
             "api_port": 49153,
             "api_url": "http://localhost:49153/api",
             "pool_start": 49152,
-            "pool_end": 49251,
-            "pool_size": 100,
-            "pool_available": 98,
+            "pool_end": 49351,
+            "pool_size": 200,
+            "pool_available": 198,
             "pool_claimed": [49153, 49154],
             "stream_count": 1,
             "streams": {"H2D": {"port": 49154, "url": "http://localhost:49154/"}},
@@ -730,7 +754,7 @@ _ROUTE_EXAMPLES: dict[str, dict] = {
             "success_probability": 0.95,
             "decision_confidence": 0.82,
             "factor_contributions": {"material": 0.04, "platform": 0.0, "anomaly": 0.026, "thermal": 0.0, "humidity": 0.0, "stability": 0.0, "settings": 0.0, "progress": 0.29},
-            "stable_verdict": "clean",
+            "stable_verdict": None,
             "stage": 255,
             "stage_name": "printing",
             "stage_gated": False,
@@ -784,7 +808,8 @@ def build_openapi_document(flask_app) -> dict:
         # never finds it in the view function source.
         try:
             vf_source = inspect.getsource(vf)
-        except OSError:
+        except OSError as exc:
+            log.debug("view source unavailable; printer parameter check skipped: %s", type(exc).__name__)
             vf_source = ""
         if "_get_printer(" in vf_source and not any(p["name"] == "printer" for p in params):
             printer_param: dict = {
@@ -945,6 +970,24 @@ def _build_app():
         if request.is_json:
             merged.update(request.get_json(silent=True) or {})
         return merged
+
+    @app.before_request
+    def _admin_gate():
+        logs.check()
+        refusal = admin_gate.rest_refusal(request.method, request.path, request.headers.get("Authorization"))
+        return _err(refusal, HTTPStatus.FORBIDDEN) if refusal else None
+
+    @app.route("/api/generated")
+    def generated():
+        """Return a page or image a show-me tool wrote: plate viewer, plate layout or job state.
+
+        Query parameters:
+          file: the file name from the tool's url (required)
+        """
+        path = public_url.generated_file(request.args.get("file", ""))
+        if path is None:
+            return _err("no such generated file", HTTPStatus.NOT_FOUND)
+        return send_from_directory(str(path.parent), path.name)
 
     # ── state ──────────────────────────────────────────────────────────────────
 
@@ -1267,7 +1310,8 @@ def _build_app():
             p.speed_level = SpeedLevel[level.upper()]
             log.debug("set_speed_level: → ok")
             return _ok()
-        except KeyError:
+        except KeyError as exc:
+            log.warning("set_speed_level: unknown speed level: %s", type(exc).__name__)
             return _err(f"Invalid level '{level}'. Must be one of: quiet, standard, sport, ludicrous.")
         except Exception as e:
             log.error("set_speed_level: error: %s", e, exc_info=True)
@@ -1474,12 +1518,12 @@ def _build_app():
 
     @app.route("/api/print_3mf", methods=["POST"])
     def print_3mf():
-        """⚠️ Start printing a .3mf file from SD card. ?filename=&platenum=&plate=AUTO|COOL_PLATE|ENG_PLATE|HOT_PLATE|TEXTURED_PLATE&use_ams=true|false&ams_mapping=&bl=true|false&flow=true|false&tl=true|false
+        """⚠️ Start printing a .3mf file from SD card. ?filename=&platenum=&plate=AUTO|COOL_PLATE|ENG_PLATE|HOT_PLATE|TEXTURED_PLATE&use_ams=true|false&ams_mapping=&bl=off|on|auto&flow=off|on|auto&nozzle_offset=off|on|auto&tl=true|false
 
         ⚠️ WRITE OPERATION — requires explicit user confirmation before calling.
         ⛔ BLOCKED during active prints (gcode_state RUNNING or PREPARE) — returns 409.
         Returns 400 when bpm refuses the plate, for example use_ams=false on a dual-nozzle plate
-        that carries no extruder map.
+        that carries no extruder map, and for a calibration value other than off, on or auto.
         """
         log.debug("print_3mf: called")
         p, pname = _get_printer(_rargs())
@@ -1490,16 +1534,23 @@ def _build_app():
         if blocked:
             return _err(blocked["error"], code=HTTPStatus.CONFLICT)
         try:
-            from bpm.bambutools import PlateType
+            from bpm.bambutools import PlateType, parse_calibration_mode
             filename = _rargs().get("filename", "")
             platenum = int(_rargs().get("platenum", 0))
             plate_str = _rargs().get("plate", "AUTO").upper()
             platetype = PlateType[plate_str]
             use_ams = _rargs().get("use_ams") == "true"
             ams_mapping = _rargs().get("ams_mapping")
-            bl = _rargs().get("bl") == "true"
-            flow = _rargs().get("flow") == "true"
+            bl = parse_calibration_mode(_rargs().get("bl") or "off")
+            flow = parse_calibration_mode(_rargs().get("flow") or "off")
+            nozzle_offset = parse_calibration_mode(_rargs().get("nozzle_offset") or "auto")
             tl = _rargs().get("tl") == "true"
+            if ams_mapping:
+                from tools.files import _ams_mapping_refusal
+                refusal = _ams_mapping_refusal(ams_mapping)
+                if refusal:
+                    log.warning("print_3mf: refused: %s", refusal)
+                    return _err(refusal, code=HTTPStatus.BAD_REQUEST)
             if use_ams and not ams_mapping:
                 # Same resolution as the print_file MCP tool: the 3mf carries no
                 # usable mapping, so build it from the loaded spools or refuse.
@@ -1510,7 +1561,7 @@ def _build_app():
                     return _err(res["error"], code=HTTPStatus.BAD_REQUEST)
                 ams_mapping = res["ams_mapping_json"]
             log.debug("print_3mf: filename=%s platenum=%s plate=%s use_ams=%s ams_mapping=%s", filename, platenum, platetype, use_ams, ams_mapping)
-            p.print_3mf_file(filename, platenum, platetype, use_ams, ams_mapping=ams_mapping, bedlevel=bl, flow=flow, timelapse=tl)
+            p.print_3mf_file(filename, platenum, platetype, use_ams, ams_mapping=ams_mapping, bedlevel=bl, flow=flow, timelapse=tl, nozzle_offset=nozzle_offset)
             log.debug("print_3mf: → ok")
             return _ok()
         except ValueError as e:
@@ -2160,13 +2211,27 @@ def _build_app():
             log.error("set_ams_user_setting: error: %s", e, exc_info=True)
             return _err(str(e))
 
+    @app.route("/api/extrusion_calibrations")
+    def extrusion_calibrations():
+        """Read the printer's saved pressure advance (K) table and the row each tray uses.
+
+        Read-only: sends the fixed extrusion_cali_get query and returns the reply. A missing
+        reply is an error, never an empty table.
+        """
+        log.debug("extrusion_calibrations: called")
+        p, pname = _get_printer(_rargs())
+        if p is None:
+            return _err("no printer")
+        from tools.filament import get_extrusion_calibrations
+        return _tool_json(get_extrusion_calibrations(pname))
+
     @app.route("/api/select_extrusion_calibration", methods=["POST"])
     def select_extrusion_calibration():
         """⚠️ Select an extrusion calibration profile for a filament slot. ?tray_id=<int>&cali_idx=<int>
 
         ⚠️ WRITE OPERATION — requires explicit user confirmation before calling.
 
-        tray_id encoding: ams_unit_index × 4 + slot (0–3). External spool: 254 (single-nozzle printer, or the left holder of a dual-nozzle printer) or 255 (right holder).
+        tray_id encoding: ams_id × 4 + slot (0–3), or ams_id (128 and up) for AMS HT. External spool: 254 (single-nozzle printer, or the left holder of a dual-nozzle printer) or 255 (right holder).
         cali_idx = -1 to auto-select the best matching profile for the loaded filament.
         """
         log.debug("select_extrusion_calibration: called")
@@ -2526,7 +2591,7 @@ def _build_app():
         """Return the bambu-mcp server log."""
         log.debug("dump_log: called")
         try:
-            log_path = os.path.join(os.path.dirname(__file__), "bambu-mcp.log")
+            log_path = os.environ.get("BAMBU_MCP_LOG_FILE") or os.path.join(os.path.dirname(__file__), "bambu-mcp.log")
             if not os.path.isfile(log_path):
                 return Response("", mimetype="text/plain")
             with open(log_path, "r") as f:
@@ -2545,7 +2610,7 @@ def _build_app():
         """
         log.debug("truncate_log: called")
         try:
-            log_path = os.path.join(os.path.dirname(__file__), "bambu-mcp.log")
+            log_path = os.environ.get("BAMBU_MCP_LOG_FILE") or os.path.join(os.path.dirname(__file__), "bambu-mcp.log")
             if os.path.isfile(log_path):
                 with open(log_path, "r+") as f:
                     os.ftruncate(f.fileno(), 0)
@@ -2557,17 +2622,17 @@ def _build_app():
 
     @app.route("/api/log_level")
     def get_log_level():
-        """Return the current root log level name."""
-        import logging as _lg
-        return _ok(level=_lg.getLevelName(_lg.getLogger().level))
+        """Return the server's own log level name."""
+        return _ok(level=logs.level())
 
     @app.route("/api/set_log_level", methods=["POST"])
     def set_log_level_route():
         """Change the runtime log level.
 
-        Query params: level=DEBUG|INFO|WARNING|ERROR|CRITICAL
+        Query params: level=DEBUG|INFO|WARNING, the server's own level. It can
+                       never hide a warning or an error.
                        bpm_level=DEBUG|INFO|WARNING|ERROR|CRITICAL (optional,
-                       set the bpm logger independently of root)
+                       sets the bpm library's logger on its own)
         """
         level = request.args.get("level", "").upper()
         if not level:
@@ -2588,10 +2653,9 @@ def _build_app():
         Flips BambuConfig.verbose directly on the running session's config
         object (a plain mutable field bpm reads fresh on every _on_message
         call) — distinct from the bpm logger's level, which set_log_level's
-        bpm_level already covers live. Both loggers and every session boot
-        at ERROR/verbose=False; this and set_log_level are the only controls
-        — no env var seeds either. Resets to that boot default on the next
-        daemon restart (in-memory only).
+        bpm_level already covers live. The bpm logger boots at ERROR and
+        every session at verbose=False. Resets to that boot default on the
+        next daemon restart (in-memory only).
 
         Query params: printer=<name> (optional, falls back to default)
                       verbose=true|false
@@ -2620,7 +2684,7 @@ def _build_app():
             api_port       — TCP port the REST API is currently bound to
             api_url        — convenience base URL: http://localhost:{api_port}/api
             pool_start     — first port in the shared ephemeral pool (default 49152)
-            pool_end       — last port in the shared ephemeral pool inclusive (default 49251)
+            pool_end       — last port in the shared ephemeral pool inclusive (default 49351)
             pool_size      — total number of ports in the pool
             pool_available — number of unclaimed ports remaining
             pool_claimed   — sorted list of all currently claimed port numbers (API + camera stream servers and relays)
@@ -2636,7 +2700,7 @@ def _build_app():
             pool_size = state["pool_end"] - state["pool_start"] + 1
             result = {
                 "api_port":       _port,
-                "api_url":        f"http://localhost:{_port}/api",
+                "api_url":        public_url.base(_port) + "/api",
                 "pool_start":     state["pool_start"],
                 "pool_end":       state["pool_end"],
                 "pool_size":      pool_size,
@@ -2705,7 +2769,7 @@ def _build_app():
           success_probability   — Bayesian print health score (0–1; 1.0 = fully healthy)
           decision_confidence   — agent's ability to assess failure given current data (0–1)
           factor_contributions  — dict of 8 Bayesian factor scores for radar chart (0–1 each)
-          stable_verdict        — consensus verdict from recent analysis window, or null
+          stable_verdict        — always null here: one frame cannot be steady
           stage                 — current printer stage code
           stage_name            — human-readable stage name
           stage_gated           — true when analysis is skipped due to non-printing stage
@@ -2775,7 +2839,8 @@ def _build_app():
             resolution     = _rargs().get("resolution", "native")
             try:
                 quality = int(_rargs().get("quality", "85"))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError) as exc:
+                log.debug("snapshot: quality is not a number; ignoring it: %s", type(exc).__name__)
                 quality = None
             if quality is not None and not _SNAPSHOT_QUALITY_RE.fullmatch(str(_rargs().get("quality", "85"))):
                 quality = None
@@ -3045,7 +3110,7 @@ def _build_app():
                     data["health"] = health_history
                 else:
                     health_stats: dict = {}
-                    for field in ("success_pct", "confidence", "hot_pct", "strand_score", "diff_score", "remaining_min"):
+                    for field in _HEALTH_FIELDS:
                         values = [r[field] for r in health_history if r.get(field) is not None]
                         if values:
                             health_stats[field] = {
@@ -3102,17 +3167,23 @@ def _build_app():
             if p is None:
                 return Response(
                     f"<html><body style='background:#0d1117;color:#ff7b72;font-family:sans-serif;padding:40px'>"
-                    f"<h2>Printer '{_rargs().get('printer', '?')}' not connected</h2></body></html>",
+                    f"<h2>Printer '{_html_escape(_rargs().get('printer', '?'))}' not connected</h2></body></html>",
                     mimetype="text/html",
                 ), HTTPStatus.BAD_REQUEST
             from tools.charts import render_charts_html
             html = render_charts_html(printer_name)
+            if isinstance(html, dict):
+                return Response(
+                    "<html><body style='background:#0d1117;color:#ff7b72;font-family:sans-serif;padding:40px'>"
+                    "<h2>No telemetry for that printer yet</h2></body></html>",
+                    mimetype="text/html",
+                ), HTTPStatus.BAD_REQUEST
             return Response(html, mimetype="text/html")
         except Exception as e:
             log.error("charts_route: error: %s", e, exc_info=True)
             return Response(
                 f"<html><body style='background:#0d1117;color:#ff7b72;font-family:sans-serif;padding:40px'>"
-                f"<h2>Error: {e}</h2></body></html>",
+                f"<h2>Error: {_html_escape(str(e))}</h2></body></html>",
                 mimetype="text/html",
             ), HTTPStatus.INTERNAL_SERVER_ERROR
 
@@ -3154,13 +3225,13 @@ def _register_mdns(port: int) -> None:
 
         props = {
             "version": SERVER_VERSION,
-            "api_url": f"http://localhost:{port}/api",
+            "api_url": public_url.base(port) + "/api",
             "printers": printer_names,
         }
         info = ServiceInfo(
             "_bambu-mcp._tcp.local.",
             "bambu-mcp._bambu-mcp._tcp.local.",
-            addresses=[socket.inet_aton("127.0.0.1")],
+            addresses=[socket.inet_aton(socket.gethostbyname(public_url.public_host()))],
             port=port,
             properties=props,
         )
@@ -3190,6 +3261,29 @@ def _unregister_mdns() -> None:
         _zc_info = None
 
 
+def is_answering() -> bool:
+    """True when the REST API is up: its thread is alive and it answers, or is busy with one long request.
+
+    It serves one request at a time, so a slow file transfer must not read as a dead server.
+    """
+    import urllib.error
+    import urllib.request
+    if not _port or not is_running():
+        return False
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{_port}/api/server_info", timeout=2) as resp:
+            return resp.status == 200
+    except urllib.error.URLError as exc:
+        log.debug("is_answering: request failed: %s", type(exc).__name__)
+        return isinstance(exc.reason, TimeoutError)
+    except TimeoutError as exc:
+        log.debug("is_answering: request timed out; treating the server as busy: %s", type(exc).__name__)
+        return True
+    except OSError as exc:
+        log.debug("is_answering: connection failed: %s", type(exc).__name__)
+        return False
+
+
 def start(port: int | None = None, log_level_setter=None) -> int:
     """
     Start the bambu-mcp-api HTTP server in a background non-daemon thread.
@@ -3197,8 +3291,9 @@ def start(port: int | None = None, log_level_setter=None) -> int:
     If the server is already running, returns the current port immediately without
     starting a second instance. On first call, builds the Flask app, allocates a
     port from the shared ephemeral pool (IANA RFC 6335 range 49152–65535), binds a
-    wsgiref WSGI server to 0.0.0.0:{port}, and starts the serve_forever loop in a
-    named thread ("bambu-mcp-api").
+    wsgiref WSGI server to 0.0.0.0:{port} before it returns, and starts the serve_forever
+    loop in a named thread ("bambu-mcp-api"). A port that another process took after the
+    pool's check is skipped and the next pool port is tried.
 
     Port selection:
       - If BAMBU_API_PORT env var is set, it is used as a preferred-port hint (tried
@@ -3219,7 +3314,7 @@ def start(port: int | None = None, log_level_setter=None) -> int:
 
     Raises:
         RuntimeError: If Flask is unavailable or the app fails to build.
-        OSError: If the port pool is exhausted (all 100 pool ports are in use).
+        OSError: If the port pool is exhausted (every pool port is in use).
     """
     global _flask_app, _server_thread, _werkzeug_server, _port, _log_level_setter
     if log_level_setter is not None:
@@ -3235,57 +3330,77 @@ def start(port: int | None = None, log_level_setter=None) -> int:
         env_port = os.environ.get("BAMBU_API_PORT")
         port = int(env_port) if env_port else None
 
-    from port_pool import port_pool as _pp
-    _port = _pp.allocate(preferred=port)
-    log.debug("start: allocated port %d from pool", _port)
     _flask_app = _build_app()
     if _flask_app is None:
         log.error("start: failed to build Flask app")
         raise RuntimeError("bambu-mcp-api: Flask unavailable")
 
+    import logging as _logging
+    from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
+    from wsgiref.simple_server import make_server as _make_server
+    _logging.getLogger("werkzeug").setLevel(_logging.WARNING)
+    _app = _flask_app  # capture reference at start time
+
+    def _safe_app(environ, start_response):
+        try:
+            return _app(environ, start_response)
+        except Exception as exc:
+            log.error("wsgi: unhandled app exception: %s", exc, exc_info=True)
+            try:
+                start_response("500 Internal Server Error",
+                               [("Content-Type", "text/plain"), ("Content-Length", "21")])
+            except Exception as err:
+                log.debug("wsgi: could not start the 500 response: %s", type(err).__name__)
+            return [b"Internal Server Error"]
+
+    class _QuietHandler(WSGIRequestHandler):
+        def log_message(self, fmt, *args):
+            template = "http: " + fmt  # the server's own format; args stay lazy
+            log.debug(template, *args)
+        def log_error(self, fmt, *args):
+            template = "http error: " + fmt  # the server's own format; args stay lazy
+            log.warning(template, *args)
+        def get_stderr(self):
+            import io
+            class _LogWriter(io.RawIOBase):
+                def write(self, b):
+                    log.warning("wsgiref stderr: %s", b.decode("utf-8", "replace").rstrip())
+                    return len(b)
+            return _LogWriter()
+
+    # Bind here, not on the server thread: the pool only probes a port, so another process can take
+    # it before the bind. A port that will not bind stays claimed while the next one is tried.
+    from port_pool import port_pool as _pp
+    lost: list[int] = []
+    try:
+        while True:
+            _port = _pp.allocate(preferred=port)
+            try:
+                bound = _make_server("0.0.0.0", _port, _safe_app,
+                                     server_class=WSGIServer, handler_class=_QuietHandler)
+                break
+            except OSError as exc:
+                log.warning("start: port %d would not bind (%s); trying the next", _port, type(exc).__name__)
+                lost.append(_port)
+                port = None
+    except OSError:
+        _port = 0
+        raise
+    finally:
+        for taken in lost:
+            _pp.release(taken)
+    _werkzeug_server = bound
+    log.debug("start: bound port %d from pool", _port)
+
     def _run():
-        global _werkzeug_server
         log.info("start: _run: serving on http://0.0.0.0:%s", _port)
         try:
-            import logging as _logging
-            _logging.getLogger("werkzeug").setLevel(_logging.WARNING)
-            from wsgiref.simple_server import make_server as _make_server, WSGIServer, WSGIRequestHandler
-
-            _app = _flask_app  # capture reference at thread-start time
-
-            def _safe_app(environ, start_response):
-                try:
-                    return _app(environ, start_response)
-                except Exception as exc:
-                    log.error("wsgi: unhandled app exception: %s", exc, exc_info=True)
-                    try:
-                        start_response("500 Internal Server Error",
-                                       [("Content-Type", "text/plain"), ("Content-Length", "21")])
-                    except Exception:
-                        pass
-                    return [b"Internal Server Error"]
-
-            class _QuietHandler(WSGIRequestHandler):
-                def log_message(self, fmt, *args):
-                    log.debug("http: " + fmt, *args)
-                def log_error(self, fmt, *args):
-                    log.warning("http error: " + fmt, *args)
-                def get_stderr(self):
-                    import io
-                    class _LogWriter(io.RawIOBase):
-                        def write(self, b):
-                            log.warning("wsgiref stderr: %s", b.decode("utf-8", "replace").rstrip())
-                            return len(b)
-                    return _LogWriter()
-
-            _werkzeug_server = _make_server("0.0.0.0", _port, _safe_app,
-                                            server_class=WSGIServer,
-                                            handler_class=_QuietHandler)
-            log.info("start: _run: wsgiref server created, entering serve_forever")
-            _werkzeug_server.serve_forever()
+            bound.serve_forever()
             log.info("start: _run: serve_forever returned (server stopped normally)")
         except Exception as exc:
             log.error("start: _run: FATAL: %s", exc, exc_info=True)
+        finally:
+            bound.server_close()
 
     _server_thread = threading.Thread(target=_run, name="bambu-mcp-api", daemon=False)
     _server_thread.start()
@@ -3335,7 +3450,7 @@ def is_running() -> bool:
 def get_url() -> str:
     """Return the base URL of the HTTP API server (e.g. 'http://localhost:49152')."""
     log.debug("get_url: called → port=%s", _port)
-    return f"http://localhost:{_port}"
+    return public_url.base(_port)
 
 
 def get_port() -> int:

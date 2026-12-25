@@ -8,9 +8,8 @@ This is the mandatory starting context for any Bambu Lab MCP session.
 
 _SAFETY_RULES = """## ⚠️ Mandatory Safety Rules — apply on every request, in ALL modes
 
-Bambu domain knowledge (protocol, enums, BambuPrinter API, HTTP API, empirical/calibration)
-is not served by this MCP: search your own knowledge store, if you have one, for `bambu-*` topics.
-Agent behavioral rules come from the project you work in. The rules below are the safety
+How to use these tools, and the printer facts behind them, are in this server's skills (listed under
+Skills below). Load the one that fits before you start. Agent behavioral rules come from the project you work in. The rules below are the safety
 floor — repeated here because they bind every consumer of this MCP regardless of working directory.
 
 ### Printer Write Protection — Absolute, No Exceptions, Never Bypassed
@@ -27,7 +26,8 @@ autopilot, background-agent, and scripted modes alike. Every hardware-modifying 
 Never call `print_file` without explicit user confirmation in the current turn. Gather
 `get_project_info` + `get_ams_units` + `get_spool_info` first, then present ONE complete
 summary — parts/filaments, `bed_type`, `ams_mapping`, `flow_calibration`, `timelapse`,
-`bed_leveling` — and wait for go-ahead AFTER the full summary. Confirming parameters across
+`bed_leveling`, and `nozzle_offset_calibration` on a printer that has it — and wait for
+go-ahead AFTER the full summary. Confirming parameters across
 separate turns does NOT satisfy the gate.
 
 ### Credentials
@@ -42,7 +42,7 @@ expected behavior is unclear, stop and ask before proceeding.
 
 ### H2D Dual-Extruder Topology
 `extruder_id` 0 = RIGHT (T0, primary fixed nozzle, AMS 2 Pro); 1 = LEFT (T1, lifting nozzle,
-AMS HT). AMS HT `tray_id` = 128 + slot. Full topology and tray_id encoding are in your knowledge store's `bambu-enums-printer` topic, if you have one."""
+AMS HT). The first AMS HT is `tray_id` 128. Topology and every tray id: the `filament` skill."""
 
 
 def bambu_system_context() -> str:
@@ -51,7 +51,7 @@ def bambu_system_context() -> str:
 
     Includes:
     - Mandatory behavioral rules (read every request)
-    - Knowledge escalation policy (3-tier: baked-in → authoritative repos → broad search)
+    - Knowledge escalation policy (skills → rules files and API reference → authoritative repos → broad search)
     - Tool inventory and usage guidance
     - Safety rules (write protection, confirmation requirements)
     - Printer interaction protocol
@@ -169,7 +169,7 @@ Manage the heated components: nozzle (melts filament, ~200–300°C), bed (build
 
 ### Climate (tools/climate.py) — REQUIRE user_permission=True
 - set_nozzle_temp(name, temp, extruder?) / set_bed_temp(name, temp) / set_chamber_temp(name, temp)
-- set_chamber_light(name, on) / get_chamber_light(name) — chamber lighting
+- set_chamber_light(name, on, node="") / get_chamber_light(name) — chamber lighting; node switches one light alone
 - get_climate(name) — current temperatures + chamber door state
 - set_fan_speed(name, fan, speed_percent) — fan must be 'part_cooling', 'aux', or 'exhaust'; 0–100%
   Note: fan speed may be overridden by the active print job slicer settings
@@ -200,7 +200,7 @@ Configure the xcam AI vision detectors that monitor the print and can automatica
 - get_detector_settings(name) — read all detector enabled/sensitivity states
 - set_spaghetti_detection(name, enabled, sensitivity='medium') — loose filament / failed print
 - set_buildplate_marker_detection(name, enabled) — ArUco plate marker verification before print
-- set_first_layer_inspection(name, enabled) — LiDAR/camera scan after first layer (X1/H2D only)
+- set_first_layer_inspection(name, enabled) — micro lidar scan after the first layer (X1, X1 Carbon and X1E only)
 - set_nozzle_clumping_detection(name, enabled, sensitivity='medium') — filament blob on nozzle tip
 - set_purge_chute_detection(name, enabled, sensitivity='medium') — purge waste pile-up
 - set_air_printing_detection(name, enabled, sensitivity='medium') — nozzle extruding into open air
@@ -225,9 +225,12 @@ Manage files on the printer's SD card and prepare print jobs. Upload .3mf files 
   mapping from the spools the printer last reported (exact type, then closest colour — the print app's
   scoring; a same-material wrong-colour spool IS accepted as "Type Match") and REFUSES if a filament has
   no loaded match. The .3mf carries no slot assignment; get_project_info()'s ams_mapping is a filament-id
-  placeholder. tray_id: 4-slot AMS = ams_id*4+slot, AMS HT = 128+slot, -1 = unused id. An external spool
-  is not in ams_mapping: pass use_ams=False and bpm derives the holder from the plate (255 right, 254 left).
+  placeholder. tray_id: 4-slot AMS = ams_id*4+slot, AMS HT = 128+slot, -1 = unused id. A holder (255 right,
+  254 left) may stand in ams_mapping beside AMS trays. A list of holders only prints without the AMS: for a
+  job from the holder alone pass use_ams=False and no ams_mapping, and bpm derives the holder from the plate.
   Always call get_project_info() first to understand what filaments the file requires.
+  bed_leveling, flow_calibration and nozzle_offset_calibration each take "off", "on" or "auto"
+  (check first, skip when not needed).
 - preview_ams_mapping(name, file_path, plate_num) — read-only: the exact mapping print_file would send,
   with a match label per filament. Call it in the pre-print gathering step and show the labels.
 - open_plate_viewer(name, file_path) — HTML page with all plate thumbnails; opens in browser
@@ -306,10 +309,37 @@ Last-resort tool for sending raw MQTT JSON commands when no dedicated tool exist
 ### Raw Command (tools/commands.py) — LAST RESORT, REQUIRE user_permission=True
 - send_mqtt_command(name, command_json) — raw MQTT command; use only when no dedicated tool exists
 
-Bambu domain knowledge (protocol, enums, BambuPrinter API, HTTP API, empirical/calibration) is not served by this MCP and there is no baked-in knowledge tool: search your own knowledge store, if you have one, for `bambu-*` topics.
+Judge a flow calibration print from a photo, whatever camera took it.
 
-### Knowledge
-- Search your own knowledge store, if you have one, with natural language for `bambu-*` topics.
+### Calibration Photos (tools/calibration_photos.py)
+- capture_photo(name, frames=8, bursts=3, ambient_check=False): averages bursts from the printer's camera into one still and its repeats for scoring; ambient_check also measures other light with the chamber light off
+- judge_flow_tiles(photo, tiles, ...): grades the photo, scores the tiles it can, builds a report page; tiles is boxes or the tile plan's file name
+- compare_flow_tile_photos(photos, ...): measures the print lines across two or more photos, calls each tile flat, over or under
+- judge_flow_tower(breaks, ...): turns the layer where a max flow tower breaks into a speed limit
+
+Find why one spot of a finished print came out worse than the rest, pick a nozzle temperature from a tower, and build the file of a calibration tower or of the flow rate tiles.
+
+### Print Tuning (tools/print_tuning.py)
+- compare_gcode_stops(gcode_file, box, ...): nozzle stops and filament laid in one area of a sliced file against the rest
+- read_temperature_tower(gcode_file, plate): the nozzle temperature of every step of a sliced temperature tower
+- rank_temperature_tower(ratings, flexible): ranks rated tower steps by a fixed rule and names the temperature to use
+- plan_calibration_tower(kind, nozzle_mm, start, end): the settings for a temperature tower or a max flow tower
+- apply_slice_settings(project_file, settings): writes those settings into a copy of a project 3MF
+- ramp_flow_tower(gcode_file, start, end): sets each layer's wall speed in a sliced vase so flow rises with height
+- read_flow_tower(gcode_file, plate): the flow a sliced max flow tower really asks for, by height
+- build_flow_rate_tiles(project_file, model_file, ...): the project file of the flow rate test tiles and a tile plan, placed for the printer's camera
+
+### Skills
+Load a skill by name, or read it with get_skill(name) when your client does not load served skills.
+- printing: get a file onto the printer, plates, spool and nozzle mapping, print options, checks after start
+- printer-state: job states, stage codes, faults, pauses and recovery, temperatures, fans, connection
+- filament: AMS models and tray ids, load, unload, drying, K values, nozzles
+- print-watch: health score, verdicts, false alarms, the printer's own detectors, alerts
+- camera-and-charts: snapshots, live view, light, dashboards, compressed replies
+- flow-tile-judge: flow calibration tiles and the max flow tower
+- print-flaw-tune: why one spot of a finished print is rough or stringy, and which slicer settings to change
+- temperature-tower: build, check, rate and rank a temperature tower to pick a nozzle temperature
+- raw-commands: G-code, MQTT, protocol, enums, ports, internal storage
 - Live HTTP route reference: bambu-mcp Swagger/OpenAPI at `/api/docs` (the source of truth).
 
 Live rules files are exposed as resources when the matching setting names a file.
@@ -320,17 +350,15 @@ Live rules files are exposed as resources when the matching setting names a file
 - bambu://rules/printer-manager — file named by `BAMBU_MCP_RULES_PRINTER_MANAGER` (live, redacted)
 - bambu://rules/bambu-mcp — file named by `BAMBU_MCP_RULES_BAMBU_MCP` (live, redacted)
 
-Domain knowledge (protocol, enums, API, HTTP, empirical): your own knowledge store, if you have one.
-
 ## Write Protection Summary
 
 ANY operation that modifies printer state or sends commands to hardware REQUIRES
 explicit user_permission=True. If the parameter is False or omitted, the tool
-returns an error message without making any change.
+returns {"error": "<reason>"} without making any change. Every failure inside a tool has that shape.
 
 High-risk operations (firmware update, factory reset) have no dedicated tool —
-they can only be reached via send_mqtt_command, which itself requires user_permission=True
-AND is guarded by a double-confirmation check in the tool docstring.
+they can only be reached through the raw command tools, which check user_permission=True and do
+not screen what is sent. Never send either without the user's explicit words for that exact action.
 
 ## Session Start Protocol
 
@@ -360,9 +388,9 @@ Never say "No printers configured" and stop. Discovery is mandatory before givin
 ## Knowledge Escalation Reminder
 
 When answering questions about Bambu Lab printers, protocols, or firmware:
-1. **First**: Search your own knowledge store, if you have one, for `bambu-*` topics (canonical domain knowledge)
+1. **First**: The skill that covers it (canonical domain knowledge)
 2. **Second**: Live rules files (bambu://rules/*) and the Swagger/OpenAPI at /api/docs for HTTP routes
-3. **Third**: Authoritative Bambu Lab source repos (BambuStudio, ha-bambulab, OpenBambuAPI) — after KB exhaustion + ask_user
+3. **Third**: Authoritative Bambu Lab source repos (BambuStudio, ha-bambulab, OpenBambuAPI) — after the first two, and ask the user
 4. **Fourth**: Broader web search as last resort
 
 Never fabricate protocol values, MQTT topics, or enum values. If uncertain, escalate.

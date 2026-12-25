@@ -1,11 +1,11 @@
 # Bambu Lab MCP Server
 
-**Version: 1.2.0** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 1.14.0** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
 and keeps one live MQTT session per printer. The same process serves a REST API and live
-camera streams. No Docker or container is needed.
+camera streams. A container is optional.
 
 **Documentation:** <https://synman.github.io/bambu-printer-manager/bambu-mcp/>, with the full
 MCP tool reference and REST API reference.
@@ -24,11 +24,21 @@ MCP tool reference and REST API reference.
   through for X1, P2S and H2 series, TLS port 6000 stills encoded once for A1 and P1, played in
   the browser as fragmented MP4 (Media Source Extensions).
 - Printer credentials encrypted at rest with AES-256-GCM, keychain-backed master key.
+- Nine skills that teach an agent to use the tools and read the results: `printing`, `print-watch`,
+  `printer-state`, `filament`, `camera-and-charts`, `raw-commands`, `flow-tile-judge`, `print-flaw-tune` and `temperature-tower`. A client that
+  supports the MCP Skills extension loads them itself (mcp 2.4 or later). `get_skill` reads them on any client.
+- Flow calibration photos from any camera: the server grades the photo first, then scores the tiles or
+  the max flow tower and builds a report page.
+- One error shape: a tool that fails returns `{"error": "<reason>"}`, the same in the reply's text and
+  in its structured half. A call with a missing or wrong-typed argument never reaches the tool: the
+  MCP SDK refuses it with its own error.
 - 4 `bambu://rules/*` resources, a `bambu://alerts/{name}` alert feed and one prompt,
   `bambu_system_context`.
 
-> **Security:** the REST API and camera streams listen on all network interfaces with no
-> authentication. Run bambu-mcp only on a trusted network.
+> **Security:** the REST API and camera streams listen on all network interfaces. Without an
+> admin token everything is open. With one, every MCP tool call, every REST write and the log and file
+> transfer routes need it, and other REST reads and the camera pages stay open. Run bambu-mcp only on a
+> trusted network.
 
 ---
 
@@ -79,21 +89,22 @@ Merge `config/copilot_mcp.example.json` into your Copilot MCP configuration.
 ### Streamable HTTP
 
 Run `.venv/bin/python3 server.py --transport streamable-http` and point the client at
-`http://127.0.0.1:25099/mcp`. Running it as a supervised daemon: `docs/operators-guide.md`.
+`http://127.0.0.1:25099/mcp`. Running it as a supervised daemon or a container:
+`docs/operators-guide.md`. To listen beyond this machine you must set an admin token.
 
 ---
 
 ## Tools
 
 <!-- gen_docs:tools:begin -->
-104 tools (51 read-only, 53 write) and 87 REST routes. Full reference: [bambu-mcp docs](https://synman.github.io/bambu-printer-manager/bambu-mcp/).
+118 tools (61 read-only, 57 write) and 89 REST routes. Full reference: [bambu-mcp docs](https://synman.github.io/bambu-printer-manager/bambu-mcp/).
 
 | Category | Tools |
 |---|---|
 | [Printer State](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/state/) | `get_ams_status`, `get_capabilities`, `get_fan_speeds`, `get_hms_errors`, `get_job_info`, `get_print_progress`, `get_printer_info`, `get_printer_state`, `get_spool_info`, `get_temperatures`, `get_wifi_signal` |
 | [Print Control](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/print-control/) | `clear_print_error`, `pause_print`, `resume_print`, `select_extrusion_calibration`, `send_gcode`, `set_print_option`, `set_print_speed`, `skip_objects`, `stop_print` |
 | [Climate](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/climate/) | `get_chamber_light`, `get_climate`, `set_bed_temp`, `set_chamber_light`, `set_chamber_temp`, `set_fan_speed`, `set_nozzle_temp` |
-| [Filament & AMS](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/filament/) | `calibrate_ams_remaining`, `get_ams_units`, `get_external_spool`, `get_filament_catalog`, `load_filament`, `send_ams_control_command`, `set_ams_filament_setting`, `set_ams_user_setting`, `start_ams_dryer`, `stop_ams_dryer`, `unload_filament` |
+| [Filament & AMS](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/filament/) | `calibrate_ams_remaining`, `get_ams_units`, `get_external_spool`, `get_extrusion_calibrations`, `get_filament_catalog`, `load_filament`, `send_ams_control_command`, `set_ams_filament_setting`, `set_ams_user_setting`, `start_ams_dryer`, `stop_ams_dryer`, `unload_filament` |
 | [Nozzles](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/nozzle/) | `get_nozzle_info`, `refresh_nozzles`, `set_nozzle_config`, `swap_tool` |
 | [Detectors](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/detectors/) | `get_detector_settings`, `set_air_printing_detection`, `set_buildplate_marker_detection`, `set_first_layer_inspection`, `set_nozzle_clumping_detection`, `set_purge_chute_detection`, `set_spaghetti_detection` |
 | [Printer Management](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/management/) | `add_printer`, `disconnect_printer`, `get_configured_printers`, `get_printer_connection_status`, `remove_printer`, `start_printer`, `update_printer_credentials` |
@@ -105,6 +116,9 @@ Run `.venv/bin/python3 server.py --transport streamable-http` and point the clie
 | [Alerts](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/notifications/) | `get_pending_alerts` |
 | [Snapshots & Monitoring Data](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/snapshots/) | `get_monitoring_data`, `get_monitoring_history`, `get_monitoring_series`, `get_snapshot` |
 | [Charts](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/charts/) | `open_charts`, `render_charts_html`, `render_charts_panels` |
+| [Calibration Photos](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/calibration-photos/) | `capture_photo`, `compare_flow_tile_photos`, `judge_flow_tiles`, `judge_flow_tower` |
+| [Print Tuning](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/print-tuning/) | `apply_slice_settings`, `build_flow_rate_tiles`, `compare_gcode_stops`, `plan_calibration_tower`, `ramp_flow_tower`, `rank_temperature_tower`, `read_flow_tower`, `read_temperature_tower` |
+| [Skills](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/skills/) | `get_skill` |
 <!-- gen_docs:tools:end -->
 
 ---
@@ -113,7 +127,11 @@ Run `.venv/bin/python3 server.py --transport streamable-http` and point the clie
 
 ```
 bambu-mcp/
-├── server.py            ← FastMCP entry point: tools, resources, prompt, startup
+├── server.py            ← Entry point: tools, resources, prompt, startup
+├── sdk.py               ← The one module that knows the MCP SDK version; wraps every tool
+├── admin_gate.py        ← Admin token check for the MCP mount and REST writes
+├── public_url.py        ← Links the server hands out, and whether it has a desktop
+├── Dockerfile, deploy/  ← Container image and an example compose file
 ├── api_server.py        ← REST API and OpenAPI document
 ├── session_manager.py   ← Persistent BambuPrinter MQTT sessions
 ├── data_collector.py    ← Telemetry history per printer
@@ -127,12 +145,45 @@ bambu-mcp/
 ├── make.py              ← Cross-platform venv installer
 ├── camera/              ← camera relay, stream page, RTSPS and TCP-TLS clients, job monitor and analyzer
 ├── calibration/         ← Calibration scripts
+├── photo/               ← Calibration photo standard, tile and tower scoring, report pages
+├── skills/              ← One folder per served skill, each with a SKILL.md
 ├── tools/               ← Tool modules, plus _registry.py (registration and annotations)
 ├── resources/rules.py   ← bambu://rules/* readers (redacted)
 ├── prompts/context.py   ← bambu_system_context prompt
 ├── docs/                ← Operators guide, LAN file tunnel protocol, site overview source
 └── config/              ← Example client configs and settings template
 ```
+
+## Logging
+
+Every module logs under one name, `bambu_mcp`. Lines go to the log file (`BAMBU_MCP_LOG_FILE`), and
+warnings and errors also go to stderr. No line holds an access code, a printer serial or a camera url.
+
+| Setting | What it does | Default |
+|---|---|---|
+| `BAMBU_MCP_LOG_LEVEL` | the level at start: `DEBUG`, `INFO` or `WARNING` | `INFO` |
+| `BAMBU_MCP_LOG_SWITCH` | path of the switch file that changes the level on a running server | `~/.bambu-mcp/log-switch` |
+| `BAMBU_MCP_LOG_MAX_BYTES` | size at which the log file rotates | `10485760` (10 MiB) |
+| `BAMBU_MCP_LOG_KEEP` | how many rotated files are kept, gzipped, as `<log file>.1.gz` and up | `5` |
+| `BAMBU_MCP_LOG_MAX_DAYS` | age in days after which a rotated file is deleted | `14` |
+
+The log never grows past its bound: at most the live file plus the kept files, each under the size cap. A
+rotated file is deleted when it passes the age, checked at start, at each rotation and once a day. A
+bound that is not a whole number above 0 is ignored with one WARNING, and the default is used. A line
+break inside a logged value is written as the text `\n`, so one event is always one line. A switch line
+may name the server's own loggers and `bpm`, and no other library.
+
+Flip the level with no restart:
+
+```bash
+echo DEBUG > "$BAMBU_MCP_LOG_SWITCH"            # the server's own lines, for 60 minutes
+echo "DEBUG bpm until=2026-01-31T18:00" > "$BAMBU_MCP_LOG_SWITCH"   # one library, until a set time (UTC)
+rm "$BAMBU_MCP_LOG_SWITCH"                      # back to the start level
+```
+
+The server reads the file on the next tool call or HTTP request. The switch can never hide a warning
+or an error, and it writes one WARNING line for every change. `POST /api/set_log_level` and the
+`SIGUSR1` and `SIGUSR2` signals still work: see `docs/operators-guide.md`.
 
 ---
 
@@ -150,7 +201,7 @@ Raise it by hand with every change to a serving file:
 - MINOR: a tool or behaviour added.
 - PATCH: a fix, hardening, or a wording change to a tool description, docstring or the server instructions.
 
-Tests, docs, config, `calibration/` and the standalone scripts (`make.py`, `gen_docs.py`,
+Tests, docs, config, `calibration/` and the standalone scripts (`make.py`, `gen_docs.py`, `run_tests.py`,
 `smoke_test.py`, `thermal_snapshot_monitor.py`) need no bump. `SERVING` in
 `hooks/version_bump_gate.py` lists the files that do: the top-level modules the daemon imports
 and every `.py` under `tools/`, `camera/`, `prompts/` and `resources/`. A pre-commit gate blocks a commit that stages
@@ -178,17 +229,17 @@ Declared in `pyproject.toml`:
 | `zeroconf` | the mDNS record that advertises the API |
 | `setproctitle` | the process title |
 
-Used through a declared package, so not declared again: `pydantic` and `starlette` (through
-`mcp`, for alert models and the HTTP app in tests), `webcolors` (through
-`bambu-printer-manager`, for filament colour names) and `ifaddr` (through `zeroconf`, for
-the network adapters that LAN discovery listens on and scans).
+Used through a declared package, so not declared again: `pydantic`, `starlette` and `uvicorn`
+(through `mcp`, for alert models and the HTTP mount), `webcolors` (through
+`bambu-printer-manager`, for filament colour names) and `ifaddr` (through `zeroconf`, for the
+network adapters that LAN discovery listens on and scans).
 
 Standalone scripts only, not installed with the server: `scipy`
 (`thermal_snapshot_monitor.py`).
 
-`test_dependencies.py` enforces this section. A third-party import in a tracked Python file
-that is not declared, listed above or in that test fails it, and so does a declared package that
-nothing imports.
+`test_dependencies.py` enforces this section. A third-party import in a Python file that git
+tracks or does not ignore fails it unless it is declared, listed above or in that test. So does a
+declared package that nothing imports.
 
 ---
 
@@ -196,7 +247,9 @@ nothing imports.
 
 - Published docs: <https://synman.github.io/bambu-printer-manager/bambu-mcp/>. The pages are
   generated by `gen_docs.py` from the tool docstrings, `api_server.py` and
-  `docs/site/overview.md`. After changing any of those, run `.venv/bin/python3 gen_docs.py`
-  and commit the regenerated pages in bambu-printer-manager.
+  `docs/site/overview.md`. After changing any of those, run
+  `.venv/bin/python3 gen_docs.py ../bambu-printer-manager/docs/bambu-mcp` and commit the
+  regenerated pages in bambu-printer-manager. `test_gen_docs.py` fails while the pages in a
+  bambu-printer-manager checkout beside this one differ from the code.
 - `docs/operators-guide.md`: daemon administration, restarts, logging and ports.
 - `docs/lan-file-tunnel-protocol.md`: the port 6000 LAN file tunnel on H2-series, P2S and X2D.

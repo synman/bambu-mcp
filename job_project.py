@@ -25,7 +25,7 @@ import os
 import tempfile
 from pathlib import Path
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 _DIR = Path.home() / ".bambu-mcp"
 _IDENTITY_TOLERANCE_S = 1.0
@@ -53,7 +53,8 @@ def _plate_num(job) -> int:
         try:
             if candidate is not None and int(candidate) > 0:
                 return int(candidate)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError) as exc:
+            log.debug("plate number candidate is not a number: %s", type(exc).__name__)
             continue
     return 1
 
@@ -66,7 +67,8 @@ def remember(name: str, job) -> bool:
         return False
     try:
         wall_start = float(getattr(job, "wall_start_time", -1.0) or -1.0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as exc:
+        log.debug("job_project: job start time is not a number: %s", type(exc).__name__)
         wall_start = -1.0
     record = {
         "id": project_id,
@@ -78,8 +80,8 @@ def remember(name: str, job) -> bool:
     try:
         if path.exists() and json.loads(path.read_text()) == record:
             return True
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as exc:
+        log.debug("job_project: existing record unreadable; writing it again: %s", type(exc).__name__)
     try:
         _DIR.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=_DIR, prefix=".active_project-")
@@ -101,7 +103,8 @@ def recall(name: str, job) -> tuple[str, int] | None:
     path = _path(name)
     try:
         record = json.loads(path.read_text())
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        log.debug("job_project: no saved record: %s", type(exc).__name__)
         return None
     except (OSError, ValueError) as exc:
         log.warning("job_project: unreadable %s: %s", path, exc)
@@ -111,7 +114,8 @@ def recall(name: str, job) -> tuple[str, int] | None:
         stored = float(record.get("wall_start_time", -1.0))
         project_id = str(record.get("id") or "")
         plate_num = int(record.get("plate_num") or 1)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as exc:
+        log.debug("job_project: saved record has a malformed value: %s", type(exc).__name__)
         return None
     if not project_id or live <= 0 or stored <= 0 or abs(live - stored) > _IDENTITY_TOLERANCE_S:
         return None

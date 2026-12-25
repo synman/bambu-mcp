@@ -1,4 +1,9 @@
-"""Regression tests for two printer-lifecycle defects.
+"""Regression tests for printer-lifecycle and printer-name defects.
+
+Defect 2  - auth.save_printer_credentials saved a NEW printer name that could not be a file name
+            (empty, only spaces, a path separator, a control character, a lone surrogate, "." or "..").
+Defect 10 - list_sdcard_files and get_filament_catalog write a local file (through compress_if_large)
+            without saying so in their docstrings.
 
 Defect 5  - tools.management.remove_printer returned its success string for a name that was
             never configured (and stopped a session / deleted credentials for it regardless).
@@ -644,7 +649,7 @@ def test_add_printer_with_a_failing_start_leaves_no_session():
     with _Env():
         FakePrinter.start_raises = True
         out = management.add_printer("p1", "10.0.0.9", "SER9", "code", user_permission=True)
-        assert out == "Credentials saved for 'p1' but session failed to start: start blew up", out
+        assert out == "Error: Credentials saved for 'p1' but session failed to start: start blew up", out
         status = management.get_printer_connection_status("p1")
         assert status["configured"] is True and status["session_active"] is False, status
         assert management.get_configured_printers()["printers"] == [
@@ -1018,6 +1023,92 @@ def test_add_printer_over_a_live_name_raises_no_false_transition_end_to_end():
                     sys.modules.pop("job_project", None)
                 else:
                     sys.modules["job_project"] = real_job_project
+
+
+class _FakeStore:
+    """The calls auth makes on secrets_store, over a dict."""
+
+    def __init__(self):
+        self.values = {}
+        self.lock = threading.RLock()
+
+    def get(self, key, default=None):
+        return self.values.get(key, default)
+
+    def set(self, key, value):
+        self.values[key] = value
+
+    def delete(self, key):
+        self.values.pop(key, None)
+
+
+def _save_into(store, name):
+    import auth
+    real = auth.secrets_store
+    auth.secrets_store = store
+    try:
+        return auth.save_printer_credentials(name, "10.0.0.1", "code", "SERIAL")
+    finally:
+        auth.secrets_store = real
+
+
+_UNSAFE_NAMES = ["", "   ", "a/b", "a\\b", "a\x01b", "a\x7fb", "a\ud800b", ".", ".."]
+
+
+def test_a_new_printer_name_that_cannot_be_a_file_name_is_refused_and_saves_nothing():
+    """Defect 2: the refusal names the problem without repeating the bad character raw."""
+    for bad in _UNSAFE_NAMES:
+        store = _FakeStore()
+        try:
+            _save_into(store, bad)
+        except ValueError as exc:
+            msg = str(exc)
+            assert msg and not any(
+                ord(c) < 32 or 0x7F <= ord(c) <= 0x9F or 0xD800 <= ord(c) <= 0xDFFF for c in msg
+            ), (bad, msg)
+        else:
+            raise AssertionError(f"name {bad!r} was accepted")
+        assert store.values == {}, (bad, store.values)
+
+
+def test_add_printer_refuses_such_a_name_in_text_that_can_be_sent():
+    import auth
+    real = auth.secrets_store
+    for bad in _UNSAFE_NAMES:
+        auth.secrets_store = _FakeStore()
+        try:
+            out = management.add_printer(bad, "10.0.0.1", "SERIAL", "code", user_permission=True)
+            saved = auth.secrets_store.values
+        finally:
+            auth.secrets_store = real
+        text = out if isinstance(out, str) else out["error"]
+        assert text.startswith(f"Error saving credentials for {bad!r}: printer name"), ascii(text)
+        assert text.isprintable() and text.encode("utf-8") and saved == {}, (ascii(text), saved)
+
+
+def test_a_saved_name_that_would_now_be_refused_can_still_be_updated():
+    store = _FakeStore()
+    store.values["_printer_names"] = ["a/b"]
+    _save_into(store, "a/b")
+    assert store.values["bambu-a/b_ip"] == "10.0.0.1", store.values
+
+
+def test_spaces_accents_and_other_scripts_stay_legal_names():
+    store = _FakeStore()
+    names = ["Garage printer", "Atelier Café", "打印机 1"]
+    for name in names:
+        _save_into(store, name)
+    assert store.values["_printer_names"] == names, store.values
+
+
+def test_the_tools_that_write_local_files_say_so_in_their_docstrings():
+    """Defect 10: list_sdcard_files and get_filament_catalog call compress_if_large, which writes
+    the response size tracker, and their docstrings did not say so."""
+    import inspect
+    from tools import files, filament
+    for fn in (files.list_sdcard_files, filament.get_filament_catalog):
+        doc = inspect.getdoc(fn) or ""
+        assert "Incidental side effect" in doc and "response_size_tracker.json" in doc, fn.__name__
 
 
 if __name__ == "__main__":

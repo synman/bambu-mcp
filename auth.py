@@ -9,11 +9,21 @@ Configured printer names are stored as a JSON list under key "_printer_names".
 
 from __future__ import annotations
 
+import functools
 import logging
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 import secrets_store
+
+
+def _whole_change(fn):
+    """Run a change that touches several keys as one step, so two at once lose nothing."""
+    @functools.wraps(fn)
+    def held(*args, **kwargs):
+        with secrets_store.lock:
+            return fn(*args, **kwargs)
+    return held
 
 
 def get_printer_credentials(name: str) -> dict:
@@ -32,19 +42,38 @@ def get_printer_credentials(name: str) -> dict:
             f"Printer '{name}' not fully configured. "
             f"Use add_printer('{name}', ip, serial, access_code, user_permission=True) to set it up."
         )
-    log.debug("get_printer_credentials: returning ip=%s serial=%s access_code=<redacted>", ip, serial)
+    log.debug("get_printer_credentials: returning ip=%s serial=<redacted> access_code=<redacted>", ip)
     return {"ip": ip, "access_code": access_code, "serial": serial}
 
 
+def _check_new_printer_name(name: str) -> None:
+    """Raise ValueError when a NEW printer name cannot be used as a file name."""
+    if not name.strip():
+        raise ValueError("printer name is empty or only spaces")
+    if name in (".", ".."):
+        raise ValueError(f"printer name cannot be {name!r}")
+    for index, ch in enumerate(name):
+        if ch in "/\\":
+            raise ValueError(f"printer name cannot contain a path separator ({ascii(ch)} at position {index})")
+        code = ord(ch)
+        if code < 0x20 or code == 0x7F:
+            raise ValueError(f"printer name cannot contain a control character ({ascii(ch)} at position {index})")
+        if 0xD800 <= code <= 0xDFFF:
+            raise ValueError(f"printer name cannot contain a lone surrogate ({ascii(ch)} at position {index})")
+
+
+@_whole_change
 def save_printer_credentials(name: str, ip: str, access_code: str, serial: str) -> None:
     """Save credentials for a printer and add it to the configured printer list."""
-    log.debug("save_printer_credentials: called for name=%s ip=%s serial=%s access_code=<redacted>", name, ip, serial)
+    log.debug("save_printer_credentials: called for name=%r ip=%s serial=<redacted> access_code=<redacted>", name, ip)
+    names = secrets_store.get("_printer_names", default=[])
+    if name not in names:
+        _check_new_printer_name(name)
     prefix = f"bambu-{name}"
     secrets_store.set(f"{prefix}_ip", ip)
     secrets_store.set(f"{prefix}_access_code", access_code)
     secrets_store.set(f"{prefix}_serial", serial)
     log.debug("save_printer_credentials: credentials saved for '%s'", name)
-    names = secrets_store.get("_printer_names", default=[])
     if name not in names:
         names.append(name)
         secrets_store.set("_printer_names", names)
@@ -52,6 +81,7 @@ def save_printer_credentials(name: str, ip: str, access_code: str, serial: str) 
     log.debug("save_printer_credentials: → done for name=%s", name)
 
 
+@_whole_change
 def delete_printer_credentials(name: str) -> None:
     """Remove all credentials for a printer."""
     log.debug("delete_printer_credentials: called for name=%s", name)

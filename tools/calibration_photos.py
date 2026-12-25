@@ -1,0 +1,368 @@
+"""tools/calibration_photos.py: judge flow calibration prints from a photo, whatever camera took it."""
+
+from __future__ import annotations
+
+import json
+import logging
+
+import public_url
+from photo import report, source, standard as std, texture, tiles as tile_scores, tower
+from session_manager import session_manager
+
+log = logging.getLogger("bambu_mcp." + __name__)
+
+FILE_OFF = 0.15  # a flow ratio over 1 moves a tower a few percent off the typed range, never this much
+
+
+def capture_photo(name: str, frames: int = 8, bursts: int = 3, ambient_check: bool = False,
+                  user_permission: bool = False) -> dict:
+    """
+    Average bursts from the printer's camera into still pictures, kept on the server for scoring.
+
+    WHEN to use: you want ``judge_flow_tiles`` to score what is on the printer's plate now. The bed must
+    be still. It takes 10 to 50 seconds. It sends nothing to the printer unless ``ambient_check`` is set.
+
+    Sibling disambiguation: ``get_snapshot`` returns one frame at once, for looking. A photo from a phone
+    or any other camera needs no capture: POST it to ``/api/upload_file_to_host`` and use its file name.
+
+    Args:
+        name: Configured printer name (see ``get_configured_printers``).
+        frames: How many frames to average in each burst, 1 to 16. Default 8.
+        bursts: How many repeat pictures to take, 1 to 3. Default 3. ``judge_flow_tiles`` compares them, so a
+            tile that flips between them is not called.
+        ambient_check: Also take one picture with the light off first, to measure the other light on the plate.
+            It switches every light node, then leaves them all as ``chamber_light`` was.
+        user_permission: Needed only for ``ambient_check``, which switches the light off for a few seconds:
+            get the user's go-ahead first.
+
+    Returns:
+        ``{"photo": <name to pass on>, "url": <link to the PNG>, "width", "height", "frames_averaged",
+        "frames_taken", "repeats": <file names of the repeat pictures>, "still": false when a frame was dropped
+        because something moved or the light changed, "blown_out": <share of the picture that is pure white>,
+        "chamber_light_on": true, false, or null when the light state could not be read}``. With
+        ``ambient_check`` it also holds ``"dark_photo"`` and ``"ambient_share"`` (the share of the light on the
+        picture that other light gives). ``"warning"`` says what is weak, such as a photo taken in the dark.
+        ``{"error": ...}`` when the printer has no session or camera, the camera fails, a count is out of range,
+        or ``ambient_check`` has no ``user_permission``.
+    """
+    if isinstance(frames, bool) or not isinstance(frames, int) or not 1 <= frames <= source.MAX_FRAMES:
+        return {"error": f"frames is a whole number from 1 to {source.MAX_FRAMES}"}
+    if isinstance(bursts, bool) or not isinstance(bursts, int) or not 1 <= bursts <= source.MAX_BURSTS:
+        return {"error": f"bursts is a whole number from 1 to {source.MAX_BURSTS}"}
+    if frames * bursts > source.MAX_TOTAL:
+        return {"error": f"frames times bursts is at most {source.MAX_TOTAL}"}
+    light = _light_on(name)
+    if not ambient_check:
+        result = source.capture(name, frames, bursts, {"light_on": light})
+        if "error" in result:
+            return result
+        result["chamber_light_on"] = light
+        if light is False:
+            result["warning"] = LIGHT_OFF
+        return result
+    if not user_permission:
+        return {"error": AMBIENT_GO}
+    printer = session_manager.get_printer(name)
+    if printer is None:
+        return {"error": f"Printer '{name}' not connected"}
+
+    def switch(on):
+        printer.light_state = on
+
+    try:
+        result = source.lit_and_dark(name, frames, bursts, switch, light)
+    except Exception as exc:
+        log.error("capture_photo: ambient check failed: %s", type(exc).__name__)
+        return {"error": f"the ambient check failed and the chamber light may not be as it was: {exc}. "
+                         "Look with get_chamber_light and set it with set_chamber_light"}
+    if "error" in result:
+        return result
+    result["chamber_light_on"] = True
+    try:
+        share = std.ambient_share(source.load(result["dark_photo"]), source.load(result["photo"]))
+    except ValueError as exc:
+        log.warning("capture_photo: other light not measured: %s", exc)
+        return result | {"ambient_share": None, "warning": f"The other light was not measured: {exc}. The photo is good, "
+                         "but judge_flow_tiles reads it strictly. Capture again to measure it."}
+    result["ambient_share"] = round(share, 2)
+    if share > std.AMBIENT_MAX:
+        result["warning"] = (f"Other light gives {share:.0%} of this picture's light, over the {std.AMBIENT_MAX:.0%} "
+                             "limit, so judge_flow_tiles will call a tile open only when it stands far out. Shade "
+                             "the printer or wait for dark, then capture again.")
+    return result
+
+
+AMBIENT_GO = ("ambient_check turns the chamber light off for a few seconds and on again. Get the user's "
+              "go-ahead, then call again with user_permission=True.")
+LIGHT_OFF = ("The chamber light reads off, so this photo was taken in the dark, or with only another light node on, "
+             "which the printer does not report. It will not score. Ask the user for the go-ahead, turn "
+             "the light on with set_chamber_light, wait 6 seconds and capture again.")
+
+
+def _light_on(name: str) -> bool | None:
+    """Whether the printer's chamber light reads on; None when there is no session or the read fails."""
+    try:
+        printer = session_manager.get_printer(name)
+        if printer is None:
+            return None
+        # The library holds "" until the printer's first light report: unknown, not off.
+        if getattr(printer, "_light_state", None) == "":
+            return None
+        return bool(printer.light_state)
+    except Exception as e:
+        log.warning("capture_photo: light state unreadable for %s: %s", name, e)
+        return None
+
+
+def judge_flow_tiles(photo: str, tiles: dict | str, nozzle_mm: float = 0.4, touch_pick: str = "",
+                     old_ratio: float = 0.0, filament: str = "", line_mm: float = 0.0) -> dict:
+    """
+    Grade a photo of flow calibration tiles, score the tiles it can score, and build a report page.
+
+    WHEN to use: a flow rate calibration print is done and you have a photo of it. Load the
+    ``flow-tile-judge`` skill first: it says how to take the photo and read the answer.
+
+    The photo is graded before it is scored: ``full``, ``narrow`` or ``refused``. A ``capture_photo``
+    picture is judged from its repeat pictures: a tile is in ``more_open`` only when every repeat agrees.
+
+    Args:
+        photo: File name of a ``capture_photo`` picture or of an upload to ``/api/upload_file_to_host``.
+        tiles: ``{label: box}`` for every tile. The label is the signed digit on its tab, such as "-5".
+            The box is the whole raised face without the tab, in full-size pixels of the upright photo:
+            ``[left, top, right, bottom]`` or four ``[x, y]`` corners. Or the file name of the tile plan
+            from ``build_flow_rate_tiles``, which fits only a ``capture_photo`` picture: nozzle, line
+            width and boxes then come from the plan.
+        nozzle_mm: Nozzle the tiles were printed with. Default 0.4.
+        touch_pick: Label the user's fingertip found smoothest. It outranks the photo.
+        old_ratio: Flow ratio the tiles were printed with. 0 when not known.
+        filament: Text for the report page.
+        line_mm: Printed top line width in mm, 0.1 to 2, divided by the build's ``xy_scale``. Default 0, the
+            nozzle's usual one.
+
+    Returns:
+        ``grade``, ``checks``, ``left_out``, ``measure`` ("dark share" or "roughness"), ``tiles`` (lower
+        score is more closed), ``leads``, ``none_closed``, ``test_next``, ``trend`` (its rank correlation),
+        ``cannot_separate``, ``more_open``, ``repeats``, ``ambient_share``, ``strict``, ``warnings``,
+        ``pick``, ``new_ratio``, ``provisional`` and ``report_url``. ``{"error": ...}`` for a bad, missing
+        or unlit photo, a tile plan that does not fit it, or a bad label, box, nozzle, line width or ratio.
+    """
+    try:
+        img = source.load(photo)
+        taken = source.facts(photo)
+        by_printer = taken.get("camera") == "printer"
+        if taken.get("light_on") is False:
+            raise ValueError("this photo was taken with the chamber light off, so it cannot be judged: pass the lit photo")
+        from_plan = isinstance(tiles, str)
+        out = []
+        if from_plan:
+            plan = _plan(tiles)
+            if not by_printer:
+                raise ValueError("a tile plan's boxes fit only a capture_photo picture: "
+                                 "give the boxes yourself for another camera")
+            size = plan["camera"]["picture"]
+            if list(img.size) != list(size):
+                raise ValueError(f"that tile plan's boxes are for a {size[0]} x {size[1]} camera picture and this one is "
+                                 f"{img.width} x {img.height}: give the boxes yourself")
+            out = plan["camera"].get("out_of_view") or []
+            tiles = {label: box for label, box in plan["camera"]["boxes"].items() if label not in out}
+            nozzle_mm = plan["nozzle_mm"]
+            line_mm = line_mm or plan["line_mm"] / plan["xy_scale"]
+        _, _, quads = tile_scores.analyse(img, tiles, nozzle_mm, line_mm)
+        share = None
+        if by_printer and isinstance(taken.get("dark_photo"), str):
+            try:
+                share = std.ambient_share(source.load(taken["dark_photo"]), img, quads)
+            except ValueError as exc:
+                log.warning("judge_flow_tiles: dark picture not usable: %s", type(exc).__name__)
+        pics, gone = [], 0
+        if by_printer:
+            for name in taken.get("repeats") or []:
+                if not isinstance(name, str):
+                    continue
+                try:
+                    pics.append(source.load(name))
+                except ValueError as exc:
+                    log.warning("judge_flow_tiles: repeat picture not usable: %s", type(exc).__name__)
+                    gone += 1
+            if len(pics) < 2:
+                pics = []
+        reasons = []
+        if by_printer:
+            if share is None:
+                reasons.append("other light was not measured")
+            elif share > std.AMBIENT_MAX:
+                reasons.append("other light is over the limit")
+            if len(pics) < 2:
+                reasons.append("only one burst was taken")
+        strict = std.AMBIENT_INFLATES if reasons else 1.0
+        main, seen, quads = tile_scores.analyse(img, tiles, nozzle_mm, line_mm, strict)
+        if pics:
+            result = tile_scores.consensus([tile_scores.analyse(p, tiles, nozzle_mm, line_mm, strict)[0] for p in pics])
+        else:
+            result = tile_scores.consensus([main])
+        if by_printer:
+            result["checks"].append({"check": "other light", "ok": share is not None and share <= std.AMBIENT_MAX,
+                                     "detail": f"{share:.0%} of the light on the tiles stays with the chamber light off, "
+                                               f"limit {std.AMBIENT_MAX:.0%}" if share is not None
+                                     else "not measured: capture with ambient_check=True"})
+            if len(pics) < 2:
+                result["checks"].append({"check": "repeats", "ok": False,
+                                         "detail": "1 burst: a tile near the limit is not proven, capture with bursts=3"})
+            if reasons:
+                result["warnings"].append(f"this read is strict, a tile is called open only when it stands "
+                                          f"{std.AMBIENT_INFLATES:g} times further out: {', '.join(reasons)}")
+            if gone:
+                result["warnings"].append(f"{gone} of this photo's repeat pictures are gone from the server")
+        if from_plan:
+            result["warnings"].append(f"the boxes come from the tile plan for a {plan.get('printer_model')}: they fit "
+                                      "only that printer, while its bed stands where the print's end left it")
+            result["warnings"].extend(f"tile {label} is not in the camera's view, so the photo did not test it"
+                                      for label in out)
+        result["ambient_share"] = round(share, 2) if share is not None else None
+        result["strict"] = strict
+        touch = None
+        if str(touch_pick).strip():
+            known = [*quads, *out]  # a fingertip can pick a tile the camera does not see
+            touch = next((k for k in known if _same(k, touch_pick)), None)
+            if touch is None:
+                return {"error": f"touch_pick '{touch_pick}' is not one of the tiles: {', '.join(known)}"}
+        pick = touch if touch is not None else result["leads"]
+        ratio = tile_scores.new_ratio(old_ratio, pick) if old_ratio and pick is not None else None
+    except ValueError as exc:
+        return {"error": str(exc)}
+    facts = []
+    if pick is not None:
+        facts.append(("New flow ratio", f"{ratio:.3f}" if ratio else f"old \u00d7 {(100 + float(pick)) / 100:g}"))
+    if filament:
+        facts.append(("Filament", filament))
+    path = report.save("tiles", report.tiles_page(img, result, seen, quads, touch, facts))
+    log.info("judge_flow_tiles: grade=%s tiles=%d", result["grade"], len(quads))
+    return result | {"pick": pick, "provisional": touch is None, "new_ratio": ratio, "report_url": public_url.generated_url(path),
+                     "report_path": str(path)}
+
+
+def compare_flow_tile_photos(photos: list[dict], filament: str = "") -> dict:
+    """
+    Measure the print lines on flow tiles in two or more photos, and call each tile flat, over or under.
+
+    WHEN to use: ``judge_flow_tiles`` graded the photo ``narrow`` or tied its tiles, which is normal on light
+    filament. Load the ``flow-tile-judge`` skill first: these photos are taken in a different way.
+
+    A tile gets a call only when it is usable in two photos and both agree. Never turn ``no call`` into a pick.
+
+    Args:
+        photos: 2 to 6 photos of the same tiles: ``[{"photo": <file name>, "tiles": {label: corners}}, ...]``. Names,
+            labels and boxes are as in ``judge_flow_tiles``. Give four corners, since the photos are tilted.
+        filament: Text shown on the report page.
+
+    Returns:
+        ``calls`` (per label: ``call`` is "flat", "ridges, over", "grooves, under", "rough, way unclear" or "no
+        call", with ``why``, ``times_flattest`` per photo and mean ``skew``), ``flat`` (labels), ``warnings``,
+        ``photos`` (per photo and tile: ``lines``, ``rest``, ``total``, ``skew``, ``pitch_mm``, ``px_mm``, ``clipped`` and
+        ``fault``, empty when usable), ``report_url``, and ``sheet_url``, one picture to send.
+        ``{"error": ...}`` for a missing or unreadable photo, or a bad label or box.
+    """
+    try:
+        if not isinstance(photos, list) or not 2 <= len(photos) <= 6:
+            raise ValueError("give 2 to 6 photos of the same tiles")
+        if not all(isinstance(p, dict) and p.get("photo") and "tiles" in p for p in photos):
+            raise ValueError('each photo is {"photo": file name, "tiles": {label: corners}}')
+        names = [str(p["photo"]) for p in photos]
+        if len(set(names)) != len(names):
+            raise ValueError("the same photo is listed twice: a second photo is what makes the call")
+        imgs = [source.load(n) for n in names]
+        result, shots, quads = texture.analyse([(img, p["tiles"]) for img, p in zip(imgs, photos)])
+    except ValueError as exc:
+        return {"error": str(exc)}
+    facts = [("Filament", filament)] if filament else []
+    path = report.save("texture", report.texture_page(names, imgs, result, shots, quads, facts))
+    sheet = report.texture_sheet(names, result, shots)
+    log.info("compare_flow_tile_photos: photos=%d flat=%d", len(photos), len(result["flat"]))
+    numbers = [{"photo": n, "tiles": {k: {a: v if isinstance(v, str) else round(v, 3) for a, v in m.items() if a not in ("flat", "share", "median")}
+                                      for k, m in s.items()}} for n, s in zip(names, shots)]
+    return result | {"photos": numbers, "report_url": public_url.generated_url(path), "report_path": str(path),
+                     "sheet_url": public_url.generated_url(sheet), "sheet_path": str(sheet)}
+
+
+def judge_flow_tower(breaks: list[dict], start: float = 0.0, end: float = 0.0, step: float = 0.0, nozzle_mm: float = 0.4,
+                     gcode_file: str = "", photo: str = "", photo_rows: dict | None = None,
+                     margin: float = tower.MARGIN, filament: str = "") -> dict:
+    """
+    Turn the layers where a max volumetric speed tower breaks into a speed limit, with a report page.
+
+    WHEN to use: a max volumetric speed (max flow) test tower is printed and someone counted the layer
+    where the wall first breaks. Load the ``flow-tile-judge`` skill first: it says how to read the break.
+    This tool does the sums. It does not look for the break in the photo.
+
+    Args:
+        breaks: One entry per wall face: ``{"layer": 49, "face": "middle", "confidence": "high"}``. Layer 1
+            is the base. Confidence is high, medium or low, and a low one never sets the limit when a
+            better one exists. An empty list means the tower is clean.
+        start: Start value typed in the slicer's dialog. With ``gcode_file``, start, end and step only
+            check that the file is the right one.
+        end: End value typed there.
+        step: Step typed there.
+        nozzle_mm: Nozzle diameter. Default 0.4.
+        gcode_file: File name of the tower's sliced G-code, uploaded to ``/api/upload_file_to_host``. Better
+            than the typed values: the real flow can run some percent above them.
+        photo: File name of a tower photo to show on the page. Optional.
+        photo_rows: Pixel rows in that photo, to draw and check the layer count: ``{"base_y": 1785,
+            "rim_y": 1030, "marks_y": [1732, 1680]}``. ``marks_y`` holds rows of the model's own 2 mm marks.
+        margin: Percent taken off the lowest break. Default 10.
+        filament: Text shown on the report page.
+
+    Returns:
+        ``limit`` in whole mm3/s, null for a clean tower: its limit is above the range, so test higher.
+        ``range_tested``, ``layers``, ``breaks`` with height and flow, ``provisional`` (every read was
+        low confidence), ``mark_check`` (null without marks; ``ok`` false means fix the rows first),
+        ``flow_source``, ``warnings``, ``report_url``. ``{"error": ...}`` for a bad layer, range, file or margin.
+    """
+    try:
+        if not 0 <= margin < 100:
+            raise ValueError("margin is a percent from 0 to under 100")
+        if gcode_file:
+            table = tower.gcode_flow(source.find(gcode_file).read_text(encoding="utf-8", errors="replace"))
+            how = "measured from the sliced file's own moves"
+        else:
+            table = tower.nominal_flow(start, end, step, nozzle_mm)
+            how = "from the typed start and step; the real flow can run some percent higher"
+        result = tower.decide(table, breaks, margin) | {"warnings": []}
+        if gcode_file and start and end and step:
+            real, typed = tower.tested(table), tower.tested(tower.nominal_flow(start, end, step, nozzle_mm))
+            if any(abs(a / b - 1) > FILE_OFF for a, b in zip(real, typed)):
+                result["warnings"].append(f"The file runs {real[0]:.0f} to {real[1]:.0f} mm\u00b3/s, and the typed values give {typed[0]:.0f} to {typed[1]:.0f}. "
+                                          "Check that this is the file that was printed.")
+        rows = photo_rows or {}
+        if ("base_y" in rows) != ("rim_y" in rows) or ("base_y" in rows and rows["base_y"] == rows["rim_y"]):
+            raise ValueError("photo_rows needs base_y and rim_y, two different rows")
+        check = tower.mark_check(rows, table)
+        img = source.load(photo) if photo else None
+        facts = [("Filament", filament)] if filament else []
+        path = report.save("tower", report.tower_page(result, table, margin, how, img, rows, check, facts))
+    except (ValueError, TypeError) as exc:
+        return {"error": str(exc)}
+    return result | {"mark_check": check, "flow_source": how, "report_url": public_url.generated_url(path), "report_path": str(path)}
+
+
+def _same(label, pick) -> bool:
+    try:
+        return float(label) == float(str(pick).strip())
+    except ValueError as exc:
+        log.debug("label or pick is not a number: %s", type(exc).__name__)
+        return False
+
+
+def _plan(name: str) -> dict:
+    """The tile plan that build_flow_rate_tiles wrote under this name. ValueError when it is not one."""
+    path = source.find(name)
+    try:
+        plan = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        log.debug("_plan: %s is not JSON: %s", name, type(exc).__name__)
+        plan = None
+    if not isinstance(plan, dict) or not all(isinstance(plan.get(k), (int, float)) and plan[k] > 0
+                                             for k in ("nozzle_mm", "line_mm", "xy_scale")):
+        raise ValueError(f"'{name}' is not a tile plan from build_flow_rate_tiles")
+    if not isinstance(plan.get("camera"), dict) or not {"boxes", "picture"} <= set(plan["camera"]):
+        raise ValueError("that tile plan has no camera view for its printer: give the boxes yourself")
+    return plan

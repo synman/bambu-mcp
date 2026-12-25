@@ -229,14 +229,30 @@ with, so it can differ from the daemon until its session restarts.
 All logging lands in `bambu-mcp.log` at the repo root (the root-logger file handler and
 the plist's `StandardOutPath`/`StandardErrorPath` all point there).
 
+The file is bounded. It rotates at `BAMBU_MCP_LOG_MAX_BYTES`, keeps `BAMBU_MCP_LOG_KEEP` old files
+gzipped beside it as `bambu-mcp.log.1.gz` and up, and deletes one after `BAMBU_MCP_LOG_MAX_DAYS`
+days, checked at start, at each rotation and once a day. Read an old file with `zcat`. A supervisor
+that also appends its own stdout or stderr to the same path is not bounded by this: point it at
+another file, or leave it to the container's log driver.
+
 ### Knobs and runtime controls
 
-Log level and raw-payload verbosity are **no longer env-configured at all** — removed
-2026-09-17. Every daemon boots with root and the `bpm` logger fixed at `ERROR` and
-every printer session's `BambuConfig.verbose=False`; the only controls are the two
-live REST routes below, which take effect immediately on the running process and
-reset to that fixed boot default on the next restart. There is nothing to add to
-the service descriptor's `env` dict for this — it no longer has one.
+Every module logs under one name, `bambu_mcp`. The root logger stays at `WARNING`, so libraries
+are quiet. The server's own level starts at `BAMBU_MCP_LOG_LEVEL` (`DEBUG`, `INFO` or `WARNING`,
+default `INFO`). The `bpm` logger starts at `ERROR` and every printer session at
+`BambuConfig.verbose=False`.
+
+The level changes on a running server in three ways:
+
+- **The switch file**, named by `BAMBU_MCP_LOG_SWITCH` (default `~/.bambu-mcp/log-switch`; a
+  container sets it to a path it can write). Each line is `LEVEL [logger] [until=<ISO time>]`.
+  `echo DEBUG > <file>` raises the server's own lines, `echo "DEBUG bpm" > <file>` raises one
+  library, and `rm <file>` goes back. The server reads it on the next tool call or HTTP request. A
+  raised level ends by itself 60 minutes after the file was written unless `until=` says otherwise.
+  It can never hide a warning or an error, and every change writes one `WARNING` line.
+  A line may name the server's own loggers and `bpm`. A line that names any other library is refused.
+- **The REST routes below**, which last until the next restart or the next change of the switch file.
+- **`SIGUSR1` and `SIGUSR2`**, when REST is unreachable.
 
 `BAMBU_MCP_FTPS_TIMEOUT` is unrelated and still a genuine env knob (session start,
 `session_manager.py:57`): seconds to wait for the FTPS control connection behind every
@@ -247,9 +263,10 @@ the service descriptor's `env` dict, regenerate, and reload per **Persistent env
 change** above.
 
 - Server-wide only — there is **no per-printer** log level.
-- `POST /api/set_log_level?level=<L>&bpm_level=<L>` (`api_server.py`, `server.py`'s
-  `set_log_level(level_name, bpm_level_name=None)`) sets root and, when `bpm_level`
-  is given, the `bpm` logger independently — omit it to leave `bpm` untouched.
+- `POST /api/set_log_level?level=<L>&bpm_level=<L>` (`api_server.py`, `logs.set_level`)
+  sets the server's own level (`DEBUG`, `INFO` or `WARNING`; `ERROR` is refused, since it
+  would hide warnings) and, when `bpm_level` is given, the `bpm` logger on its own. Omit it
+  to leave `bpm` untouched.
 - `POST /api/set_bpm_verbose?printer=<name>&verbose=true|false` sets
   `BambuConfig.verbose` directly on that printer's live session object — the ONLY
   thing that enables bpm's raw-payload line (`bambuprinter.py` `_on_message`:
@@ -260,11 +277,9 @@ change** above.
   raw payload dump; that needs `verbose=true` too. With both on, bpm logs every raw
   MQTT payload at DEBUG (`DEBUG    bpm: _on_message - bambu_msg: [{"print":{...}}]`)
   — the log grows fast (181 MB in one evening on 2026-09-15); truncate when done.
-- The file handler's level is recomputed on every `set_log_level` call as
-  `min(root level, bpm's current effective level)`, so whichever logger currently
-  wants more detail is admitted to the file.
+- The file handler has no level of its own. Each logger's level decides what reaches the file.
 - `SIGUSR1`/`SIGUSR2` (`server.py` `_cycle_log_level`/`_cycle_bpm_log_level`) still
-  cycle root/bpm DEBUG→INFO→WARNING→DEBUG independently via signal
+  cycle the server's own level or bpm's DEBUG→INFO→WARNING→DEBUG independently via signal
   (`kill -USR1|USR2 $(cat ~/.bambu-mcp/daemon.pid)`) — a fallback when REST is
   unreachable. No MCP tool wraps any of this — REST/signal only, by design.
 - stderr is capped at WARNING regardless of level (stdio-pipe overflow guard).
@@ -275,8 +290,8 @@ change** above.
 then `curl -X POST ".../api/set_bpm_verbose?printer=<name>&verbose=true"`. Confirm within
 ~15s: `grep 'DEBUG    bpm:' bambu-mcp.log | tail` shows `_on_message` payload lines
 (needs at least one connected printer session — check `get_configured_printers()` first).
-When done, flip `verbose=false` and set both levels back to `ERROR` (or just restart the
-daemon — the boot default is fixed at `ERROR`/`verbose=False` either way), then truncate
+When done, flip `verbose=false`, set `level` back to `INFO` and `bpm_level` back to `ERROR` (or
+just restart the daemon, which starts at `BAMBU_MCP_LOG_LEVEL`, bpm `ERROR` and `verbose=False`), then truncate
 the log (`truncate_log` MCP tool with `user_permission=True`, or `truncate -s 0 bambu-mcp.log`).
 
 ### Reading the log
@@ -296,6 +311,44 @@ Two separate port systems — do not conflate them:
 - **REST API + camera streams (page and relay)**: dynamic, from a shared `PortPool` starting **49152** —
   there is no fixed REST port; never hardcode one. Discover via `get_server_info()`
   (MCP) or probe `GET http://localhost:49152/api/server_info` upward.
+
+## Network access and the container
+
+The server runs on mcp 1.26 and on mcp 2.x. `sdk.py` is the only file that knows which.
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `BAMBU_MCP_HOST` | address the MCP port listens on | `127.0.0.1` |
+| `BAMBU_MCP_ADMIN_TOKEN_SHA256` | SHA-256 of the admin token, never the token | unset: no gate |
+| `BAMBU_MCP_ALLOWED_HOSTS` | extra host names the MCP port answers to, for a proxy | none |
+| `BAMBU_MCP_PUBLIC_HOST` | host name in every link the tools return | `localhost` |
+| `BAMBU_MCP_OPEN_BROWSER` | `0` on a host with no desktop: tools return links and open nothing | `1` |
+| `BAMBU_MCP_SECRETS_KEY_FILE` | file that holds the store's master key as hex or base64 | unset: OS keychain |
+| `BAMBU_MCP_LOG_FILE`, `BAMBU_MCP_UPLOADS_DIR` | log file and upload folder | in the install folder |
+| `BAMBU_MCP_LOG_LEVEL` | log level at start: `DEBUG`, `INFO` or `WARNING` | `INFO` |
+| `BAMBU_MCP_LOG_SWITCH` | switch file that changes the level on a running server | `~/.bambu-mcp/log-switch` |
+| `BAMBU_MCP_LOG_MAX_BYTES` | size at which the log file rotates | `10485760` |
+| `BAMBU_MCP_LOG_KEEP` | rotated log files kept, gzipped as `<log file>.N.gz` | `5` |
+| `BAMBU_MCP_LOG_MAX_DAYS` | days after which a rotated log file is deleted | `14` |
+
+With a token set, every MCP tool call needs `Authorization: Bearer <token>`, and so do every REST
+write, `/api/dump_log`, `/api/upload_file_to_host` and `/api/download_file_from_printer`. A refusal is
+HTTP 403. Other REST reads and the camera pages stay open. The server will not start on a wider
+address without a token. `GET /healthz` is open and answers even when a printer is
+off. It returns 200 with `"rest": "ok"`, or 503 with `"rest": "down"` when the REST API does not answer.
+
+Writes to one printer run one at a time. `stop_print` and `pause_print` never wait.
+Each tool call writes one `bambu-mcp.calls` line to the log: tool, outcome, milliseconds.
+
+Container: `Dockerfile` and `deploy/compose.example.yaml`. Stop every other bambu-mcp for the same
+printers first, or each printer holds two sessions. Copy the state folder, and pass the master key
+as a container secret through `BAMBU_MCP_SECRETS_KEY_FILE`. A wrong key is refused on the next
+save, so the store is not lost. An updater that recreates the container without its secrets breaks
+the start, so recreate it through compose. `upload_file` and `download_file` paths are
+paths inside the container. To send a file from another machine, `POST /api/upload_file_to_host`,
+then `POST /api/upload_file_to_printer` with `src=<that file name>` and `dest=<remote path>`.
+
+---
 
 ## Failure branches
 

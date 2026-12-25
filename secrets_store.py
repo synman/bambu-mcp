@@ -7,7 +7,9 @@ as additional authenticated data (AAD), preventing ciphertext swapping.
 
 Master key resolution order:
   1. BAMBU_MCP_SECRETS_KEY env var — 32-byte key as hex (64 chars) or base64
-     (44 chars). For container / CI injection.
+     (44 chars). For container / CI injection. BAMBU_MCP_SECRETS_KEY_FILE names a
+     file that holds the same text, such as a container secret; a file that cannot
+     be read is an error, never a reason to try the next source.
   2. OS keychain via the `keyring` library — macOS Keychain, libsecret (Linux),
      Windows Credential Manager. 256-bit CSPRNG key generated on first use,
      stored as service="bambu-mcp", username="master_key".
@@ -26,12 +28,13 @@ import json
 import logging
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 _STORE_PATH = Path.home() / ".bambu-mcp" / "secrets.enc"
 _KEY_PATH = Path.home() / ".bambu-mcp" / "master.key"
@@ -39,6 +42,9 @@ _KEY_PATH = Path.home() / ".bambu-mcp" / "master.key"
 _KEYRING_SERVICE = "bambu-mcp"
 _KEYRING_USERNAME = "master_key"
 _KEY_LEN = 32  # 256-bit
+
+# Held across every read-change-write of the store. auth.py takes it around its multi-key changes.
+lock = threading.RLock()
 
 
 # ── Key management ────────────────────────────────────────────────────────────
@@ -49,8 +55,8 @@ def _decode_env_key(raw: str) -> bytes:
         decoded = bytes.fromhex(raw)
         if len(decoded) == _KEY_LEN:
             return decoded
-    except ValueError:
-        pass
+    except ValueError as exc:
+        log.debug("key is not hex; trying base64: %s", type(exc).__name__)
     decoded = base64.b64decode(raw + "==")
     if len(decoded) != _KEY_LEN:
         raise ValueError(f"BAMBU_MCP_SECRETS_KEY must be {_KEY_LEN} bytes; got {len(decoded)}")
@@ -76,6 +82,9 @@ def _get_key() -> bytes:
     env = os.environ.get("BAMBU_MCP_SECRETS_KEY")
     if env:
         return _decode_env_key(env)
+    key_file = os.environ.get("BAMBU_MCP_SECRETS_KEY_FILE")
+    if key_file:
+        return _decode_env_key(Path(key_file).read_text())
 
     try:
         import keyring  # type: ignore[import]
@@ -114,13 +123,17 @@ def _decrypt_entry(key: bytes, service: str, entry: dict) -> str:
 
 
 def _save(data: dict, key: bytes) -> None:
+    """Replace the store in one step, so a reader never sees half a file."""
     _STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
     entries = {}
     for service, value in data.items():
         plaintext = value if isinstance(value, str) else json.dumps(value)
         entries[service] = _encrypt_entry(key, service, plaintext)
     vault = {"meta": {"version": "2", "algo": "AES-256-GCM"}, "entries": entries}
-    _STORE_PATH.write_text(json.dumps(vault))
+    tmp = _STORE_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(vault))
+    tmp.chmod(0o600)
+    os.replace(tmp, _STORE_PATH)
 
 
 def _load_v2(vault: dict, key: bytes) -> dict:
@@ -131,7 +144,8 @@ def _load_v2(vault: dict, key: bytes) -> dict:
             try:
                 parsed = json.loads(plaintext)
                 result[service] = plaintext if not isinstance(parsed, (list, dict)) else parsed
-            except json.JSONDecodeError:
+            except json.JSONDecodeError as exc:
+                log.debug("vault entry is not JSON; keeping it as text: %s", type(exc).__name__)
                 result[service] = plaintext
         except Exception as exc:  # noqa: BLE001
             log.error("Failed to decrypt entry '%s': %s", service, exc)
@@ -157,8 +171,8 @@ def _migrate_fernet(fernet_token: bytes) -> dict:
         stored = keyring.get_password(_KEYRING_SERVICE, _KEYRING_USERNAME)
         if stored:
             candidates.append(stored.encode())
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        log.debug("keyring key unavailable: %s", type(exc).__name__)
 
     if _KEY_PATH.exists():
         candidates.append(_KEY_PATH.read_bytes().strip())
@@ -172,7 +186,8 @@ def _migrate_fernet(fernet_token: bytes) -> dict:
             plaintext = Fernet(candidate).decrypt(fernet_token)
             log.info("Migrated v1 Fernet vault → v2 AES-256-GCM.")
             return json.loads(plaintext)
-        except (InvalidToken, Exception):  # noqa: BLE001
+        except (InvalidToken, Exception) as exc:  # noqa: BLE001
+            log.debug("a candidate key did not open the v1 vault: %s", type(exc).__name__)
             continue
 
     print(
@@ -209,6 +224,18 @@ def _load() -> tuple[dict, bytes]:
     return old_data, new_key
 
 
+def _load_for_write() -> tuple[dict, bytes]:
+    """_load, but refuse when an entry did not decrypt: saving would erase it for good."""
+    data, key = _load()
+    if _STORE_PATH.exists():
+        entries = json.loads(_STORE_PATH.read_bytes()).get("entries", {})
+        lost = len(entries.keys() - data.keys())
+        if lost:
+            raise RuntimeError(f"{lost} stored entries do not decrypt with this master key. "
+                               "Nothing was written. Check BAMBU_MCP_SECRETS_KEY.")
+    return data, key
+
+
 # ── Public API (unchanged) ────────────────────────────────────────────────────
 
 def get(key: str, default: Any = None) -> Any:
@@ -219,19 +246,21 @@ def get(key: str, default: Any = None) -> Any:
 
 def set(key: str, value: Any) -> None:  # noqa: A001
     """Store *value* under *key*."""
-    data, master_key = _load()
-    data[key] = value
-    _save(data, master_key)
+    with lock:
+        data, master_key = _load_for_write()
+        data[key] = value
+        _save(data, master_key)
 
 
 def delete(key: str) -> bool:
     """Delete *key*. Returns True if the key existed."""
-    data, master_key = _load()
-    if key not in data:
-        return False
-    del data[key]
-    _save(data, master_key)
-    return True
+    with lock:
+        data, master_key = _load_for_write()
+        if key not in data:
+            return False
+        del data[key]
+        _save(data, master_key)
+        return True
 
 
 def list_keys() -> list[str]:

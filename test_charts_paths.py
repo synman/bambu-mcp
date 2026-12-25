@@ -26,6 +26,11 @@ tools.camera._focus_existing_tab (a 3 s osascript against Chrome/Safari) and too
      sharing a head stay distinct; a name whose file name is exactly 200 bytes is left as it is;
   8. any other failure to write the file is returned as {"error": "write_failed", "detail": ...}, and a
      new file is created private to the owner (0600) while an existing one is replaced, not appended to.
+  9. a printer name with a lone surrogate gets a file name (the surrogate percent-encoded) and never raises,
+     a long such name is still cut to 200 bytes, and open_charts writes the page and builds its URL;
+ 10. the dashboard page escapes the printer name in its title and heading, and the script string cannot be
+     closed by a name holding "</script>" or a quote; the /api/charts error pages escape the asked-for name
+     and the exception text.
 
 Every file this test writes has a unique per-run token in its name and is deleted afterwards.
 
@@ -311,6 +316,53 @@ def test_charts_adds_no_public_callable():
         and getattr(getattr(charts, n), "__doc__", None)
     )
     assert public == ["open_charts", "render_charts_html", "render_charts_panels"], public
+
+
+def test_a_lone_surrogate_in_the_name_gets_a_file_name_and_never_raises():
+    surrogate = charts._chart_file_path("a\ud800b")
+    assert surrogate is not None and surrogate.name == "bambu-charts-a%D800b.html", surrogate
+    long_name = "\ud800" + "x" * 300
+    out = charts._chart_file_path(long_name)
+    assert out is not None and len(out.name.encode()) <= 200, out
+
+
+def test_open_charts_writes_the_page_for_a_name_with_a_lone_surrogate():
+    for port in (0, 4242):
+        name = f"a\ud800b{_token()}"
+        with _Env(name, api_port=port) as env:
+            env.track(charts._chart_file_path(name))
+            res = charts.open_charts(name)
+            assert Path(res["output_path"]).stat().st_size > 0, res
+            assert len(env.opened) == 1, env.opened
+
+
+def test_the_charts_error_pages_escape_what_they_repeat():
+    import api_server
+    client = api_server._build_app().test_client()
+    resp = client.get("/api/charts?printer=" + quote("<img src=x>", safe=""))
+    assert resp.status_code == 400 and b"&lt;img src=x&gt;" in resp.data and b"<img" not in resp.data, resp.data
+
+    def boom(name):
+        raise RuntimeError("<img src=y>")
+
+    from session_manager import session_manager
+    real = (session_manager.get_printer, charts.render_charts_html)
+    session_manager.get_printer = lambda name: object()
+    charts.render_charts_html = boom
+    try:
+        resp = client.get("/api/charts?printer=H2D")
+    finally:
+        session_manager.get_printer, charts.render_charts_html = real
+    assert resp.status_code == 500 and b"&lt;img src=y&gt;" in resp.data and b"<img" not in resp.data, resp.data
+
+
+def test_the_dashboard_page_escapes_the_printer_name():
+    name = '</script><b>"x\'&'
+    page = charts._assemble_html(name, [], [])
+    assert "</script><b>" not in page, "the name closed a tag in the page"
+    assert "&lt;/script&gt;&lt;b&gt;" in page, "the name is not escaped in the title or heading"
+    script = page[page.index("<script>"):]
+    assert "</script><b>" not in script and "\\u003c/script>" in script, "the name reached the script raw"
 
 
 if __name__ == "__main__":

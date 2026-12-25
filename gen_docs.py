@@ -20,7 +20,8 @@ Usage:
 
 OUT_DIR defaults to the BAMBU_MCP_DOCS_OUT setting, else docs/site/generated. Every file in it is generated:
 the directory is emptied of stale .md files first. Re-run after any tool, docstring, route or
-overview change, then publish the pages.
+overview change with OUT_DIR ../bambu-printer-manager/docs/bambu-mcp, the pages the published site is
+built from. test_gen_docs.py fails while that copy differs from the code.
 """
 
 from __future__ import annotations
@@ -37,9 +38,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from mcp.server.fastmcp import FastMCP  # noqa: E402
-
 import api_server  # noqa: E402
+import sdk  # noqa: E402
 from tools import _registry  # noqa: E402
 
 DEFAULT_OUT = Path(os.environ.get("BAMBU_MCP_DOCS_OUT") or ROOT / "docs" / "site" / "generated").expanduser()
@@ -72,6 +72,9 @@ CATEGORIES = {
     "tools.notifications": ("notifications", "Alerts"),
     "tools.url_factory": ("snapshots", "Snapshots & Monitoring Data"),
     "tools.charts": ("charts", "Charts"),
+    "tools.calibration_photos": ("calibration-photos", "Calibration Photos"),
+    "tools.print_tuning": ("print-tuning", "Print Tuning"),
+    "tools.skills": ("skills", "Skills"),
 }
 
 SECTION_RE = re.compile(r"^(Args|Returns|Notes|Raises|Examples?):\s*$")
@@ -226,7 +229,7 @@ def param_line(name: str, schema: dict, required: bool, desc: str, where: str = 
 
 
 def load_tools() -> list[dict]:
-    mcp = FastMCP(name="bambu-mcp-docs")
+    mcp = sdk.make_server("bambu-mcp-docs")
     _registry.register_tools(mcp)
     listed = {t.name: t for t in asyncio.run(mcp.list_tools())}
     tools = []
@@ -234,14 +237,14 @@ def load_tools() -> list[dict]:
         tool = listed[fn.__name__]
         slug, category = CATEGORIES[fn.__module__]
         ann = tool.annotations
-        props = tool.inputSchema.get("properties", {})
+        props = sdk.input_schema(tool).get("properties", {})
         tools.append({
             "name": tool.name,
             "title": ann.title.removeprefix("Bambu: "),
-            "read_only": ann.readOnlyHint,
-            "destructive": ann.destructiveHint,
+            "read_only": sdk.annotation(tool, "read_only"),
+            "destructive": sdk.annotation(tool, "destructive"),
             "guarded": "user_permission" in props,
-            "schema": tool.inputSchema,
+            "schema": sdk.input_schema(tool),
             "doc": tool.description or "",
             "module": fn.__module__,
             "slug": slug,
@@ -511,18 +514,14 @@ def update_readme(block: str) -> bool:
     return new != text
 
 
-def main() -> None:
-    out = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else DEFAULT_OUT
-    if not out.parent.is_dir():
-        raise SystemExit(f"parent of output directory does not exist: {out.parent}")
-
+def build_pages() -> dict[str, str]:
+    """Return every generated page, path under the output folder to text. Writes nothing."""
     tools = load_tools()
     rest, route_count = rest_page(load_openapi())
     overview = OVERVIEW_SRC.read_text(encoding="utf-8")
     if CAPABILITIES_MARKER not in overview:
         raise SystemExit(f"{OVERVIEW_SRC} has no {CAPABILITIES_MARKER} line")
-
-    pages = {
+    return {
         "index.md": BANNER + "\n\n" + overview.replace(
             CAPABILITIES_MARKER, capabilities(tools, route_count)),
         "SUMMARY.md": summary(tools),
@@ -531,6 +530,13 @@ def main() -> None:
         **tool_pages(tools),
     }
 
+
+def main() -> None:
+    out = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else DEFAULT_OUT
+    if not out.parent.is_dir():
+        raise SystemExit(f"parent of output directory does not exist: {out.parent}")
+
+    pages = build_pages()
     for stale in out.rglob("*.md") if out.is_dir() else []:
         if stale.relative_to(out).as_posix() not in pages:
             stale.unlink()
@@ -539,6 +545,7 @@ def main() -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
+    tools, route_count = load_tools(), rest_page(load_openapi())[1]
     readme_changed = update_readme(readme_block(tools, route_count))
     print(f"wrote {len(pages)} pages to {out}: {len(tools)} tools, {route_count} routes"
           f"{'; README.md updated' if readme_changed else ''}")

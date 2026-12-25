@@ -6,18 +6,18 @@ from __future__ import annotations
 
 import logging
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 from notifications import notifications as _notifications
 
 
-def get_pending_alerts(name: str, clear: bool = True) -> list[dict]:
+def get_pending_alerts(name: str, clear: bool = True) -> list[dict] | dict:
     """Return the queued state-change alerts for the named printer.
 
     WHEN to use: poll for high-visibility transitions (job started, finished, failed, paused or
     resumed, active HMS faults appearing or clearing, job health shifts) since the last call.
-    This works whether or not the MCP client supports resource subscriptions, and is the
-    recommended polling path for all clients.
+    This works in every client. One that supports MCP subscriptions can also listen to
+    ``bambu://alerts/<name>`` and call this when it changes.
 
     Sibling disambiguation: ``get_pending_alerts`` returns the queue of transitions that
     happened since you last read it, and by default empties that queue. ``get_hms_errors``
@@ -32,7 +32,7 @@ def get_pending_alerts(name: str, clear: bool = True) -> list[dict]:
     Returns:
         A list of alert dicts. An empty list means nothing is queued: no new transitions, or
         another consumer drained the queue first (see Notes). If the printer is not
-        connected, a one-element list ``[{"error": "Printer '<name>' not connected"}]``.
+        connected, ``{"error": "Printer '<name>' not connected"}``.
 
         Each alert dict has:
           type      -- alert type key. One of: job_started, job_finished, job_failed,
@@ -51,19 +51,18 @@ def get_pending_alerts(name: str, clear: bool = True) -> list[dict]:
         alert read there is gone here. It is lost on server restart and is not reset when a
         printer session is stopped or restarted.
 
-        Transitions that produce each job alert: job_started only on a direct change to
-        RUNNING from IDLE, FINISH, FAILED or an empty state (a PREPARE to RUNNING change
-        produces none); job_finished on RUNNING or PAUSE to FINISH; job_failed on any change
+        Transitions that produce each job alert: job_started on a change to RUNNING from
+        IDLE, FINISH, FAILED, SLICING, INIT, PREPARE or an empty state; job_finished on RUNNING or PAUSE to FINISH; job_failed on any change
         into FAILED; job_paused on RUNNING to PAUSE; job_resumed on PAUSE to RUNNING.
 
         Payload fields by type (what the code currently emits):
-          job_started:       {} (empty)
-          job_finished:      {} (empty)
-          job_failed:        {} (empty)
-          job_paused:        stage_id (int, the printer's stage code when it paused; null if
+          job_started:       subtask_name, gcode_file, plate_num
+          job_finished:      the same three, elapsed_min and layer_num
+          job_failed:        subtask_name, gcode_file, plate_num
+          job_paused:        the same three, stage_id (int, the printer's stage code when it paused; null if
                              the stage is not known), stage_name (the stage's name, e.g.
                              "Paused by user"; "unknown" when there is no stage)
-          job_resumed:       {} (empty)
+          job_resumed:       subtask_name, gcode_file, plate_num
           stage_change:      stage_id, stage_name, prev_stage_id, prev_stage_name
           hms_error_new:     errors=[{code, description}, ...] (active faults only; description
                              is the decoded HMS message text for that code; "Unknown HMS
@@ -73,9 +72,8 @@ def get_pending_alerts(name: str, clear: bool = True) -> list[dict]:
           hms_error_cleared: prev_error_count
           health_escalated:  from_verdict, to_verdict, score
           health_recovered:  from_verdict, to_verdict, score
-        The job payloads are meant to carry subtask_name, gcode_file and plate_num (and
-        job_finished elapsed_min and layer_num), but those fields are never populated: do
-        not index them.
+        The job fields are what the printer last reported. subtask_name and gcode_file can be
+        "" and plate_num -1 when it has not said.
 
         stage_change is emitted when the printer enters a new stage other than "no stage" (codes
         -1 and 0), "Printing" (100) and "Completed" (255): pre-print calibration, filament
@@ -91,25 +89,25 @@ def get_pending_alerts(name: str, clear: bool = True) -> list[dict]:
         carries no such label, so a stale code can read severity "Fatal" there and still be
         Historical here.) hms_error_new lists only newly active
         codes, and a code that alerted less than 30 s ago is not alerted again when it flaps
-        back in. hms_error_cleared is emitted only after an hms_error_new was raised, and only
+        back in. When it came back after an hms_error_cleared and is still active once those
+        30 s are over, the next update raises hms_error_new for it, so a fault that stays never
+        ends on "cleared". hms_error_cleared is emitted only after an hms_error_new was raised, and only
         when every active HMS code has cleared; a partial clear is silent, and so is a clear
         that follows only suppressed re-appearances.
 
         Health alerts exist only while the camera job monitor is producing verdicts, are
-        limited to one per 60 s, and are never emitted for the first verdict seen or for a
-        "standby" verdict. from_verdict and to_verdict are the monitor's stable verdicts (the
+        limited to one per 60 s. Each job is judged on its own: its first steady verdict alerts
+        when it is warning or critical, with from_verdict null, and stays silent when it is clean.
+        from_verdict and to_verdict are the monitor's stable verdicts (the
         most common of its last five analyses), and score is the ``anomaly_score`` of its latest
         analysis: the weighted composite that ``verdict`` is thresholded on, the same figure
         ``open_job_state`` returns as ``score``. So the score can sit on the other side of a
         threshold from to_verdict.
-
-        Known code defect: the job fields above are missing because SessionManager has no
-        ``get_job_info()`` or ``get_progress()`` (the resulting errors are swallowed).
 
         Each alert carries a type, a severity (high, medium or low) and a type-specific payload.
     """
     from session_manager import session_manager
     printer = session_manager.get_printer(name)
     if printer is None:
-        return [{"error": f"Printer '{name}' not connected"}]
+        return {"error": f"Printer '{name}' not connected"}
     return _notifications.get_pending(name, clear=clear)

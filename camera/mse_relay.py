@@ -31,7 +31,7 @@ import threading
 import time
 from pathlib import Path
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 # The relay is camera/mse_relay_server.py, a byte copy of server.py at this commit. To bump it, copy
 # the new server.py over the file and update both values; test_mse_relay.py checks the hash.
@@ -42,7 +42,7 @@ RELAY_SCRIPT = Path(__file__).resolve().parent / "mse_relay_server.py"
 # bambu-mcp protocol name → the relay's camera family
 _FAMILY = {"rtsps": "rtsps", "tcp_tls": "jpeg"}
 
-_START_TIMEOUT = 5.0   # seconds for the child to start listening
+_START_TIMEOUT = 20.0  # seconds for the child to listen; the first start after a boot loads PyAV cold
 _STOP_TIMEOUT = 3.0    # seconds for the child to exit on SIGTERM before SIGKILL
 
 # printer host → running relay, so a snapshot reuses the live camera session
@@ -158,7 +158,8 @@ class RelayProcess:
             proc.terminate()
             try:
                 proc.wait(_STOP_TIMEOUT)
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as exc:
+                log.debug("relay did not stop in time; killing it: %s", type(exc).__name__)
                 proc.kill()
                 proc.wait(_STOP_TIMEOUT)
             log.info("relay %s: stopped (pid %d, exit %s)", self.name, proc.pid, proc.returncode)

@@ -33,7 +33,7 @@ from collections import Counter, deque
 from pathlib import Path
 from typing import Optional
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 from camera.status_helpers import build_active_filament
 
@@ -82,6 +82,9 @@ _ACTIVE_STATES = {"RUNNING", "PAUSE"}
 # States a job starts from: a change from one of these (or from no state seen yet) into an active
 # state is a new job, and on_update resets the per-job state. PREPARE is here because a print goes
 # PREPARE -> RUNNING; PAUSE is not, so a resume inside a job never resets anything.
+# Telemetry older than this cannot say whether the print still moves, so the stall count reads None.
+TELEMETRY_STALE_S = 300.0
+
 _IDLE_STATES = {"IDLE", "FINISH", "FAILED", "SLICING", "INIT", "", "PREPARE"}
 
 # Stage gating: full camera analysis runs only while the job is printing. The stage is
@@ -128,107 +131,6 @@ def _fp_trend(history: list) -> str:
     return "stable"
 
 
-def _get_config_value(text: str, key: str, default: str = "") -> str:
-    """Extract a single key=value from a BambuStudio config/INI/gcode-header string."""
-    m = re.search(rf'(?:^|;)\s*{re.escape(key)}\s*=\s*(.+?)(?:\s*;.*)?$', text, re.MULTILINE)
-    return m.group(1).strip() if m else default
-
-
-def _read_print_settings(printer_name: str, job_name: str) -> dict:
-    """Extract slicer settings from the cached .3mf for the active job.
-
-    Returns a dict with:
-      has_support, support_type, brim_type, brim_width_mm, has_raft,
-      layer_height_mm, initial_layer_height_mm, infill_density_pct, wall_loops.
-    Returns {} if the local file is unavailable.
-    """
-    from session_manager import session_manager
-
-    printer = session_manager.get_printer(printer_name)
-    job     = session_manager.get_job(printer_name)
-    if not printer or not job:
-        return {}
-
-    gcode_file = getattr(job, "gcode_file", None)
-    if not gcode_file:
-        return {}
-
-    cfg_obj = getattr(printer, "config", None)
-    cache_base = getattr(cfg_obj, "bpm_cache_path", None)
-    serial     = getattr(cfg_obj, "serial_number", None)
-    if not cache_base:
-        return {}
-
-    cache_path = Path(cache_base)
-    if serial:
-        cache_path = cache_path / serial
-    filename  = gcode_file.lstrip("/").replace("/", "-")
-    localfile = cache_path / filename
-
-    if not localfile.exists():
-        log.debug("job_monitor[%s]: 3mf not cached locally, skipping print settings", printer_name)
-        return {}
-
-    try:
-        with ZipFile(str(localfile), "r") as zf:
-            cfg_text = ""
-            if "Metadata/project_settings.config" in zf.namelist():
-                with zf.open("Metadata/project_settings.config") as f:
-                    cfg_text = f.read().decode("utf-8", errors="ignore")
-            # Also try the gcode header (; key = value comments) as fallback.
-            gcode_header = ""
-            gcode_entry = f"Metadata/plate_1.gcode"
-            try:
-                if gcode_entry in zf.namelist():
-                    with zf.open(gcode_entry) as f:
-                        # Only read the header (first 8 KB) — settings are at the top.
-                        gcode_header = f.read(8192).decode("utf-8", errors="ignore")
-            except Exception:
-                pass
-            combined = cfg_text + "\n" + gcode_header
-    except BadZipFile:
-        log.debug("job_monitor[%s]: bad 3mf zip: %s", printer_name, localfile)
-        return {}
-    except Exception as e:
-        log.debug("job_monitor[%s]: print settings read error: %s", printer_name, e)
-        return {}
-
-    def _val(key, default=""):
-        return _get_config_value(combined, key, default)
-
-    def _int(key, default=0):
-        try:
-            return int(_val(key, str(default)).split("%")[0].strip())
-        except (ValueError, AttributeError):
-            return default
-
-    def _float(key, default=0.0):
-        try:
-            return float(_val(key, str(default)))
-        except (ValueError, AttributeError):
-            return default
-
-    brim_type     = _val("brim_type", "no_brim")
-    raft_layers   = _int("raft_layers", 0)
-    infill_raw    = _val("sparse_infill_density") or _val("infill_density") or "15%"
-    try:
-        infill_pct = float(infill_raw.strip().rstrip("%").strip())
-    except ValueError:
-        infill_pct = 15.0
-
-    return {
-        "has_support":             _val("enable_support", "0") not in ("0", "false", ""),
-        "support_type":            _val("support_type", "normal"),
-        "brim_type":               brim_type,
-        "brim_width_mm":           _float("brim_width", 0.0) if brim_type != "no_brim" else 0.0,
-        "has_raft":                raft_layers > 0,
-        "layer_height_mm":         _float("layer_height", 0.2),
-        "initial_layer_height_mm": _float("initial_layer_height", 0.2),
-        "infill_density_pct":      infill_pct,
-        "wall_loops":              _int("wall_loops") or _int("perimeters") or _int("perimeter_count") or 2,
-    }
-
-
 class _PrinterMonitor:
     """Tracks one printer's job state and runs background analysis."""
 
@@ -236,7 +138,6 @@ class _PrinterMonitor:
         self.name = name
         self._lock = threading.Lock()
         self._last_gcode_state: Optional[str] = None
-        self._latest_report: Optional[object] = None   # JobStateReport
         self._latest_result: Optional[dict] = _load_result(name)  # pre-load from disk
         self._last_analyze_time: float = 0.0
         self._last_gated_time: float = 0.0   # separate from _last_analyze_time: a gated result must not use up the analysis interval
@@ -249,6 +150,11 @@ class _PrinterMonitor:
         # Bumped by the job-start reset, under self._lock. An analysis remembers the generation it
         # started in and writes nothing once it has moved on (see _run_analyze).
         self._job_generation: int = 0
+        # Stall count inputs, all on the monotonic clock: when telemetry last arrived, the layer it
+        # named, and when that layer or the print state last changed.
+        self._last_update_time: Optional[float] = None
+        self._layer: Optional[int] = None
+        self._layer_since: float = 0.0
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -259,6 +165,28 @@ class _PrinterMonitor:
     def get_health_history(self) -> list:
         with self._lock:
             return list(self._health_history)
+
+    def layer_stall_minutes(self) -> Optional[float]:
+        """Minutes the running print has stayed on one layer.
+
+        0.0 whenever the printer is not RUNNING, and from the moment a print starts, resumes or
+        moves to a new layer. None when no telemetry arrived for TELEMETRY_STALE_S: the count is
+        then unknown, never zero.
+        """
+        now = time.monotonic()
+        with self._lock:
+            if self._last_update_time is None or now - self._last_update_time > TELEMETRY_STALE_S:
+                return None
+            if self._last_gcode_state != "RUNNING":
+                return 0.0
+            return round((now - self._layer_since) / 60.0, 1)
+
+    def telemetry_age_s(self) -> Optional[float]:
+        """Seconds since telemetry last arrived. None before the first telemetry."""
+        with self._lock:
+            if self._last_update_time is None:
+                return None
+            return round(time.monotonic() - self._last_update_time, 1)
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -286,11 +214,19 @@ class _PrinterMonitor:
             new_state = state.gcode_state or ""
             prev_state = self._last_gcode_state
 
+            job = session_manager.get_job(self.name)
+            layer = job.current_layer if job else None
+            now = time.monotonic()
+            with self._lock:
+                self._last_update_time = now
+                if layer != self._layer or new_state != prev_state:
+                    self._layer, self._layer_since = layer, now
+                self._last_gcode_state = new_state
+
             if prev_state == new_state:
                 return
 
             log.debug("job_monitor[%s]: gcode_state %s → %s", self.name, prev_state, new_state)
-            self._last_gcode_state = new_state
 
             # A new job started: drop everything the previous job left behind.
             if new_state in _ACTIVE_STATES and (prev_state is None or prev_state in _IDLE_STATES):
@@ -352,6 +288,8 @@ class _PrinterMonitor:
         from session_manager import session_manager
         from bpm.bambutools import parseStage
         from camera.job_analyzer import is_stage_gated
+        with self._lock:
+            generation = self._job_generation  # read before the state, so a reset after this is seen at the store
         state = session_manager.get_state(self.name)
         if state is None:
             return
@@ -371,7 +309,7 @@ class _PrinterMonitor:
             # stage ends instead of up to ANALYZE_INTERVAL later.
             if now - self._last_gated_time >= ANALYZE_INTERVAL:
                 self._last_gated_time = now
-                self._store_gated_result(stage, parseStage(stage))
+                self._store_gated_result(stage, parseStage(stage), generation)
             return
 
         # --- Fast pre-check (10s) ---
@@ -418,15 +356,16 @@ class _PrinterMonitor:
             log.debug("job_monitor[%s]: pre-check error: %s", self.name, e)
             return False
 
-    def _store_gated_result(self, stage: int, stage_name: str) -> None:
-        """Store a stage-gated result (no camera analysis performed)."""
+    def _store_gated_result(self, stage: int, stage_name: str, generation: int) -> None:
+        """Store a stage-gated result (no camera analysis performed) for the job of ``generation``."""
         from datetime import datetime, timezone
         from camera.job_analyzer import compute_decision_confidence
         try:
             from session_manager import session_manager
             state = session_manager.get_state(self.name)
             ctx = _build_context(self.name, state) if state else {}
-        except Exception:
+        except Exception as exc:
+            log.debug("printer context unavailable for a gated result: %s", type(exc).__name__)
             ctx = {}
         dc = compute_decision_confidence(0, True, ctx)
         result = {
@@ -440,10 +379,15 @@ class _PrinterMonitor:
             "success_probability": None,
             "decision_confidence": dc,
             "factor_contributions": None,
+            "layer_stall_minutes": self.layer_stall_minutes(),
+            "telemetry_age_s": self.telemetry_age_s(),
         }
         with self._lock:
+            if generation != self._job_generation:
+                log.info("job_monitor[%s]: a new job started during the gated result — dropping it", self.name)
+                return
             self._latest_result = result
-        _save_result(self.name, result)
+            _save_result(self.name, result)
         log.debug("job_monitor[%s]: stage-gated result stored (stage=%d %s)", self.name, stage, stage_name)
 
     def _run_analyze(self, state) -> None:
@@ -518,9 +462,11 @@ class _PrinterMonitor:
         try:
             with self._lock:
                 _current_window_size = len(self._confidence_window)
+                _steady_so_far = _stable_verdict(self._confidence_window)
             report = _analyze(jpeg, printer_context, reference_jpeg=ref_jpeg,
                               reference_age_s=ref_age, quality="auto",
                               window_size=_current_window_size,
+                              stable_verdict=_steady_so_far,
                               project_thumbnail_uri=project_thumbnail_uri,
                               project_layout_uri=project_layout_uri)
         except Exception as e:
@@ -549,7 +495,7 @@ class _PrinterMonitor:
         try:
             fp, factors = compute_failure_probability(
                 report.score, report.thresh_warn, report.thresh_crit,
-                printer_context, stable_verdict=sv or "clean",
+                printer_context, stable_verdict=sv,
             )
         except Exception as e:
             log.debug("job_monitor[%s]: failure_probability error: %s", printer_name, e)
@@ -607,6 +553,8 @@ class _PrinterMonitor:
             "layer":         printer_context.get("layer", 0),
             "total_layers":  printer_context.get("total_layers", 0),
             "progress_pct":  printer_context.get("progress_pct", 0),
+            "layer_stall_minutes": self.layer_stall_minutes(),
+            "telemetry_age_s": self.telemetry_age_s(),
             "timestamp":     datetime.now(timezone.utc).isoformat(),
             # image assets
             "job_state_composite_png": _uri(report.job_state_composite_png),
@@ -624,7 +572,6 @@ class _PrinterMonitor:
             if generation != self._job_generation:
                 log.info("job_monitor[%s]: a new job started during the analysis — dropping its result", printer_name)
                 return
-            self._latest_report = report
             self._latest_result = result
             _save_result(self.name, result)
 
@@ -660,6 +607,12 @@ def get_latest_result(printer_name: str) -> Optional[dict]:
     """Return the most recent cached analysis result, or None if not yet available."""
     m = _monitors.get(printer_name)
     return m.get_latest_result() if m else None
+
+
+def layer_stall_minutes(printer_name: str) -> Optional[float]:
+    """Minutes the printer's running print has stayed on one layer; None when unknown."""
+    m = _monitors.get(printer_name)
+    return m.layer_stall_minutes() if m else None
 
 
 def get_health_history(printer_name: str) -> list:
@@ -710,11 +663,10 @@ def _build_context(printer_name: str, state) -> dict:
     nozzle        = nozzles_list[0]["temp"]   if nozzles_list else getattr(state, "active_nozzle_temp", 0)
     nozzle_target = nozzles_list[0]["target"] if nozzles_list else getattr(state, "active_nozzle_temp_target", 0)
 
-    has_device_error = any(e.get("type") == "device_error" for e in (state.hms_errors or []))
+    from tools.state import _active_hms
     hms_errors = [
         {"code": e.get("code", ""), "msg": e.get("msg", ""), "is_critical": True}
-        for e in (state.hms_errors or [])
-        if e.get("type") == "device_hms" and has_device_error
+        for e in _active_hms(state.hms_errors or [])
     ]
 
     detectors = {}
@@ -740,7 +692,8 @@ def _build_context(printer_name: str, state) -> dict:
     try:
         from bpm.bambutools import getPrinterSeriesByModel
         _series = getPrinterSeriesByModel(_model).name if _model else "UNKNOWN"
-    except Exception:
+    except Exception as exc:
+        log.debug("printer series unknown: %s", type(exc).__name__)
         _series = "UNKNOWN"
     _active_nozzle = getattr(state, "active_nozzle", None)
     _speed_raw = getattr(printer_obj, "speed_level", 0) if printer_obj else 0

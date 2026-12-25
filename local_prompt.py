@@ -108,6 +108,7 @@ def ask_access_code(label: str, timeout: float = DEFAULT_TIMEOUT, _auto: str = "
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # no console flash on Windows
         )
     except subprocess.TimeoutExpired:
+        log.warning("ask_access_code: nobody answered the window within %d seconds", int(timeout))
         return None, f"nobody answered the window within {int(timeout)} seconds"
     except OSError as e:
         log.error("ask_access_code: cannot start the window: %s", e)
@@ -115,7 +116,8 @@ def ask_access_code(label: str, timeout: float = DEFAULT_TIMEOUT, _auto: str = "
     lines = done.stdout.strip().splitlines()
     try:
         reply = json.loads(lines[-1]) if lines else {}
-    except ValueError:
+    except ValueError as e:  # the message names a position, never the text
+        log.debug("ask_access_code: the window's last line is not JSON: %s", e)
         reply = {}
     if not isinstance(reply, dict) or not reply:
         log.error("ask_access_code: window exited %s without an answer: %s", done.returncode, done.stderr[-300:])

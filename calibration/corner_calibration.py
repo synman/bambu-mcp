@@ -481,6 +481,11 @@ def gcode_descend_to_capture() -> str:
     return gcode_descend_to_z(Z_CAPTURE)
 
 def gcode_ascend_to_clearance() -> str:
+    """Ascend from capture to clearance height."""
+    return "\n".join([
+        f"G0 Z{Z_CLEARANCE} F{F_Z}",   # ascend to clearance
+        "M400",                          # full stop before next XY move
+    ])
 
 # ---------------------------------------------------------------------------
 # Nozzle detection — technique cascade

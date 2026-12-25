@@ -32,6 +32,11 @@ URLs without escaping, so a name containing "&", "#", "+" or a space reached the
 altered, and view_stream never checked the resolution. The HUD tests run the real served script under
 node against a stub DOM (skipped with a printed SKIP line when node is not installed).
 
+Active HMS and job reset (second pass). The camera status and the job monitor's context send only the
+active HMS faults, by the one rule tools.state._active_hms applies (the first device_hms, beside a
+device_error). A gated result computed for a job that a reset has since replaced is dropped, and nothing
+is cached or saved for it.
+
 Run directly (no pytest needed):  .venv/bin/python3 test_camera_defects.py
 """
 
@@ -906,7 +911,7 @@ class _FakeRelay:
         self.has_frame = True
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.port = self.httpd.server_address[1]
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        threading.Thread(target=self.httpd.serve_forever, args=(0.01,), daemon=True).start()
 
     # the RelayProcess surface the stream server uses, over the real HTTP above
     def get(self, path, timeout=10.0):
@@ -935,7 +940,7 @@ def _stream_server(printer_name="", relay=None, on_idle=None):
     relay = relay or _FakeRelay()
     srv = _RecordingServer(("127.0.0.1", 0), mjpeg_server._StreamHandler, relay,
                            printer_name=printer_name, on_idle=on_idle)
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread = threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True)  # the poll shutdown() waits out
     thread.start()
     try:
         yield srv
@@ -1059,6 +1064,12 @@ def test_served_page_escapes_the_printer_name_in_the_title():
     with _stream_server("") as srv:
         _s, _c, body = _http_get(srv, "/")
     assert body == mjpeg_server._HTML_PAGE.encode(), "unnamed printer: page must be served unchanged"
+
+
+def test_the_page_is_served_for_a_name_with_a_lone_surrogate():
+    with _stream_server("a\ud800b") as srv:
+        status, _c, body = _http_get(srv, "/")
+    assert status == 200 and "<title>Bambu Cam — a?b</title>".encode() in body, (status, body[:200])
 
 
 def test_served_page_plays_the_relay_stream_in_a_video_element():
@@ -1459,8 +1470,13 @@ def _run_analysis_across_a_job_start(name, block, reset):
 
     def held(real):
         def call(*a, **k):
+            # The monitor also asks for the verdict before the analysis, with its lock held and no sample in the
+            # window. Holding that call would keep the reset out until this wait gave up.
+            if block == "verdict" and not mon._confidence_window:
+                return real(*a, **k)
             entered.set()
-            assert gate.wait(30), "the test never released the analysis"
+            if not gate.wait(30):         # the monitor catches what the analysis raises, so say it here too
+                seen.append(AssertionError("the test never released the analysis"))
             return real(*a, **k)
         return call
 
@@ -1601,6 +1617,192 @@ def test_the_next_jobs_own_analysis_after_a_race_is_stored_normally():
             assert len(mon.get_health_history()) == 1
         finally:
             job_analyzer._references.pop(name, None)
+
+
+def test_the_picture_colours_match_the_per_pixel_formula_and_stay_fast():
+    """The colour maps work on whole pictures. Each pixel must equal the scalar formula written out here."""
+    import io
+    import time
+
+    import numpy as np
+    from PIL import Image
+
+    from camera import job_analyzer as ja
+
+    def lerp(a, b, t):
+        return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+    def bright(v):
+        return lerp(ja.C_DIM, ja.C_HOT, v * 2) if v < 0.5 else lerp(ja.C_HOT, ja.C_CRIT, (v - 0.5) * 2)
+
+    def diff(v):
+        return lerp(ja.C_DIM, ja.C_INFO if v < 0 else ja.C_CRIT, min(1.0, abs(v)))
+
+    for v in (0.0, 0.2, 0.4999, 0.5, 0.77, 1.0):
+        assert tuple(ja._brightness_ramp(np.array([v]))[0]) == bright(v), v
+    for v in (-3.0, -1.0, -0.3, 0.0, 0.3, 1.0, 3.0):
+        assert tuple(ja._diff_ramp(np.array([v]))[0]) == diff(v), v
+
+    rng = np.random.default_rng(0)
+    now, ref = (rng.integers(0, 256, (120, 200, 3), dtype=np.uint8) for _ in range(2))
+    now[:40], ref[:40] = 250, 3    # a large rise, a large fall and no change
+    now[40:60], ref[40:60] = 3, 250
+    ref[60:70] = now[60:70]
+    delta = now.astype(np.int16) - ref.astype(np.int16)
+    mag, sign = np.abs(delta).mean(axis=2).astype(np.float32) / 255.0, delta.mean(axis=2)
+    want = np.zeros((120, 200, 3), np.uint8)
+    for y in range(120):
+        for x in range(200):
+            m, d = float(mag[y, x]), float(sign[y, x]) / 255.0
+            want[y, x] = [min(255, max(0, int(c * m * 3.0 + (1 - m * 3.0) * ja.C_DIM[i]))) for i, c in enumerate(diff(d * m * 3.0))]
+    got = np.array(Image.open(io.BytesIO(ja._build_diff_png(now, ref, 200, 120, 200, 120, None))))
+    assert (got[30:] == want[30:]).all(), "the change map moved"   # the text sits in the top rows
+
+    big, moved = (rng.integers(0, 256, (1080, 1680, 3), dtype=np.uint8) for _ in range(2))
+    start = time.process_time()
+    ja._build_diff_png(big, moved, 1680, 1080, 320, 180, None)
+    ja._build_heat_png(big, 1680, 1080, 320, 180, 0.1, "clean", 0.1)
+    assert time.process_time() - start < 3, "a picture is coloured one pixel at a time again"
+
+
+# --------------------------------------------------------------------------- layer stall count
+
+def _stall_monitor(name, gcode_state="RUNNING", layer=3):
+    state = BambuState(gcode_state=gcode_state)
+    job = _job(0, current_layer=layer)
+    return state, job, job_monitor._PrinterMonitor(name)
+
+
+def test_stall_count_is_unknown_before_any_telemetry_and_once_telemetry_is_old():
+    state, job, mon = _stall_monitor("camdef-stall-old")
+    with _env(state, job):
+        assert mon.layer_stall_minutes() is None, "no telemetry yet must read unknown, not zero"
+        mon.on_update()
+        assert mon.layer_stall_minutes() == 0.0
+        mon._layer_since -= 600
+        mon._last_update_time -= job_monitor.TELEMETRY_STALE_S + 1
+        assert mon.layer_stall_minutes() is None, "old telemetry must read unknown, not a count"
+        assert mon.telemetry_age_s() > job_monitor.TELEMETRY_STALE_S, mon.telemetry_age_s()
+    assert job_monitor._PrinterMonitor("camdef-stall-none").telemetry_age_s() is None
+    assert job_monitor.layer_stall_minutes("camdef-no-such-printer") is None
+
+
+def test_stall_count_grows_on_one_layer_and_restarts_on_a_new_layer():
+    state, job, mon = _stall_monitor("camdef-stall-run")
+    with _env(state, job):
+        mon.on_update()
+        mon._layer_since -= 12 * 60
+        mon.on_update()
+        assert mon.layer_stall_minutes() == 12.0, mon.layer_stall_minutes()
+        job.current_layer = 4
+        mon.on_update()
+        assert mon.layer_stall_minutes() == 0.0, "a new layer must restart the count"
+
+
+def test_stall_count_is_zero_when_not_running_and_restarts_on_resume():
+    for quiet in ("PAUSE", "PREPARE", "IDLE", "FINISH", "FAILED"):
+        state, job, mon = _stall_monitor("camdef-stall-" + quiet.lower(), gcode_state=quiet)
+        with _env(state, job):
+            mon.on_update()
+            mon._layer_since -= 30 * 60
+            assert mon.layer_stall_minutes() == 0.0, quiet
+    state, job, mon = _stall_monitor("camdef-stall-resume", gcode_state="PAUSE")
+    with _env(state, job):
+        mon.on_update()
+        mon._layer_since -= 30 * 60
+        state.gcode_state = "RUNNING"
+        mon.on_update()
+        assert mon.layer_stall_minutes() == 0.0, "a long pause must not read as a stall on resume"
+
+
+def test_a_full_analysis_stores_the_stall_count_and_the_telemetry_age():
+    """The full path, run and read back: not the stage-gated one and not a look at the source text."""
+    name = "camdef-stall-full"
+    state, job, mon = _stall_monitor(name)
+    with _env(state, job, jpeg=_jpeg(top=120)):
+        try:
+            mon.on_update()
+            for stale, stall in ((0, 12.0), (job_monitor.TELEMETRY_STALE_S + 1, None)):
+                now = job_monitor.time.monotonic()
+                mon._layer_since, mon._last_update_time = now - 12 * 60, now - stale
+                mon._run_analyze(state)
+                stored = mon.get_latest_result()
+                assert stored is not None and not stored.get("stage_gated"), "the full analysis stored nothing"
+                assert stored["layer_stall_minutes"] == stall, (stale, stored["layer_stall_minutes"])
+                assert stale <= stored["telemetry_age_s"] < stale + 60, (stale, stored["telemetry_age_s"])
+        finally:
+            job_analyzer._references.pop(name, None)
+
+
+def test_stall_count_is_in_the_health_file_and_the_progress_tool():
+    import tools.state as state_tool
+    state, job, mon = _stall_monitor("camdef-stall-file")
+    job.stage_id, job.stage_name = 1, parseStage(1)
+    printer = _printer()
+    printer._skipped_objects = []
+    with _env(state, job, printer=printer):
+        mon.on_update()
+        mon._layer_since -= 6 * 60
+        mon._tick()
+        saved = json.loads(job_monitor._persist_path("camdef-stall-file").read_text())
+        assert saved["layer_stall_minutes"] == 6.0, saved
+        assert 0.0 <= saved["telemetry_age_s"] < 5.0, saved
+        job_monitor._monitors["camdef-stall-file"] = mon
+        try:
+            assert state_tool.get_print_progress("camdef-stall-file")["layer_stall_minutes"] == 6.0
+        finally:
+            del job_monitor._monitors["camdef-stall-file"]
+
+
+def test_the_consumers_of_the_hms_list_use_the_active_rule():
+    import inspect
+    assert "_active_hms(" in inspect.getsource(camera_tool._build_status), "camera status counts every device_hms"
+    assert "_active_hms(" in inspect.getsource(camera_tool.analyze_active_job), "the analysis lists every device_hms"
+    assert "_active_hms(" in inspect.getsource(job_monitor._build_context), "job context sends every device_hms"
+
+
+def test_a_gated_result_for_a_job_that_was_reset_is_neither_cached_nor_saved():
+    saved = []
+    real_save = job_monitor._save_result
+    job_monitor._save_result = lambda name, result: saved.append(name)
+    try:
+        mon = job_monitor._PrinterMonitor("camdef-gate-race")
+        mon._latest_result = None
+        stale = mon._job_generation
+        mon._job_generation += 1                 # a new job's reset lands between the read and the store
+        mon._store_gated_result(0, "Heating", stale)
+        assert mon._latest_result is None, mon._latest_result
+        assert saved == [], saved
+        mon._store_gated_result(0, "Heating", mon._job_generation)   # the current job still stores
+        assert mon._latest_result is not None and saved == ["camdef-gate-race"], saved
+    finally:
+        job_monitor._save_result = real_save
+
+
+def test_a_tick_whose_state_read_overlaps_a_reset_stores_nothing():
+    from types import SimpleNamespace
+    from session_manager import session_manager
+    mon = job_monitor._PrinterMonitor("camdef-tick-race")
+    mon._latest_result = None
+    reads = []
+
+    def get_state(name):                         # a new job's reset lands while the first state is read
+        if not reads:
+            mon._job_generation += 1
+        reads.append(name)
+        return SimpleNamespace(gcode_state="RUNNING")
+
+    saved = []
+    real = (session_manager.get_state, session_manager.get_job, job_monitor._save_result)
+    session_manager.get_state = get_state
+    session_manager.get_job = lambda name: SimpleNamespace(stage_id=2)
+    job_monitor._save_result = lambda name, result: saved.append(name)
+    try:
+        mon._last_gated_time = -job_monitor.ANALYZE_INTERVAL
+        mon._tick()
+    finally:
+        session_manager.get_state, session_manager.get_job, job_monitor._save_result = real
+    assert mon._latest_result is None and saved == [], (mon._latest_result, saved)
 
 
 if __name__ == "__main__":

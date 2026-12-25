@@ -32,7 +32,7 @@ from typing import Optional
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 # ---------------------------------------------------------------------------
 # Design system — colours sourced exactly from camera/mjpeg_server.py HUD CSS
@@ -134,33 +134,36 @@ def _font(size: int) -> ImageFont.FreeTypeFont:
     for path in (
         "/System/Library/Fonts/Courier New.ttf",
         "/System/Library/Fonts/Helvetica.ttc",
+        "DejaVuSansMono.ttf",
     ):
         try:
             return ImageFont.truetype(path, size)
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("font not loaded; trying the next one: %s", type(exc).__name__)
     return ImageFont.load_default()
 
 
 # ---------------------------------------------------------------------------
 # Colour ramp helpers
 # ---------------------------------------------------------------------------
-def _lerp_colour(a: tuple, b: tuple, t: float) -> tuple:
-    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(len(a)))
+# These take a whole picture at once. One Python call per pixel held a CPU for 10 s per analysis.
+def _lerp_colour(a: tuple, b: tuple, t: np.ndarray) -> np.ndarray:
+    """The colour between a and b at each t, as whole numbers on a new last axis."""
+    a, b = np.array(a, dtype=np.float64), np.array(b, dtype=np.float64)
+    return np.trunc(a + (b - a) * np.asarray(t, dtype=np.float64)[..., None])
 
 
-def _brightness_ramp(v: float) -> tuple:
+def _brightness_ramp(v: np.ndarray) -> np.ndarray:
     """Map 0→1 brightness to C_DIM→C_HOT→C_CRIT."""
-    if v < 0.5:
-        return _lerp_colour(C_DIM, C_HOT, v * 2)
-    return _lerp_colour(C_HOT, C_CRIT, (v - 0.5) * 2)
+    v = np.asarray(v, dtype=np.float64)
+    return np.where((v < 0.5)[..., None], _lerp_colour(C_DIM, C_HOT, v * 2), _lerp_colour(C_HOT, C_CRIT, (v - 0.5) * 2))
 
 
-def _diff_ramp(v: float) -> tuple:
+def _diff_ramp(v: np.ndarray) -> np.ndarray:
     """Map -1→0→1 (cooling→none→warming) to C_INFO→C_DIM→C_CRIT."""
-    if v < 0:
-        return _lerp_colour(C_DIM, C_INFO, min(1.0, abs(v)))
-    return _lerp_colour(C_DIM, C_CRIT, min(1.0, v))
+    v = np.asarray(v, dtype=np.float64)
+    t = np.minimum(1.0, np.abs(v))
+    return np.where((v < 0)[..., None], _lerp_colour(C_DIM, C_INFO, t), _lerp_colour(C_DIM, C_CRIT, t))
 
 
 # ---------------------------------------------------------------------------
@@ -170,7 +173,6 @@ def _diff_ramp(v: float) -> tuple:
 class JobStateReport:
     # Spaghetti detection metrics
     verdict: str = "clean"
-    stable_verdict: str = "clean"
     stage_gated: bool = False
     confidence_window: list = field(default_factory=list)
     score: float = 0.0
@@ -314,7 +316,8 @@ def is_stage_gated(stage_id) -> bool:
     """True when the job is in a named activity stage, where camera analysis is held back."""
     try:
         return int(stage_id) in _ACTIVITY_STAGES
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as exc:
+        log.debug("stage id is not a number; not gating: %s", type(exc).__name__)
         return False
 
 
@@ -411,12 +414,21 @@ def _hazard_remaining(progress_pct: float, curve: str) -> float:
     return fl
 
 
+def _setting_number(settings: dict, key: str, default: float) -> float:
+    """A slicer setting as a number. The library hands them over as text: "3", "0.3", "10%"."""
+    try:
+        return float(str(settings.get(key, "")).strip().rstrip("%"))
+    except ValueError as exc:
+        log.debug("slicer setting is not a number; using the default: %s", type(exc).__name__)
+        return default
+
+
 def compute_failure_probability(
     score: float,
     thresh_warn: float,
     thresh_crit: float,
     context: dict,
-    stable_verdict: str = "clean",
+    stable_verdict: Optional[str] = None,
 ) -> tuple[float, dict]:
     """Estimate probability this print will fail before completion.
 
@@ -433,7 +445,8 @@ def compute_failure_probability(
       5. Environmental modifiers     — enclosure, door/lid state, nozzle temp stability,
                                        bed temp delta from target, chamber temp vs material
       6. Hygroscopic penalty         — hygro_tier × AMS humidity index (1=wet…5=dry)
-      7. Stability modifier          — non-escalating warning is less alarming
+      7. Stability modifier          — a steady clean or a non-escalating warning is less
+                                       alarming; None (not known yet) changes nothing
       8. Slicer/print settings       — raft, brim, support, infill, wall loops
 
     Returns (failure_probability: float 0.0–1.0, factor_contributions: dict).
@@ -599,12 +612,12 @@ def compute_failure_probability(
     settings_mod = 1.0
     if ps:
         brim_type   = (ps.get("brim_type") or "no_brim").lower()
-        has_raft    = bool(ps.get("has_raft", False))
-        has_support = bool(ps.get("has_support", False))
+        has_raft    = _setting_number(ps, "raft_layers", 0) > 0
+        has_support = _setting_number(ps, "enable_support", 0) > 0
         support_type = (ps.get("support_type") or "normal").lower()
-        infill_pct  = float(ps.get("infill_density_pct") or 15)
-        wall_loops  = int(ps.get("wall_loops") or 2)
-        init_lh     = float(ps.get("initial_layer_height_mm") or 0.2)
+        infill_pct  = _setting_number(ps, "sparse_infill_density", 15)
+        wall_loops  = int(_setting_number(ps, "wall_loops", 2))
+        init_lh     = _setting_number(ps, "initial_layer_height", 0.2)
 
         # Raft > brim: strongest adhesion; overrides brim modifier.
         if has_raft:
@@ -724,8 +737,8 @@ def _spaghetti_weights(context: dict) -> tuple[dict, float, float, float]:
             elif lum < 128:  lum_mod = 0.65
             elif lum < 192:  lum_mod = 1.00
             else:             lum_mod = 1.50   # bright filament → hot_pct meaningful
-        except (ValueError, IndexError):
-            pass
+        except (ValueError, IndexError) as exc:
+            log.debug("filament color not parsed; luminance adjustment skipped: %s", type(exc).__name__)
 
     # --- Adjustment 2: filament type ---
     fil_type = (filament.get("type") or "").upper()
@@ -792,6 +805,38 @@ def _spaghetti_weights(context: dict) -> tuple[dict, float, float, float]:
 # ---------------------------------------------------------------------------
 # Core spaghetti analysis
 # ---------------------------------------------------------------------------
+# Mean 8x8 standard deviation of the air zone, in grey levels. An H2D frame of a normal print reads
+# 13 to 18 from the gantry and the frame alone, so texture counts only above the floor. Loops of
+# strand drawn over such a frame read 25 to 41.
+_TEXTURE_FLOOR = 20.0
+_TEXTURE_FULL = 60.0
+
+# Where each signal starts to count and where it counts in full, for a camera whose normal frames have
+# been measured. An H2D's frame, lamp glare and moving gantry alone read up to diff 0.256, strand 0.197,
+# edge 0.055, texture 18.0 and hot 0.467 (73 frames and 60 monitor records of one good print,
+# 2026-12-22), enough to hold every frame over the warning line when counted from zero.
+_SCENE_RANGES: dict[str, dict[str, tuple[float, float]]] = {
+    "H2": {
+        "diff": (0.26, 0.60),
+        "strand": (0.18, 0.30),
+        "local_var": (18.0, 38.0),
+        "edge": (0.055, 0.115),
+        "hot_pct": (0.47, 1.0),
+    },
+}
+
+
+def _signal_ranges(series: str, strand_cap: float) -> dict[str, tuple[float, float]]:
+    """(start, full) per signal: the measured range for the series, else counted from zero."""
+    return _SCENE_RANGES.get(series) or {
+        "diff": (0.0, 1.0),
+        "strand": (0.0, max(strand_cap, 1e-6)),
+        "local_var": (_TEXTURE_FLOOR, _TEXTURE_FULL),
+        "edge": (0.0, 0.3),
+        "hot_pct": (0.0, 1.0),
+    }
+
+
 def _analyse_spaghetti(
     frame_rgb: np.ndarray,
     ref_rgb: Optional[np.ndarray],
@@ -832,7 +877,8 @@ def _analyse_spaghetti(
         windows = sliding_window_view(az_float, (wh, ww))  # (..., 8, 8)
         local_std = windows.std(axis=(-2, -1))
         local_var = float(local_std.mean())
-    except Exception:
+    except Exception as exc:
+        log.debug("sliding window variance failed; using the plain deviation: %s", type(exc).__name__)
         local_var = float(np.std(az_float))
 
     # 3. Directional kernel response (strand score)
@@ -852,20 +898,19 @@ def _analyse_spaghetti(
         diff_air = diff[az_y0:az_y1, az_x0:az_x1]
         diff_score = float(diff_air.mean() / 255.0)
 
-    # 5. Composite weighted score (normalize each signal to [0,1] before weighting)
-    n_strand   = min(strand_score / max(strand_cap, 1e-6), 1.0)
-    n_local    = min(local_var / 5000.0, 1.0)
-    n_edge     = min(edge_density / 0.3, 1.0)
-    n_diff     = diff_score if diff_score is not None else 0.0
-    n_hot      = hot_pct
-
-    score = (
-        weights["diff"]      * n_diff    +
-        weights["strand"]    * n_strand  +
-        weights["local_var"] * n_local   +
-        weights["edge"]      * n_edge    +
-        weights["hot_pct"]   * n_hot
-    )
+    # 5. Composite weighted score (scale each signal to [0,1] over its range before weighting)
+    ranges = _signal_ranges((ctx.get("printer_series") or "UNKNOWN").upper(), strand_cap)
+    signals = {
+        "diff": diff_score if diff_score is not None else 0.0,
+        "strand": strand_score,
+        "local_var": local_var,
+        "edge": edge_density,
+        "hot_pct": hot_pct,
+    }
+    score = 0.0
+    for key, value in signals.items():
+        start, full = ranges[key]
+        score += weights[key] * min(max(value - start, 0.0) / (full - start), 1.0)
     score = min(score, 1.0)
 
     # TPU floor — flexible material can produce benign air extrusions
@@ -959,12 +1004,9 @@ def _build_annotated_png(
         norm = np.clip(brightness / 255.0, 0, 1)
 
         heat = np.zeros((az_th, az_tw, 4), dtype=np.uint8)
-        for y in range(az_th):
-            for x in range(az_tw):
-                b = float(norm[y, x])
-                if b > 0.47:   # only overlay bright pixels
-                    c = _brightness_ramp(b)
-                    heat[y, x] = (*c, _ALPHA_HEATMAP)
+        hot = norm > 0.47   # only overlay bright pixels
+        heat[hot, :3] = _brightness_ramp(norm[hot])
+        heat[hot, 3] = _ALPHA_HEATMAP
 
         heat_img = Image.fromarray(heat, "RGBA")
         img.paste(heat_img, (az_x0, az_y0), heat_img)
@@ -1089,21 +1131,10 @@ def _build_heat_png(
 
     brightness = np.array(gray_pil, dtype=np.float32) / 255.0
 
-    az_h, az_w = air.shape[:2]
-    result = np.zeros((az_h, az_w, 3), dtype=np.uint8)
-
-    for y in range(az_h):
-        for x in range(az_w):
-            b = float(brightness[y, x])
-            s = float(strand_map[y, x])
-            base = _brightness_ramp(b)
-            # Desaturate toward grey based on (1 - strand_score)
-            desaturate = 1.0 - min(1.0, s * 5.0)
-            grey = int(b * 200)
-            r = int(base[0] * (1 - desaturate) + grey * desaturate)
-            g = int(base[1] * (1 - desaturate) + grey * desaturate)
-            bl = int(base[2] * (1 - desaturate) + grey * desaturate)
-            result[y, x] = (r, g, bl)
+    # Desaturate toward grey based on (1 - strand_score)
+    desaturate = (1.0 - np.minimum(1.0, strand_map.astype(np.float64) * 5.0))[..., None]
+    grey = np.trunc(brightness.astype(np.float64) * 200)[..., None]
+    result = (_brightness_ramp(brightness) * (1 - desaturate) + grey * desaturate).astype(np.uint8)
 
     img = Image.fromarray(result).resize((tw, th), Image.LANCZOS)
     draw = ImageDraw.Draw(img)
@@ -1172,18 +1203,11 @@ def _build_diff_png(
     mag   = np.abs(delta).mean(axis=2).astype(np.float32) / 255.0  # 0→1
     sign  = delta.mean(axis=2)                                       # signed mean
 
-    h, w = frame_rgb.shape[:2]
-    result = np.zeros((h, w, 3), dtype=np.uint8)
-
-    for y in range(h):
-        for x in range(w):
-            m = float(mag[y, x])
-            s = float(sign[y, x]) / 255.0
-            # signed: positive=warming, negative=cooling
-            col = _diff_ramp(s * m * 3.0)
-            brightness = min(255, int(m * 2.0 * 255))
-            result[y, x] = tuple(min(255, int(c * m * 3.0 + (1 - m * 3.0) * C_DIM[i]))
-                                  for i, c in enumerate(col))
+    # signed: positive=warming, negative=cooling
+    m = mag.astype(np.float64)
+    col = _diff_ramp(sign / 255.0 * m * 3.0)
+    m3 = (m * 3.0)[..., None]
+    result = np.clip(np.trunc(col * m3 + (1 - m3) * np.array(C_DIM, dtype=np.float64)), 0, 255).astype(np.uint8)
 
     img = Image.fromarray(result).resize((tw, th), Image.LANCZOS)
     draw = ImageDraw.Draw(img)
@@ -1561,8 +1585,8 @@ def _build_composite_png(
             try:
                 pimg = Image.open(io.BytesIO(png_data)).convert("RGB").resize((tw, th), Image.LANCZOS)
                 canvas.paste(pimg, (px, py))
-            except Exception:
-                pass
+            except Exception as exc:
+                log.warning("composite image: a panel could not be pasted: %s", type(exc).__name__)
         else:
             # Placeholder
             pdraw = ImageDraw.Draw(canvas)
@@ -1593,8 +1617,8 @@ def _build_composite_png(
             hp = Image.open(io.BytesIO(health_panel_png)).convert("RGB")
             hp = hp.resize((total_w, FOOTER_H), Image.LANCZOS)
             canvas.paste(hp, (0, footer_y + SEP))
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("composite image: the health panel could not be pasted: %s", type(exc).__name__)
 
     return _encode_png(canvas)
 
@@ -1607,7 +1631,8 @@ def _decode_data_uri_png(data_uri: str) -> Optional[bytes]:
     try:
         _, encoded = data_uri.split(",", 1)
         return base64.b64decode(encoded)
-    except Exception:
+    except Exception as exc:
+        log.warning("image data URI could not be decoded: %s", type(exc).__name__)
         return None
 
 
@@ -1623,6 +1648,7 @@ def analyze(
     project_thumbnail_uri: Optional[str] = None,
     project_layout_uri: Optional[str] = None,
     window_size: int = 0,
+    stable_verdict: Optional[str] = None,
 ) -> JobStateReport:
     """
     Produce a JobStateReport from a raw JPEG frame.
@@ -1641,13 +1667,13 @@ def analyze(
                             is_chamber_light_on (bool), nozzle_diameter_mm (float),
                             nozzle_flow_type (str), speed_level (str),
                             active_filament (dict: type, color, tray_info_idx),
-                            print_settings (dict: support, brim, raft, infill_pct,
-                                            wall_loops, layer_height)
+                            print_settings (dict: the library's slicer_settings, text values)
         reference_jpeg    : prior captured frame for diff computation (optional)
         reference_age_s   : seconds since reference was captured (optional)
         quality           : "auto" | "preview" | "standard" | "full"
         project_thumbnail_uri : base64 data URI for plate isometric thumbnail (optional)
         project_layout_uri    : base64 data URI for annotated plate layout (optional)
+        stable_verdict    : the monitor's steady verdict so far, None when there is none
     """
     log.debug("analyze: frame=%d bytes quality=%s", len(frame_jpeg), quality)
 
@@ -1716,10 +1742,11 @@ def analyze(
     # Bayesian failure probability — same model used by background monitor.
     try:
         _fp, _factors = compute_failure_probability(
-            score, thresh_warn, thresh_crit, printer_context, stable_verdict="clean",
+            score, thresh_warn, thresh_crit, printer_context, stable_verdict=stable_verdict,
         )
         _ph = round(1.0 - _fp, 4)
-    except Exception:
+    except Exception as exc:
+        log.warning("failure probability not computed; using the raw score: %s", type(exc).__name__)
         _fp, _factors = None, {}
         _ph = round(1.0 - score, 4)   # fallback: raw anomaly score inversion
 

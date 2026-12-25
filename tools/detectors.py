@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 from session_manager import session_manager
 
@@ -140,7 +140,7 @@ def set_spaghetti_detection(
 
     WRITE GUARD: sends an X-Cam control command to the printer over MQTT and updates the
     local config, changing whether the printer halts a print when it detects spaghetti.
-    With ``user_permission`` unset the tool changes nothing and returns the refusal string
+    With ``user_permission`` unset the tool changes nothing and returns the refusal, ``{"error": str}``,
     naming that consequence.
 
     Sibling disambiguation: ``set_spaghetti_detection`` controls the failed-print (loose
@@ -161,12 +161,12 @@ def set_spaghetti_detection(
             user has approved the change.
 
     Returns:
-        A str. On success ``"Spaghetti detector enabled|disabled (sensitivity: <sensitivity>)
-        on '<name>'."``. Errors are strings too: the permission refusal
-        ``"Error: user_permission must be True to perform this action. <consequence>"``,
-        ``"Error: Printer '<name>' not connected."``, ``"Error: Invalid sensitivity
-        '<sensitivity>'. Choose from: low, medium, high"``, or ``"Error setting spaghetti
-        detector on '<name>': <exception>"``.
+        On success a str: ``"Spaghetti detector enabled|disabled (sensitivity: <sensitivity>)
+        on '<name>'."``. Errors are ``{"error": str}``: the permission refusal
+        ``{"error": "user_permission must be True to perform this action. <consequence>"}``,
+        ``{"error": "Printer '<name>' not connected."}``, ``{"error": "Invalid sensitivity
+        '<sensitivity>'. Choose from: low, medium, high"}``, or ``{"error": "Error setting spaghetti
+        detector on '<name>': <exception>"}``.
 
     Notes:
         Detects loose strands of filament ("spaghetti") extruded in mid-air rather than
@@ -191,7 +191,8 @@ def set_spaghetti_detection(
         from bpm.bambutools import DetectorSensitivity
         try:
             sens = DetectorSensitivity(sensitivity.lower())
-        except ValueError:
+        except ValueError as exc:
+            log.warning("set_spaghetti_detection: invalid sensitivity: %s", type(exc).__name__)
             return f"Error: Invalid sensitivity '{sensitivity}'. Choose from: low, medium, high"
         log.debug("set_spaghetti_detection: calling printer.set_spaghetti_detector for %s", name)
         printer.set_spaghetti_detector(enabled, sens)
@@ -215,8 +216,8 @@ def set_buildplate_marker_detection(
 
     WRITE GUARD: sends an X-Cam control command to the printer over MQTT and updates the
     local config, changing whether the printer verifies the build plate before starting a
-    print. With ``user_permission`` unset the tool changes nothing and returns the refusal
-    string naming that consequence.
+    print. With ``user_permission`` unset the tool changes nothing and returns the refusal,
+    ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: unlike the four during-print detector tools
     (``set_spaghetti_detection``, ``set_air_printing_detection``,
@@ -232,11 +233,11 @@ def set_buildplate_marker_detection(
             user has approved the change.
 
     Returns:
-        A str. On success ``"Buildplate marker detector enabled|disabled on '<name>'."``.
-        Errors are strings too: the permission refusal ``"Error: user_permission must be
-        True to perform this action. <consequence>"``, ``"Error: Printer '<name>' not
-        connected."``, or ``"Error setting buildplate marker detector on '<name>':
-        <exception>"``.
+        On success a str: ``"Buildplate marker detector enabled|disabled on '<name>'."``.
+        Errors are ``{"error": str}``: the permission refusal ``{"error": "user_permission must be
+        True to perform this action. <consequence>"}``, ``{"error": "Printer '<name>' not
+        connected."}``, or ``{"error": "Error setting buildplate marker detector on '<name>':
+        <exception>"}``.
 
     Notes:
         When enabled, the printer's camera checks for the calibration marker on the build
@@ -279,7 +280,7 @@ def set_first_layer_inspection(
     WRITE GUARD: sends a raw ``xcam_control_set`` command for the ``first_layer_inspector``
     module to the printer over MQTT, changing whether the first layer is scanned for
     adhesion problems after it completes. With ``user_permission`` unset the tool changes
-    nothing and returns the refusal string naming that consequence.
+    nothing and returns the refusal, ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``set_first_layer_inspection`` is the one detector-family tool
     whose state ``get_detector_settings`` does not report (no persistent config field);
@@ -296,15 +297,16 @@ def set_first_layer_inspection(
             user has approved the change.
 
     Returns:
-        A str. On success ``"First layer inspection enabled|disabled on '<name>'."``.
-        Errors are strings too: the permission refusal ``"Error: user_permission must be
-        True to perform this action. <consequence>"``, ``"Error: Printer '<name>' not
-        connected."``, or ``"Error setting first layer inspection on '<name>':
-        <exception>"``.
+        On success a str: ``"First layer inspection enabled|disabled on '<name>'."``.
+        Errors are ``{"error": str}``: the permission refusal ``{"error": "user_permission must be
+        True to perform this action. <consequence>"}``, ``{"error": "Printer '<name>' not
+        connected."}``, or ``{"error": "Error setting first layer inspection on '<name>':
+        <exception>"}``.
 
     Notes:
         After the first layer completes, a LiDAR or camera scan checks the layer. Intended
-        for printers with LiDAR. bpm derives ``has_lidar`` from the VALUE of
+        for printers with LiDAR. Bambu Studio offers this check only on X1, X1 Carbon and X1E,
+        which carry the micro lidar it uses. An H2D, P or A printer does not have it. bpm derives ``has_lidar`` from the VALUE of
         ``xcam.first_layer_inspector`` in telemetry, and that field is also an on/off
         state, so a False ``has_lidar`` (see get_capabilities) means "not confirmed", not
         proof the printer lacks LiDAR. No sensitivity parameter. The command is published
@@ -356,7 +358,7 @@ def set_air_printing_detection(
     WRITE GUARD: sends an X-Cam control command to the printer over MQTT and updates the
     local config, changing whether the printer halts a print when it sees the nozzle
     extruding into open air. With ``user_permission`` unset the tool changes nothing and
-    returns the refusal string naming that consequence.
+    returns the refusal, ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``set_air_printing_detection`` sets the newer xcam AI-vision
     detector (with sensitivity). ``set_print_option`` with option 'air_print_detect' sets
@@ -376,12 +378,12 @@ def set_air_printing_detection(
             user has approved the change.
 
     Returns:
-        A str. On success ``"Air-printing detector enabled|disabled (sensitivity:
-        <sensitivity>) on '<name>'."``. Errors are strings too: the permission refusal
-        ``"Error: user_permission must be True to perform this action. <consequence>"``,
-        ``"Error: Printer '<name>' not connected."``, ``"Error: Invalid sensitivity
-        '<sensitivity>'. Choose from: low, medium, high"``, or ``"Error setting
-        air-printing detector on '<name>': <exception>"``.
+        On success a str: ``"Air-printing detector enabled|disabled (sensitivity:
+        <sensitivity>) on '<name>'."``. Errors are ``{"error": str}``: the permission refusal
+        ``{"error": "user_permission must be True to perform this action. <consequence>"}``,
+        ``{"error": "Printer '<name>' not connected."}``, ``{"error": "Invalid sensitivity
+        '<sensitivity>'. Choose from: low, medium, high"}``, or ``{"error": "Error setting
+        air-printing detector on '<name>': <exception>"}``.
 
     Notes:
         This is the newer xcam AI-vision detector for air printing. Detects when the nozzle
@@ -408,7 +410,8 @@ def set_air_printing_detection(
         from bpm.bambutools import DetectorSensitivity
         try:
             sens = DetectorSensitivity(sensitivity.lower())
-        except ValueError:
+        except ValueError as exc:
+            log.warning("set_air_printing_detection: invalid sensitivity: %s", type(exc).__name__)
             return f"Error: Invalid sensitivity '{sensitivity}'. Choose from: low, medium, high"
         log.debug("set_air_printing_detection: calling printer.set_airprinting_detector for %s", name)
         printer.set_airprinting_detector(enabled, sens)
@@ -432,8 +435,8 @@ def set_nozzle_clumping_detection(
 
     WRITE GUARD: sends an X-Cam control command to the printer over MQTT and updates the
     local config, changing whether the printer halts a print when filament clumps on the
-    nozzle. With ``user_permission`` unset the tool changes nothing and returns the refusal
-    string naming that consequence.
+    nozzle. With ``user_permission`` unset the tool changes nothing and returns the refusal,
+    ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``set_nozzle_clumping_detection`` sets the newer xcam AI-vision
     detector (with sensitivity). ``set_print_option`` with option 'nozzle_blob_detect' sets
@@ -453,12 +456,12 @@ def set_nozzle_clumping_detection(
             user has approved the change.
 
     Returns:
-        A str. On success ``"Nozzle clumping detector enabled|disabled (sensitivity:
-        <sensitivity>) on '<name>'."``. Errors are strings too: the permission refusal
-        ``"Error: user_permission must be True to perform this action. <consequence>"``,
-        ``"Error: Printer '<name>' not connected."``, ``"Error: Invalid sensitivity
-        '<sensitivity>'. Choose from: low, medium, high"``, or ``"Error setting nozzle
-        clumping detector on '<name>': <exception>"``.
+        On success a str: ``"Nozzle clumping detector enabled|disabled (sensitivity:
+        <sensitivity>) on '<name>'."``. Errors are ``{"error": str}``: the permission refusal
+        ``{"error": "user_permission must be True to perform this action. <consequence>"}``,
+        ``{"error": "Printer '<name>' not connected."}``, ``{"error": "Invalid sensitivity
+        '<sensitivity>'. Choose from: low, medium, high"}``, or ``{"error": "Error setting nozzle
+        clumping detector on '<name>': <exception>"}``.
 
     Notes:
         This is the newer xcam AI-vision detector for nozzle clumping. Detects filament
@@ -483,7 +486,8 @@ def set_nozzle_clumping_detection(
         from bpm.bambutools import DetectorSensitivity
         try:
             sens = DetectorSensitivity(sensitivity.lower())
-        except ValueError:
+        except ValueError as exc:
+            log.warning("set_nozzle_clumping_detection: invalid sensitivity: %s", type(exc).__name__)
             return f"Error: Invalid sensitivity '{sensitivity}'. Choose from: low, medium, high"
         printer.set_nozzleclumping_detector(enabled, sens)
         log.debug("set_nozzle_clumping_detection: command sent to %s", name)
@@ -508,7 +512,7 @@ def set_purge_chute_detection(
     WRITE GUARD: sends an X-Cam control command to the printer over MQTT and updates the
     local config, changing whether the printer halts a print when purge waste piles up in
     the chute. With ``user_permission`` unset the tool changes nothing and returns the
-    refusal string naming that consequence.
+    refusal, ``{"error": str}``, naming that consequence.
 
     Sibling disambiguation: ``set_purge_chute_detection`` watches purge waste in the chute.
     ``set_nozzle_clumping_detection`` watches filament build-up on the nozzle tip, and
@@ -527,12 +531,12 @@ def set_purge_chute_detection(
             user has approved the change.
 
     Returns:
-        A str. On success ``"Purge chute pile-up detector enabled|disabled (sensitivity:
-        <sensitivity>) on '<name>'."``. Errors are strings too: the permission refusal
-        ``"Error: user_permission must be True to perform this action. <consequence>"``,
-        ``"Error: Printer '<name>' not connected."``, ``"Error: Invalid sensitivity
-        '<sensitivity>'. Choose from: low, medium, high"``, or ``"Error setting purge chute
-        detector on '<name>': <exception>"``.
+        On success a str: ``"Purge chute pile-up detector enabled|disabled (sensitivity:
+        <sensitivity>) on '<name>'."``. Errors are ``{"error": str}``: the permission refusal
+        ``{"error": "user_permission must be True to perform this action. <consequence>"}``,
+        ``{"error": "Printer '<name>' not connected."}``, ``{"error": "Invalid sensitivity
+        '<sensitivity>'. Choose from: low, medium, high"}``, or ``{"error": "Error setting purge chute
+        detector on '<name>': <exception>"}``.
 
     Notes:
         The command is published with print_halt True, i.e. the detector is set to halt the
@@ -556,7 +560,8 @@ def set_purge_chute_detection(
         from bpm.bambutools import DetectorSensitivity
         try:
             sens = DetectorSensitivity(sensitivity.lower())
-        except ValueError:
+        except ValueError as exc:
+            log.warning("set_purge_chute_detection: invalid sensitivity: %s", type(exc).__name__)
             return f"Error: Invalid sensitivity '{sensitivity}'. Choose from: low, medium, high"
         printer.set_purgechutepileup_detector(enabled, sens)
         log.debug("set_purge_chute_detection: command sent to %s", name)

@@ -34,11 +34,12 @@ import socket
 import struct
 import threading
 import time
+from collections.abc import Callable
 from typing import Iterator
 
 import av
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 # Regex to strip embedded access codes from RTSPS URLs in log messages.
 _RTSPS_CRED_RE = __import__("re").compile(r"(rtsps://bblp:)[^@]+(@)")
@@ -52,7 +53,8 @@ def _redact_url(text: str) -> str:
 # libc handle for raw getpeername()/shutdown() syscalls — no socket.fromfd() dup needed.
 try:
     _libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
-except Exception:
+except Exception as exc:
+    log.debug("libc not loaded; camera socket lookup is off: %s", type(exc).__name__)
     _libc = None
 
 # sockaddr_in layout: BSD/macOS prefixes a 1-byte sin_len before sin_family; Linux does not.
@@ -70,11 +72,13 @@ def _find_camera_fd(target_ip: str) -> int | None:
         return None
     try:
         resolved = socket.gethostbyname(target_ip)
-    except OSError:
+    except OSError as exc:
+        log.debug("camera host not resolved; using it as given: %s", type(exc).__name__)
         resolved = target_ip
     try:
         fd_names = os.listdir("/dev/fd")
-    except OSError:
+    except OSError as exc:
+        log.debug("file descriptor list unavailable: %s", type(exc).__name__)
         return None
 
     buf = ctypes.create_string_buffer(28)  # large enough for sockaddr_in
@@ -82,7 +86,8 @@ def _find_camera_fd(target_ip: str) -> int | None:
     for name in fd_names:
         try:
             fd = int(name)
-        except ValueError:
+        except ValueError as exc:
+            log.debug("skipping a non-numeric file descriptor entry: %s", type(exc).__name__)
             continue
         alen.value = 28
         if _libc.getpeername(fd, buf, ctypes.byref(alen)) != 0:
@@ -397,8 +402,8 @@ class RTSPSFrameBuffer:
             )
             try:
                 container.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                log.debug("closing the stream container failed: %s", type(exc).__name__)
 
     def wait_first_frame(self, timeout: float = 15.0) -> bool:
         """Block until the first frame is available or timeout. Returns True if a frame arrived."""

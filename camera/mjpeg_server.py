@@ -14,7 +14,7 @@ One server instance per active printer stream. Started on demand, stopped on req
 or MCP shutdown.
 
 Port allocation: drawn from the shared ephemeral port pool (port_pool.py).
-Pool default range: 49152–49251 (IANA RFC 6335 Dynamic/Private range).
+Pool default range: 49152–49351 (IANA RFC 6335 Dynamic/Private range).
 URL format: http://localhost:{port}/
 """
 
@@ -28,7 +28,9 @@ from html import escape as _escape_html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
 
-log = logging.getLogger(__name__)
+import public_url
+
+log = logging.getLogger("bambu_mcp." + __name__)
 
 _HTML_PAGE = """\
 <!DOCTYPE html>
@@ -647,7 +649,7 @@ poll();setInterval(poll,2000);
   var EDGE={rtsps:{target:0.5,max:1.5},jpeg:{target:2.5,max:8}};
   // a TCP path that goes quiet looks like a live stream; reconnect when no bytes come for this long
   var STALL_MS={rtsps:10000,jpeg:20000};
-  var camera='rtsps',serverRate=0,ctrl=null,ms=null,sb=null,pending=[],frames=[],lastQ=null;
+  var camera='rtsps',serverRate=0,ctrl=null,ms=null,sb=null,pending=[],frames=[],lastQ=null,trimmedTo=null;
   var stopped=false,gen=0,lastByteAt=0,fpsHist=[];
   if(hasRVFC){var tick=function(now){frames.push(now);video.requestVideoFrameCallback(tick);};video.requestVideoFrameCallback(tick);}
   function ahead(){var b=video.buffered;return b&&b.length?b.end(b.length-1)-video.currentTime:null;}
@@ -712,10 +714,14 @@ poll();setInterval(poll,2000);
     var chunk=pending.shift();
     try{sb.appendBuffer(chunk);}catch(e){restart();}
   }
+  // Drop played video once per 10 s of playback, never on every append: Safari leaves a sliver at
+  // the old start after a remove, so a check on buffered.start(0) stays true for good, and its
+  // removes are slow enough that one per append fed the player at a quarter of real time.
   function trimBuffer(){
     if(!sb||sb.updating||!video.buffered.length)return;
-    var s=video.buffered.start(0);
-    if(video.currentTime-s>20){try{sb.remove(s,video.currentTime-10);}catch(e){}}
+    if(trimmedTo===null)trimmedTo=video.buffered.start(0);
+    var to=video.currentTime-10;
+    if(to-trimmedTo>10){trimmedTo=to;try{sb.remove(0,to);}catch(e){}}
   }
   function retry(g,ms_){setTimeout(function(){if(g===gen)restart();},ms_);}
   function start(){
@@ -767,7 +773,7 @@ poll();setInterval(poll,2000);
   function stop(){
     stopped=true;
     try{if(ctrl)ctrl.abort();}catch(e){}
-    pending=[];frames=[];
+    pending=[];frames=[];trimmedTo=null;
     try{if(ms&&ms.readyState==='open')ms.endOfStream();}catch(e){}
     sb=null;ms=null;
     video.removeAttribute('src');video.load();
@@ -902,7 +908,7 @@ class _StreamHandler(BaseHTTPRequestHandler):
     def _serve_html(self):
         log.debug("_serve_html: serving HTML to %s", self.client_address)
         title = f"Bambu Cam — {_escape_html(self.server.printer_name)}" if self.server.printer_name else "Bambu Cam"
-        body = _HTML_PAGE.replace("<title>Bambu Cam</title>", f"<title>{title}</title>", 1).encode()
+        body = _HTML_PAGE.replace("<title>Bambu Cam</title>", f"<title>{title}</title>", 1).encode("utf-8", "replace")
         self._send_bytes(200, "text/html; charset=utf-8", body)
         log.debug("_serve_html: done, %d bytes sent to %s", len(body), self.client_address)
 
@@ -1138,7 +1144,7 @@ class MJPEGServer:
         Returns the server URL: http://localhost:{port}/
 
         Port is drawn from the shared ephemeral port pool (IANA RFC 6335 range
-        49152–49251 by default).  Caller may pass a preferred port; the pool will
+        49152–49351 by default).  Caller may pass a preferred port; the pool will
         try it first and rotate to the next available port if it is taken.
 
         relay       — the printer's running camera.mse_relay.RelayProcess; /stream.mp4,
@@ -1157,7 +1163,7 @@ class MJPEGServer:
                 log.info("MJPEGServer.start: '%s' already running on port %d", name, existing_port)
                 if closer:
                     closer()   # a racing start's relay is not used; stop it rather than leak it
-                return f"http://localhost:{existing_port}/"
+                return public_url.base(existing_port) + "/"
             from port_pool import port_pool as _pp
             allocated_port = _pp.allocate(preferred=port)
             log.info("MJPEGServer.start: starting '%s' on port %d", name, allocated_port)
@@ -1182,7 +1188,7 @@ class MJPEGServer:
                 except OSError:
                     _time.sleep(0.05)
         log.info("MJPEGServer.start: started server for %s at http://localhost:%d/", name, allocated_port)
-        return f"http://localhost:{allocated_port}/"
+        return public_url.base(allocated_port) + "/"
 
     def stop(self, name: str) -> bool:
         """
@@ -1226,7 +1232,7 @@ class MJPEGServer:
         log.debug("MJPEGServer.get_url: called for name=%s", name)
         with self._lock:
             entry = self._servers.get(name)
-        url = f"http://localhost:{entry.port}/" if entry else None
+        url = public_url.base(entry.port) + "/" if entry else None
         log.debug("MJPEGServer.get_url: name=%s -> %s", name, url)
         return url
 
@@ -1244,7 +1250,7 @@ class MJPEGServer:
             return {
                 name: {
                     "port": entry.port,
-                    "url": f"http://localhost:{entry.port}/",
+                    "url": public_url.base(entry.port) + "/",
                 }
                 for name, entry in self._servers.items()
             }

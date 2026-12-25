@@ -19,6 +19,8 @@ TOOLS = gen_docs.load_tools()
 OPENAPI = gen_docs.load_openapi()
 PAGES = gen_docs.tool_pages(TOOLS)
 REST, ROUTES = gen_docs.rest_page(OPENAPI)
+# The library's checkout beside this one holds the pages its documentation site is built from.
+PUBLISHED = gen_docs.ROOT.parent / "bambu-printer-manager" / "docs" / "bambu-mcp"
 
 
 def test_every_tool_has_exactly_one_section():
@@ -62,6 +64,16 @@ def test_aligned_block_is_fenced_and_prose_is_not():
     md = gen_docs.to_markdown("Intro line:\n- first bullet\n  continued\n- second '<name>'")
     assert "Intro line:\n\n- first bullet" in md, md
     assert "&lt;name>" in md and "```" not in md, md
+
+
+def test_the_published_pages_match_the_code():
+    if not PUBLISHED.is_dir():
+        print(f"not checked, no published pages at {PUBLISHED}")
+        return
+    want = gen_docs.build_pages()
+    have = {p.relative_to(PUBLISHED).as_posix(): p.read_text(encoding="utf-8") for p in PUBLISHED.rglob("*.md")}
+    behind = sorted(rel for rel in want.keys() | have.keys() if want.get(rel) != have.get(rel))
+    assert not behind, f"{len(behind)} published pages differ: {behind}. Run gen_docs.py {PUBLISHED}"
 
 
 def _registry_names():

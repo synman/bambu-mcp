@@ -13,7 +13,7 @@ from enum import Enum
 import webcolors
 from bpm.bambucommands import FILAMENT_CATALOG
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 from session_manager import session_manager
 from data_collector import data_collector
@@ -37,7 +37,8 @@ def _hex_to_color_name(hex_color: str) -> str:
         return hex_color
     try:
         rgb = webcolors.hex_to_rgb(f"#{h}")
-    except ValueError:
+    except ValueError as exc:
+        log.debug("hex color not parsed; returning it as given: %s", type(exc).__name__)
         return hex_color
     # Exact match first
     exact = _CSS3_COLORS.get(tuple(rgb))
@@ -102,6 +103,13 @@ def _apply_hms_historical(errors: list) -> list:
         else:
             result.append(e)
     return result
+
+
+def _active_hms(errors: list) -> list:
+    """The active device_hms entries: the first one, and only while a device_error is present."""
+    if not any(e.get("type") == "device_error" for e in errors):
+        return []
+    return [e for e in errors if e.get("type") == "device_hms"][:1]
 
 
 def get_printer_state(name: str) -> dict:
@@ -397,7 +405,9 @@ def get_spool_info(name: str) -> dict:
         holder entries, so its length is not the number of physical spools; an entry with an empty ``type`` holds no filament. Per-spool keys:
         ``id`` (0-23 for AMS trays, 254/255 for external holders), ``slot_id`` (slot within
         the unit, or the holder id; -1 on a placeholder), ``ams_id`` (firmware unit id; -1 for
-        external), name, type, sub_brands, color, tray_info_idx, k, bed_temp,
+        external), name, type, sub_brands, color, tray_info_idx, k (pressure advance K; null
+        when the printer gave no reading, never a default), cali_idx (the saved calibration
+        row the tray uses; -1 is the printer's default profile), bed_temp,
         nozzle_temp_min/max, drying_temp, drying_time, remaining_percent, state, total_length,
         tray_weight, plus the added color_name and display_name. Error shape:
         ``{"error": "Printer '<name>' not connected"}``.
@@ -544,7 +554,8 @@ def get_hms_errors(name: str) -> dict:
         for a button this server cannot send. The
         list holds both the active entry and the Historical-labelled ones (see Notes), and is
         empty only when the printer reports no HMS entries and print_error is 0. Filter on
-        ``severity != "Historical"`` (or ``is_critical``) to see only the active fault.
+        ``severity != "Historical"`` only to see the active faults. Do not filter on ``is_critical``: it
+        drops active warnings.
         print_error is the printer's numeric print error code (0 when none). Error shape:
         ``{"error": "Printer '<name>' not connected"}``.
 
@@ -597,7 +608,7 @@ def get_print_progress(name: str) -> dict:
     Returns:
         ``{"gcode_state", "print_percentage", "current_layer", "total_layers",
         "elapsed_minutes", "remaining_minutes", "stage_name", "subtask_name",
-        "skipped_objects"}``. Elapsed and remaining time are in minutes. When the printer is
+        "skipped_objects", "layer_stall_minutes"}``. Elapsed and remaining time are in minutes. When the printer is
         connected but has no job record, the job-derived fields read 0 (or "" for stage_name and
         subtask_name). Error shape: ``{"error": "Printer '<name>' not connected"}``.
 
@@ -614,6 +625,10 @@ def get_print_progress(name: str) -> dict:
         - skipped_objects: list of identify_id integers skipped in the current print job
           (objects skipped via skip_objects()). Empty list when no objects have been
           skipped or no print is active.
+        - layer_stall_minutes: minutes the running print has stayed on its current layer. 0 when
+          not RUNNING and right after a start, a resume or a layer change. null when no
+          telemetry arrived for 5 minutes: unknown, not zero. One large layer can take long,
+          so judge it against the layer times of this print.
 
         Values are the last telemetry received; they go stale, with no error, while the MQTT
         session is paused (pause_mqtt_session) or the connection has dropped.
@@ -636,7 +651,13 @@ def get_print_progress(name: str) -> dict:
         "stage_name": job.stage_name if job else "",
         "subtask_name": job.subtask_name if job else "",
         "skipped_objects": printer._skipped_objects if printer else [],
+        "layer_stall_minutes": _layer_stall_minutes(name),
     }
+
+
+def _layer_stall_minutes(name: str) -> float | None:
+    from camera import job_monitor
+    return job_monitor.layer_stall_minutes(name)
 
 
 def get_capabilities(name: str) -> dict:
@@ -734,7 +755,8 @@ def get_monitoring_data(name: str) -> dict:
     """
     Return telemetry history for charting: temperature and fan speed time-series.
 
-    Data is provided as rolling 60-minute collections sampled every ~2.5 seconds.
+    Data is provided as rolling 60-minute collections. Samples arrive with the
+    printer's messages, not on a fixed clock.
     Also includes gcode_state_durations (time spent in each print state per job).
 
     Note on gcode_state_durations: a FAILED entry does not mean the current job failed.

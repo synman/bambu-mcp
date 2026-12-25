@@ -21,7 +21,6 @@ server already depends on) so it can be exercised without a printer: see test_la
 
 from __future__ import annotations
 
-import contextlib
 import ipaddress
 import logging
 import re
@@ -65,7 +64,8 @@ def decode_model(serial: str) -> str:
 
         model = getPrinterModelBySerial(serial)
         return getattr(model, "name", str(model))
-    except Exception:
+    except Exception as e:
+        log.debug("decode_model: the library could not decode the serial: %s", e)
         return "UNKNOWN"
 
 
@@ -120,19 +120,24 @@ def _interfaces() -> list[tuple[str, ipaddress.IPv4Address, int]]:
     except Exception as e:  # ifaddr missing or failing: fall back to what the stdlib knows
         log.debug("local_addresses: ifaddr unavailable: %s", e)
     if not found:
-        with contextlib.suppress(OSError):
+        try:
             for text in socket.gethostbyname_ex(socket.gethostname())[2]:
                 found.setdefault(text, ("", 24))
-        with contextlib.suppress(OSError):
+        except OSError as e:
+            log.debug("_interfaces: the host name does not resolve: %s", e)
+        try:
             # No packet is sent: connecting a UDP socket only selects the outgoing interface.
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe_sock:
                 probe_sock.connect(("192.0.2.1", 9))
                 found.setdefault(probe_sock.getsockname()[0], ("", 24))
+        except OSError as e:
+            log.debug("_interfaces: no route to pick an outgoing address from: %s", e)
     out = []
     for text, (name, prefix) in found.items():
         try:
             addr = ipaddress.IPv4Address(text)
-        except ValueError:
+        except ValueError as e:
+            log.debug("_interfaces: skipping address %r: %s", text, e)
             continue
         if addr.is_loopback or addr.is_link_local or addr.is_unspecified:
             continue
@@ -151,8 +156,10 @@ def _open_listener(port: int, local_ips: list[str]) -> socket.socket:
         # Share the port: Bambu Studio keeps UDP 2021 bound while it is open.
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         if hasattr(socket, "SO_REUSEPORT"):
-            with contextlib.suppress(OSError):
+            try:
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            except OSError as e:
+                log.debug("_open_listener: SO_REUSEPORT refused on UDP %d: %s", port, e)
         sock.bind(("", port))
     except OSError:
         sock.close()
@@ -160,8 +167,10 @@ def _open_listener(port: int, local_ips: list[str]) -> socket.socket:
     if port == 1990:
         group = socket.inet_aton(SSDP_GROUP)
         for ip in local_ips or ["0.0.0.0"]:
-            with contextlib.suppress(OSError):
+            try:
                 sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, group + socket.inet_aton(ip))
+            except OSError as e:
+                log.debug("_open_listener: joining %s on %s failed: %s", SSDP_GROUP, ip, e)
     sock.setblocking(False)
     return sock
 
@@ -194,7 +203,8 @@ def listen(timeout: float, ports: tuple[int, ...] = SSDP_PORTS) -> tuple[dict[st
             for sock in readable:
                 try:
                     data, addr = sock.recvfrom(4096)
-                except OSError:
+                except OSError as e:
+                    log.debug("listen: receive on UDP %d failed: %s", socks[sock], e)
                     continue
                 item = parse_ssdp(data.decode("utf-8", "replace"))
                 if not item:
@@ -249,8 +259,10 @@ def _tls_context() -> ssl.SSLContext:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE  # the certificate is read, not trusted
-    with contextlib.suppress(ssl.SSLError):
+    try:
         ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+    except ssl.SSLError as e:
+        log.debug("_tls_context: cipher list not accepted, default kept: %s", e)
     return ctx
 
 
@@ -284,8 +296,10 @@ def probe(ip: str, timeout: float = 1.0, port: int = MQTT_PORT) -> dict | None:
         with _tls_context().wrap_socket(raw) as tls:
             der = tls.getpeercert(binary_form=True) or b""
     except OSError as e:  # ssl.SSLError is an OSError
-        with contextlib.suppress(OSError):
+        try:
             raw.close()
+        except OSError as close_error:
+            log.debug("probe: closing the socket to %s failed: %s", ip, close_error)
         return {"ip": ip, "certificate_subject": "", "certificate_issuer": "", "tls_error": str(e)}
     subject, issuer = _certificate_names(der)
     bambu_issuer = any(mark in issuer.lower() for mark in ("bbl", "bambu"))

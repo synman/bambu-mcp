@@ -17,7 +17,7 @@ from typing import Callable
 
 import auth
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("bambu_mcp." + __name__)
 
 # Lazy imports to avoid import-time MQTT connection attempts
 _BambuPrinter = None
@@ -31,9 +31,9 @@ def _ensure_imports():
         from bpm.bambuprinter import BambuPrinter
         from bpm.bambuconfig import BambuConfig
         from bpm.bambutools import ServiceState
-        _BambuPrinter = BambuPrinter
         _BambuConfig = BambuConfig
         _ServiceState = ServiceState
+        _BambuPrinter = BambuPrinter   # last: another thread reads it as "all three are ready"
 
 
 def _env_positive_int(name: str) -> int | None:
@@ -103,7 +103,8 @@ def remembered_connected(name: str) -> bool:
     path = _connection_path(name)
     try:
         return bool(json.loads(path.read_text()).get("connected", True))
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        logger.debug("no saved connection state; treating as connected: %s", type(exc).__name__)
         return True
     except (OSError, ValueError, AttributeError) as e:
         logger.warning("remembered_connected: unreadable %s (%s), treating %s as connected", path, e, name)
@@ -237,7 +238,7 @@ class SessionManager:
         """
         logger.debug("_start_printer: called for name=%s", name)
         creds = auth.get_printer_credentials(name)
-        logger.debug("_start_printer: creating config ip=%s serial=%s access_code=<redacted>", creds["ip"], creds["serial"])
+        logger.debug("_start_printer: creating config ip=%s serial=<redacted> access_code=<redacted>", creds["ip"])
         overrides = _bpm_config_overrides()
         if overrides:
             logger.info("_start_printer: BambuConfig overrides for '%s': %s", name, overrides)

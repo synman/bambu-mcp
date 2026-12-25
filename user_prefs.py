@@ -16,7 +16,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 _PREFS_PATH = Path.home() / ".bambu-mcp" / "user_prefs.json"
 _lock = threading.Lock()
@@ -46,8 +46,8 @@ def _save(data: dict) -> None:
     except Exception:
         try:
             os.unlink(tmp)
-        except OSError:
-            pass
+        except OSError as exc:
+            log.debug("temporary preferences file not removed: %s", type(exc).__name__)
         raise
 
 

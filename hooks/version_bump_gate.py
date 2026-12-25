@@ -36,11 +36,16 @@ VERSION_RE = re.compile(r'^__version__\s*=\s*["\']([^"\']+)["\']', re.M)
 # the tree, so a new module cannot ship un-gated.
 SERVING = (
     "server.py",
+    "sdk.py",
+    "admin_gate.py",
+    "public_url.py",
     "api_server.py",
     "auth.py",
     "daemon_port.py",
     "data_collector.py",
     "job_project.py",
+    "log_switch.py",
+    "logs.py",
     "notifications.py",
     "lan_discovery.py",
     "local_prompt.py",
@@ -51,6 +56,8 @@ SERVING = (
     "user_prefs.py",
     "tools/*.py",
     "camera/*.py",
+    "photo/*.py",
+    "skills/*",
     "prompts/*.py",
     "resources/*.py",
 )

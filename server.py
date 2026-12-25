@@ -1,7 +1,7 @@
 """
 server.py — Bambu Lab MCP Server entry point.
 
-Registers all tools, resources, and prompts with FastMCP.
+Registers all tools, resources, and prompts with the MCP SDK (see sdk.py).
 On startup: loads all MQTT sessions for configured printers.
 On shutdown: stops all MQTT sessions cleanly.
 
@@ -20,8 +20,10 @@ import threading
 import setproctitle
 from pathlib import Path
 
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.resources import FunctionResource
+import admin_gate
+import logs
+import public_url
+import sdk
 
 # ── Knowledge modules ──────────────────────────────────────────────────────────
 from resources.rules import (
@@ -35,98 +37,50 @@ from prompts.context import bambu_system_context
 # ── Tool modules ───────────────────────────────────────────────────────────────
 from tools._registry import register_tools
 
-_log_level = logging.ERROR
-_log_file = Path(__file__).parent / "bambu-mcp.log"
-_file_handler = logging.FileHandler(_log_file, encoding="utf-8")
-_file_handler.setLevel(_log_level)
-_file_handler.setFormatter(logging.Formatter(
-    "%(asctime)s %(levelname)-8s %(name)s: %(message)s",
-    datefmt="%Y-%m-%dT%H:%M:%S",
-))
-# Stderr capped at WARNING regardless of log level — prevents Copilot stdio pipe overflow
-_stream_handler = logging.StreamHandler()
-_stream_handler.setLevel(logging.WARNING)
-_stream_handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
-_root = logging.getLogger()
-_root.setLevel(_log_level)
-_root.addHandler(_file_handler)
-_root.addHandler(_stream_handler)
-logging.getLogger("bpm").setLevel(logging.ERROR)
-log = logging.getLogger("bambu-mcp")
+_log_file = Path(os.environ.get("BAMBU_MCP_LOG_FILE") or Path(__file__).parent / "bambu-mcp.log")
+logs.start(_log_file)
+log = logging.getLogger("bambu_mcp.server")
 
 # ── Runtime log-level management ───────────────────────────────────────────────
 _LOG_LEVEL_CYCLE = [logging.DEBUG, logging.INFO, logging.WARNING]
 
 
-def set_log_level(level_name: str, bpm_level_name: str | None = None) -> str:
-    """Update the root logger and file handler to *level_name* (case-insensitive).
-
-    The stderr handler is intentionally left at WARNING to avoid flooding the
-    Copilot stdio MCP transport.  The bpm logger is never implicitly changed
-    by a root-level change — pass *bpm_level_name* to set it explicitly (it
-    is left alone when omitted). Both loggers boot at ERROR; live control
-    is this function (and the /api/set_log_level, /api/set_bpm_verbose
-    routes it backs) — no env var seeds either level anymore.
-    """
-    level = getattr(logging, level_name.upper(), None)
-    if level is None:
-        raise ValueError(f"Unknown log level: {level_name!r}")
-    _root.setLevel(level)
-    _bpm_logger = logging.getLogger("bpm")
-    if bpm_level_name is not None:
-        bpm_level = getattr(logging, bpm_level_name.upper(), None)
-        if bpm_level is None:
-            raise ValueError(f"Unknown bpm log level: {bpm_level_name!r}")
-        _bpm_logger.setLevel(bpm_level)
-    # The file handler is shared by every logger that propagates to root, so it
-    # must admit whichever of root/bpm currently wants more detail — otherwise
-    # a bpm level set lower than root's is silently discarded at the handler
-    # even though the bpm logger itself would emit the record.
-    _bpm_effective = _bpm_logger.level or _bpm_logger.getEffectiveLevel()
-    _file_handler.setLevel(min(level, _bpm_effective))
-    log.warning(
-        "Log level changed to %s (bpm=%s)",
-        logging.getLevelName(level),
-        logging.getLevelName(_bpm_logger.level),
-    )
-    return logging.getLevelName(level)
+def _next_level(current: int) -> str:
+    idx = _LOG_LEVEL_CYCLE.index(current) if current in _LOG_LEVEL_CYCLE else 2
+    return logging.getLevelName(_LOG_LEVEL_CYCLE[(idx + 1) % len(_LOG_LEVEL_CYCLE)])
 
 
 def _cycle_log_level() -> None:
-    """Cycle the root logger through DEBUG → INFO → WARNING → DEBUG (SIGUSR1 handler)."""
-    current = _root.level
-    idx = _LOG_LEVEL_CYCLE.index(current) if current in _LOG_LEVEL_CYCLE else 2
-    next_level = _LOG_LEVEL_CYCLE[(idx + 1) % len(_LOG_LEVEL_CYCLE)]
-    set_log_level(logging.getLevelName(next_level))
+    """Cycle the server's own level through DEBUG → INFO → WARNING → DEBUG (SIGUSR1 handler)."""
+    logs.set_level(_next_level(logging.getLogger(logs.PACKAGE).level))
 
 
 def _cycle_bpm_log_level() -> None:
-    """Cycle the bpm logger ONLY through DEBUG → INFO → WARNING → DEBUG (SIGUSR2 handler).
+    """Cycle the bpm logger only through DEBUG → INFO → WARNING → DEBUG (SIGUSR2 handler)."""
+    logs.set_level(logs.level(), bpm_level_name=_next_level(logging.getLogger("bpm").level))
 
-    Root/file level is left untouched — passed back to set_log_level unchanged.
-    """
-    bpm_logger = logging.getLogger("bpm")
-    current = bpm_logger.level
-    idx = _LOG_LEVEL_CYCLE.index(current) if current in _LOG_LEVEL_CYCLE else 2
-    next_level = _LOG_LEVEL_CYCLE[(idx + 1) % len(_LOG_LEVEL_CYCLE)]
-    set_log_level(logging.getLevelName(_root.level), bpm_level_name=logging.getLevelName(next_level))
-
-# ── FastMCP server ─────────────────────────────────────────────────────────────
+# ── MCP server ─────────────────────────────────────────────────────────────
 # Version of record. Bumped by hand with every change to a serving file; hooks/version_bump_gate.py
 # blocks a commit that skips it, and pyproject.toml must read the same string (test_version.py).
-__version__ = "1.2.0"
+__version__ = "1.14.0"
 
-mcp = FastMCP(
-    name="bambu-mcp",
+mcp = sdk.make_server(
+    "bambu-mcp",
     instructions=(
-        "Bambu Lab MCP server. Manages Bambu Lab 3D printers via direct MQTT sessions. "
-        "All knowledge about printer protocols, enums, and behavioral rules is baked in. "
-        "Use the bambu_system_context prompt to load full context before any printer work."
+        "Bambu Lab 3D printers over the LAN: state, prints, filament, climate, files, camera and calibration. "
+        "Search for these tools for any question about, or change to, a Bambu printer or its job.\n"
+        "Every tool that changes a printer needs user_permission=True, set only after the user approves that exact "
+        "action. Every failure inside a tool comes back as {\"error\": \"<reason>\"}.\n"
+        "Skills, load the one that fits before you start: printing (start and control a print), printer-state (job, "
+        "stages, faults, pauses, temperatures), filament (AMS, spools, drying, K values, nozzles), print-watch (is the "
+        "print failing, detectors, alerts), camera-and-charts (snapshots, streams, dashboards), flow-tile-judge (flow "
+        "calibration tiles and max flow tower from a photo), print-flaw-tune (one rough or stringy spot on a finished "
+        "print), temperature-tower (pick a nozzle temperature from a tower), raw-commands (G-code, MQTT, protocol and enum facts).\n"
+        "If a skill does not load, call get_skill(name), or read skill://<name>/SKILL.md as a resource."
     ),
+    version=__version__,
+    skills=sdk.SKILLS_DIR,
 )
-# FastMCP doesn't expose version in its constructor, but the underlying MCPServer does.
-# Set it here so clients receive the correct version in the MCP initialize response.
-mcp._mcp_server.version = __version__
 
 # ── Register tools ─────────────────────────────────────────────────────────────
 register_tools(mcp)
@@ -141,7 +95,7 @@ _RESOURCES = [
 
 for _uri, _fn, _desc in _RESOURCES:
     mcp.add_resource(
-        FunctionResource(
+        sdk.FunctionResource(
             uri=_uri,
             name=_uri.split("/")[-1],
             description=_desc,
@@ -168,8 +122,13 @@ def _get_alerts_resource(name: str) -> str:
         from notifications import notifications as _notif
         alerts = _notif.get_pending(name, clear=False)
         return json.dumps(alerts, default=str)
-    except Exception:
+    except Exception as exc:
+        log.warning("pending alerts resource failed; returning an empty list: %s", type(exc).__name__)
         return "[]"
+
+from notifications import notifications as _notifications  # noqa: E402
+
+_notifications.wire_push(lambda name: sdk.push_resource_updated(mcp, f"bambu://alerts/{name}"))
 
 # ── Register prompt ────────────────────────────────────────────────────────────
 @mcp.prompt(
@@ -186,63 +145,45 @@ def _bambu_system_context_prompt() -> str:
 
 # ── Lifecycle ──────────────────────────────────────────────────────────────────
 def _startup() -> None:
-    """Start MQTT sessions for all configured printers and wire data_collector + job_monitor."""
+    """Wire telemetry and the job health monitor, then start a session per configured printer."""
     try:
         from session_manager import session_manager
         from data_collector import data_collector
         from auth import get_configured_printer_names
 
+        # One callback for every printer, wired before any session starts. It registers a printer
+        # on its first update, so one added later is watched like the ones configured at startup.
+        def _watch(name: str) -> None:
+            printer = session_manager.get_printer(name)
+            if printer is None:
+                return
+            data_collector.register_printer(name)
+            data_collector.on_update(name, printer)
+            try:
+                from camera import job_monitor
+                job_monitor.register(name)
+                job_monitor.on_update(name)
+            except Exception as exc:
+                log.warning("job_monitor error for %s (monitor disabled): %s", name, exc)
+
+        session_manager.register_update_callback(_watch)
+
         printer_names = get_configured_printer_names()
         if not printer_names:
             log.info("No printers configured. Use add_printer(..., user_permission=True) to add one.")
-            return
-
-        session_manager.start_all()
-
         for name in printer_names:
             data_collector.register_printer(name)
-
-            def _data_cb(n: str = name) -> None:
-                p = session_manager.get_printer(n)
-                if p is not None:
-                    data_collector.on_update(n, p)
-
-            session_manager.register_update_callback(_data_cb)
-
-        # Wire job monitor — auto-reference + 60s analysis loop per printer.
-        try:
-            from camera import job_monitor
-            for name in printer_names:
-                job_monitor.register(name)
-                session_manager.register_update_callback(
-                    lambda n=name: job_monitor.on_update(n)
-                )
-                log.info("job_monitor: registered for %s", name)
-        except Exception as exc:
-            log.warning("job_monitor startup error (monitor disabled): %s", exc)
-
-        log.info(f"Started sessions for {len(printer_names)} printer(s): {printer_names}")
-
-        # Wire notification manager — captures event loop for out-of-band resource push.
-        # _startup() runs in a non-async daemon thread, so there is no running event
-        # loop.  Create one explicitly rather than relying on get_event_loop().
-        try:
-            from notifications import notifications as _notifications
-            import asyncio
-            loop = asyncio.new_event_loop()
-            _notifications.wire_mcp_server(mcp, loop)
-        except Exception as exc:
-            log.warning("notifications wiring error (push disabled): %s", exc)
+        session_manager.start_all()
 
     except Exception as exc:
-        log.warning(f"Startup error (sessions not started): {exc}")
+        log.warning("Startup error (sessions not started): %s", exc)
 
     try:
         import api_server
         api_server.SERVER_VERSION = __version__
-        api_server.start(log_level_setter=set_log_level)
+        api_server.start(log_level_setter=logs.set_level)
     except Exception as exc:
-        log.warning(f"API server startup error: {exc}")
+        log.warning("API server startup error: %s", exc)
 
 
 def _shutdown() -> None:
@@ -254,18 +195,18 @@ def _shutdown() -> None:
         from camera import job_monitor
         job_monitor.stop_all()
     except Exception as exc:
-        log.warning(f"job_monitor shutdown error: {exc}")
+        log.warning("job_monitor shutdown error: %s", exc)
     try:
         from camera.mjpeg_server import mjpeg_server
         mjpeg_server.stop_all()
     except Exception as exc:
-        log.warning(f"Camera shutdown error: {exc}")
+        log.warning("Camera shutdown error: %s", exc)
     try:
         from session_manager import session_manager
         session_manager.stop_all()
         log.info("All printer sessions stopped.")
     except Exception as exc:
-        log.warning(f"Shutdown error: {exc}")
+        log.warning("Shutdown error: %s", exc)
 
 
 atexit.register(_shutdown)
@@ -275,7 +216,7 @@ _STDIO_EXIT_GRACE_S = 10
 
 
 def _stdio_teardown() -> None:
-    """End a stdio server once its session is gone: stop everything, then guarantee the exit.
+    """End a server once its transport is gone: stop everything, then guarantee the exit.
 
     EOF on stdin means the session that spawned this process died, and nothing else will ever use
     it. atexit cannot do this job: the interpreter joins every non-daemon thread (bpm's MQTT loop
@@ -292,7 +233,7 @@ def _stdio_teardown() -> None:
         import api_server
         api_server.stop()
     except Exception as exc:
-        log.warning(f"API server shutdown error: {exc}")
+        log.warning("API server shutdown error: %s", exc)
 
 
 def _signal_handler(signum: int, _frame) -> None:
@@ -312,6 +253,29 @@ if hasattr(signal, "SIGUSR2"):
     signal.signal(signal.SIGUSR2, lambda _sig, _frame: _cycle_bpm_log_level())
 
 
+def _http_app(host: str, port: int):
+    """The MCP mount behind the admin gate, answering to its public name and to this machine."""
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    public = public_url.public_host()
+    proxied = [n.strip() for n in os.environ.get("BAMBU_MCP_ALLOWED_HOSTS", "").split(",") if n.strip()]
+    names = [public, f"{public}:*", *proxied, "127.0.0.1:*", "localhost:*"]
+    security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=names,
+        allowed_origins=[f"{scheme}://{n}" for n in names for scheme in ("http", "https")],
+    )
+    import api_server
+    return admin_gate.McpGate(sdk.http_app(mcp, host=host, port=port, security=security), __version__,
+                              rest_ok=api_server.is_answering)
+
+
+def _serve_http(host: str, port: int) -> None:
+    import uvicorn
+
+    uvicorn.run(_http_app(host, port), host=host, port=port, log_level="warning")
+
+
 # ── Main ───────────────────────────────────────────────────────────────────────
 def main() -> None:
     """Entry point for the bambu-mcp CLI script."""
@@ -327,19 +291,22 @@ def main() -> None:
         import atexit
         import threading
         import daemon_port as _dp
+        _host = _dp.daemon_host()
+        admin_gate.check_exposure(_host)
         _dp.ensure_singleton()  # hard stop if a live daemon already exists
         _dp.set_daemon_mode(True)
         _port = _dp.resolve_port()
         _dp.write_pid_file()
         _dp.write_port_file(_port)
         atexit.register(_dp.cleanup_files)
-        mcp.settings.host = _dp.DAEMON_HOST
-        mcp.settings.port = _port
         # Run startup in a background thread — printer SSL handshakes can block
         # for 30+ seconds, exceeding the daemon script's port-file wait window.
         threading.Thread(target=_startup, daemon=True, name="bambu-mcp-startup").start()
-        log.info(f"Starting Bambu Lab MCP server (transport: {transport}, port: {_port})")
-        mcp.run(transport=transport)
+        log.info("Starting Bambu Lab MCP server (transport: %s, port: %s)", transport, _port)
+        try:
+            _serve_http(_host, _port)
+        finally:
+            _stdio_teardown()   # bpm's threads are not daemons; without this a SIGTERM never ends us
     elif transport == "stdio":
         # Run startup in a background thread so mcp.run() can respond to the
         # MCP initialize request immediately. Copilot CLI has a 60s init timeout;
@@ -348,13 +315,13 @@ def main() -> None:
         # and become fully functional once established.
         import threading
         threading.Thread(target=_startup, daemon=True, name="bambu-mcp-startup").start()
-        log.info(f"Starting Bambu Lab MCP server (transport: {transport})")
+        log.info("Starting Bambu Lab MCP server (transport: %s)", transport)
         mcp.run(transport=transport)
         log.info("stdin closed: the session that started this server is gone, shutting down")
         _stdio_teardown()
     else:
         _startup()
-        log.info(f"Starting Bambu Lab MCP server (transport: {transport})")
+        log.info("Starting Bambu Lab MCP server (transport: %s)", transport)
         mcp.run(transport=transport)
 
 

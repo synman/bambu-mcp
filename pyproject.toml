@@ -8,11 +8,11 @@ exclude = ["bambu_mcp.egg-info*", "*.egg-info"]
 
 [project]
 name = "bambu-mcp"
-version = "1.2.0"
+version = "1.14.0"
 requires-python = ">=3.12"
 dependencies = [
     "keyring",
-    "mcp[cli]==1.26.0",
+    "mcp[cli]>=1.26,<3",
     "cryptography",
     "av>=14.0",
     "pillow",

@@ -10,7 +10,12 @@ for every tool that takes user_permission, for the two unguarded stream tools th
 and stop the local stream server (start_stream, stop_stream), and for set_user_pref, which
 writes only the server's local preference file. The tools that only show data are
 read-only even though they write a temp file or open a viewer or browser tab (view_stream,
-open_charts, open_job_state, open_plate_layout, open_plate_viewer), as is analyze_active_job,
+open_charts, open_job_state, open_plate_layout, open_plate_viewer, judge_flow_tiles,
+compare_flow_tile_photos, judge_flow_tower), as is analyze_active_job,
+compare_gcode_stops and read_temperature_tower only read an uploaded file and rank_temperature_tower only does
+arithmetic, so all three are idempotent; so are plan_calibration_tower (arithmetic) and read_flow_tower (reads an
+uploaded file), while apply_slice_settings, ramp_flow_tower and build_flow_rate_tiles write a new file in the uploads
+folder and refuse to write it twice, so they are neither read-only nor idempotent;
 whose store_as_reference option is an opt-in mode; they are not idempotent because each repeat
 opens another window. get_pending_alerts is read-only because its purpose is to read, with the
 queue drain documented. Titles carry a "Bambu: " prefix so they stay unique across the MCP servers a client registers together.
@@ -20,6 +25,9 @@ from __future__ import annotations
 
 from mcp.types import ToolAnnotations
 
+import sdk
+
+import tools.calibration_photos
 import tools.camera
 import tools.charts
 import tools.climate
@@ -32,6 +40,8 @@ import tools.management
 import tools.notifications
 import tools.nozzle
 import tools.print_control
+import tools.print_tuning
+import tools.skills
 import tools.state
 import tools.system
 import tools.url_factory
@@ -52,6 +62,9 @@ TOOL_MODULES = [
     tools.notifications,
     tools.url_factory,
     tools.charts,
+    tools.calibration_photos,
+    tools.print_tuning,
+    tools.skills,
 ]
 
 # Registered from tools.url_factory only; the same names in their original modules are skipped.
@@ -66,6 +79,7 @@ ANNOTATIONS: dict[str, tuple[str, bool, bool, bool, bool]] = {
     "add_printer": ("Bambu: Add Printer", False, True, False, True),
     "analyze_active_job": ("Bambu: Analyze Active Print Job", True, False, False, True),
     "calibrate_ams_remaining": ("Bambu: Rescan AMS Spool RFID", False, False, True, True),
+    "capture_photo": ("Bambu: Capture Low Noise Photo", False, False, False, True),
     "clear_print_error": ("Bambu: Clear Print Error", False, False, True, True),
     "create_folder": ("Bambu: Create SD Card Folder", False, False, True, True),
     "delete_file": ("Bambu: Delete SD Card File", False, True, True, True),
@@ -86,6 +100,7 @@ ANNOTATIONS: dict[str, tuple[str, bool, bool, bool, bool]] = {
     "get_current_job_project_info": ("Bambu: Get Current Job Project Info", True, False, True, True),
     "get_detector_settings": ("Bambu: Get Detector Settings", True, False, True, False),
     "get_external_spool": ("Bambu: Get External Spool", True, False, True, False),
+    "get_extrusion_calibrations": ("Bambu: Get Extrusion Calibrations", True, False, True, False),
     "get_fan_speeds": ("Bambu: Get Fan Speeds", True, False, True, False),
     "get_file_info": ("Bambu: Get SD Card File Info", True, False, True, True),
     "get_filament_catalog": ("Bambu: Get Filament Catalog", True, False, True, False),
@@ -106,12 +121,24 @@ ANNOTATIONS: dict[str, tuple[str, bool, bool, bool, bool]] = {
     "get_project_info": ("Bambu: Get Project Plate Info", True, False, True, True),
     "get_server_info": ("Bambu: Get Server Port Info", True, False, True, False),
     "get_session_status": ("Bambu: Get MQTT Session Status", True, False, True, False),
+    "get_skill": ("Bambu: Read Skill", True, False, True, False),
     "get_snapshot": ("Bambu: Get Camera Snapshot URL", True, False, True, False),
     "get_spool_info": ("Bambu: Get Spool Info", True, False, True, False),
     "get_stream_url": ("Bambu: Get Camera Stream Info", True, False, True, False),
     "get_temperatures": ("Bambu: Get Temperatures", True, False, True, False),
     "get_user_pref": ("Bambu: Get Sticky Preference", True, False, True, False),
     "get_wifi_signal": ("Bambu: Get Wi-Fi Signal", True, False, True, False),
+    "compare_gcode_stops": ("Bambu: Compare G-code Stops By Area", True, False, True, False),
+    "read_temperature_tower": ("Bambu: Read Temperature Tower Steps", True, False, True, False),
+    "rank_temperature_tower": ("Bambu: Rank Temperature Tower Steps", True, False, True, False),
+    "plan_calibration_tower": ("Bambu: Plan Calibration Tower", True, False, True, False),
+    "apply_slice_settings": ("Bambu: Apply Slice Settings", False, False, False, False),
+    "ramp_flow_tower": ("Bambu: Ramp Flow Tower", False, False, False, False),
+    "read_flow_tower": ("Bambu: Read Flow Tower", True, False, True, False),
+    "build_flow_rate_tiles": ("Bambu: Build Flow Rate Tiles", False, False, False, False),
+    "compare_flow_tile_photos": ("Bambu: Compare Flow Tile Photos", True, False, False, False),
+    "judge_flow_tiles": ("Bambu: Judge Flow Tiles", True, False, False, False),
+    "judge_flow_tower": ("Bambu: Judge Max Flow Tower", True, False, False, False),
     "list_sdcard_files": ("Bambu: List SD Card Files", True, False, True, True),
     "load_filament": ("Bambu: Load Filament", False, False, False, True),
     "open_charts": ("Bambu: Open Telemetry Dashboard", True, False, False, False),
@@ -197,8 +224,8 @@ def register_tools(mcp) -> int:
         )
     for fn in fns:
         title, read_only, destructive, idempotent, open_world = ANNOTATIONS[fn.__name__]
-        mcp.add_tool(
-            fn,
+        sdk.add_tool(
+            mcp, fn, read_only=read_only,
             title=title,
             annotations=ToolAnnotations(
                 title=title,

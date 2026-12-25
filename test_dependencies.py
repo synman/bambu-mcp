@@ -1,9 +1,9 @@
 """The dependencies are the declared ones, and every declared one is used.
 
 bambu-mcp is a consumer: it may name what it depends on and must say so. README "Dependencies" is
-the statement; this test enforces it. Every third-party import in a tracked Python file must be
-declared in pyproject.toml, arrive through a declared package (listed in VIA_DECLARED with the
-package that brings it), belong to the standalone scripts (SCRIPTS_ONLY), or be a known gap
+the statement; this test enforces it. Every third-party import in a Python file that git tracks or
+does not ignore, so a new file counts before it is added, must be declared in pyproject.toml,
+arrive through a declared package (listed in VIA_DECLARED with the package that brings it), belong to the standalone scripts (SCRIPTS_ONLY), or be a known gap
 (KNOWN_UNDECLARED, each with its reason). Every package pyproject.toml declares must be imported
 somewhere, so a stale declaration fails too. A planted fault proves the scan can fail.
 
@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parent
 VIA_DECLARED = {
     "pydantic": "mcp",
     "starlette": "mcp",
+    "uvicorn": "mcp",
     "webcolors": "bambu-printer-manager",
     "ifaddr": "zeroconf",
 }
@@ -37,7 +38,7 @@ SCRIPT_FILES = ("thermal_snapshot_monitor.py", "docs/")
 # change that needs the owner's approval, so it is listed here instead of hidden.
 KNOWN_UNDECLARED = {}
 # files that do not parse, and why (a test that skipped them silently would hide the gap)
-UNPARSEABLE = {"calibration/corner_calibration.py": "IndentationError at line 483"}
+UNPARSEABLE: dict[str, str] = {}
 
 
 def _norm(name: str) -> str:
@@ -51,7 +52,8 @@ def declared() -> dict[str, str]:
 
 
 def tracked(root: Path):
-    done = subprocess.run(["git", "ls-files", "-z"], cwd=root, capture_output=True, text=True)
+    """Python files git tracks, and new ones it does not ignore: a new file is judged before its commit."""
+    done = subprocess.run(["git", "ls-files", "-zco", "--exclude-standard"], cwd=root, capture_output=True, text=True)
     names = [n for n in done.stdout.split("\0") if n] if done.returncode == 0 else []
     return [root / n for n in names if n.endswith(".py")]
 
@@ -140,6 +142,16 @@ def test_the_scan_catches_a_planted_import_and_allows_a_declared_one():
         (root / "b.py").write_text("import not_a_declared_thing\nimport a\n")
         found, _ = third_party_imports(root, [root / "a.py", root / "b.py"])
         assert undeclared(found, {"flask"}) == ["not_a_declared_thing in b.py"], found
+
+
+def test_the_scan_sees_a_new_file_before_it_is_added():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        (root / ".gitignore").write_text("skip.py\n")
+        (root / "new.py").write_text("")
+        (root / "skip.py").write_text("")
+        assert root / "new.py" in tracked(root) and root / "skip.py" not in tracked(root)
 
 
 if __name__ == "__main__":

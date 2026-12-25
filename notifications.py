@@ -8,9 +8,8 @@ the AI agent via get_pending_alerts() or MCP resource subscription.
 Push mechanism:
   session_manager.on_update() calls notifications.check_and_emit(name) on
   every printer state push. Transitions are appended to a per-printer deque
-  (max 50 alerts). When an MCP client subscribes to bambu://alerts/{name},
-  send_resource_updated() is called via asyncio bridge so the client
-  re-reads the resource on the next available turn.
+  (max 50 alerts). server.py wires in a push that tells every client listening to
+  bambu://alerts/{name} to re-read it (sdk.push_resource_updated, mcp 2.x only).
 
 Consumption:
   - MCP tool:     get_pending_alerts(name, clear=True)    — works in all clients
@@ -30,15 +29,14 @@ Alert schema:
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import threading
 import time
 from collections import deque
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 # ── Stages ────────────────────────────────────────────────────────────────────
 # Stage codes and names are bpm's: the printer reports the raw code as stg_cur, bpm stores
@@ -50,7 +48,9 @@ log = logging.getLogger(__name__)
 # 100 = "Printing", 255 = "Completed". Entering any other stage is a stage_change.
 _QUIET_STAGES = frozenset({-1, 0, 100, 255})
 
-_IDLE_STATES   = {"IDLE", "FINISH", "FAILED", ""}
+# States a job starts from. A print normally passes through PREPARE on its way to RUNNING. PAUSE is
+# not here: a resume is not a new job. camera/job_monitor.py uses the same set.
+_IDLE_STATES   = {"IDLE", "FINISH", "FAILED", "SLICING", "INIT", "PREPARE", ""}
 _ACTIVE_STATES = {"RUNNING", "PAUSE"}
 
 MAX_ALERTS        = 50    # max queued alerts per printer
@@ -67,7 +67,8 @@ def _job_stage_id(job: Any) -> Optional[int]:
     """The current stage code from bpm's job record (ActiveJobInfo), or None if unknown."""
     try:
         return int(getattr(job, "stage_id", None))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as exc:
+        log.debug("job stage id unknown: %s", type(exc).__name__)
         return None
 
 
@@ -121,7 +122,7 @@ class _PrinterAlertState:
         self.hms_alert_times: dict[str, float] = {}  # HMS code -> monotonic time last alerted
         self.last_verdict: Optional[str]     = None
         self.stage_alert_times: dict[int, float] = {}  # stage code -> monotonic time last alerted
-        self.last_health_time: float         = 0.0
+        self.last_health_time: float         = float("-inf")
         self.alerts: deque[dict]             = deque(maxlen=MAX_ALERTS)
         self.lock: threading.Lock            = threading.Lock()
 
@@ -132,19 +133,13 @@ class NotificationManager:
     def __init__(self) -> None:
         self._states: dict[str, _PrinterAlertState] = {}
         self._global_lock = threading.Lock()
-        self._event_loop: Optional[asyncio.AbstractEventLoop] = None
-        self._mcp_server: Any = None  # FastMCP server instance, set by wire_mcp_server()
+        self._push: Optional[Callable[[str], Any]] = None  # set by wire_push()
 
     # ── Wiring ────────────────────────────────────────────────────────────────
 
-    def wire_mcp_server(self, mcp_server: Any, loop: asyncio.AbstractEventLoop) -> None:
-        """
-        Store the FastMCP server instance and its event loop for out-of-band push.
-        Call from server._startup() after the event loop is known.
-        """
-        self._mcp_server = mcp_server
-        self._event_loop = loop
-        log.info("notifications: MCP server wired for resource push")
+    def wire_push(self, push: Callable[[str], Any]) -> None:
+        """Call `push(printer_name)` after each queued alert. It must not block."""
+        self._push = push
 
     # ── Internal helpers ──────────────────────────────────────────────────────
 
@@ -168,26 +163,13 @@ class NotificationManager:
         self._try_push(name)
 
     def _try_push(self, name: str) -> None:
-        """Fire notifications/resources/updated to any subscribed MCP clients."""
-        if self._event_loop is None or self._mcp_server is None:
+        """Tell subscribed MCP clients to re-read this printer's alerts."""
+        if self._push is None:
             return
         try:
-            from pydantic import AnyUrl  # type: ignore[import]
-            uri = AnyUrl(f"bambu://alerts/{name}")
-            underlying = self._mcp_server._mcp_server
-            if not hasattr(underlying, "_sessions") or not underlying._sessions:
-                return
-
-            async def _push() -> None:
-                for session in list(underlying._sessions.values()):
-                    try:
-                        await session.send_resource_updated(uri)
-                    except Exception as exc:
-                        log.debug("notifications: push failed: %s", exc)
-
-            asyncio.run_coroutine_threadsafe(_push(), self._event_loop)
+            self._push(name)
         except Exception as exc:
-            log.debug("notifications: _try_push error: %s", exc)
+            log.warning("notifications[%s]: push failed: %s", name, exc)
 
     # ── State check helpers ───────────────────────────────────────────────────
 
@@ -201,26 +183,15 @@ class NotificationManager:
         if prev_gs is None:
             return  # first observation — no transition to emit
 
-        # Harvest job context
         job: dict = {}
-        try:
-            from session_manager import session_manager
-            ji = session_manager.get_job_info(name)
-            if ji:
-                job = {
-                    "subtask_name": getattr(ji, "subtask_name", None),
-                    "gcode_file":   getattr(ji, "gcode_file", None),
-                    "plate_num":    getattr(ji, "plate_num", None),
-                }
-        except Exception:
-            pass
+        if active_job is not None:
+            job = {k: getattr(active_job, k, None) for k in ("subtask_name", "gcode_file", "plate_num")}
 
         if new_gs == "RUNNING" and prev_gs in _IDLE_STATES:
             self._emit(ps, name, "job_started", "high", job)
             try:
                 import job_project
-                from session_manager import session_manager
-                job_project.remember(name, session_manager.get_job(name))
+                job_project.remember(name, active_job)
             except Exception as exc:
                 log.debug("notifications: job_project.remember failed: %s", exc)
 
@@ -230,14 +201,9 @@ class NotificationManager:
                 job_project.forget(name)
             except Exception as exc:
                 log.debug("notifications: job_project.forget failed: %s", exc)
-            try:
-                from session_manager import session_manager
-                prog = session_manager.get_progress(name)
-                if prog:
-                    job["elapsed_min"] = getattr(prog, "elapsed_time", None)
-                    job["layer_num"]   = getattr(prog, "layer_num", None)
-            except Exception:
-                pass
+            if active_job is not None:
+                job["elapsed_min"] = getattr(active_job, "elapsed_minutes", None)
+                job["layer_num"]   = getattr(active_job, "current_layer", None)
             self._emit(ps, name, "job_finished", "high", job)
 
         elif new_gs == "FAILED":
@@ -304,19 +270,19 @@ class NotificationManager:
                 if e.get("severity") != "Historical"
             ]
             new_codes = frozenset(str(e.get("code") or e.get("attr") or "") for e in active)
-        except Exception:
+        except Exception as exc:
+            log.warning("HMS errors could not be checked for alerts: %s", type(exc).__name__)
             return
 
         prev_codes = ps.last_hms_codes
-        if new_codes == prev_codes:
-            return
         ps.last_hms_codes = new_codes
 
         now = time.monotonic()
-        added = {
-            c for c in new_codes - prev_codes
-            if not (c in ps.hms_alert_times and now - ps.hms_alert_times[c] < HMS_DEBOUNCE_S)
-        }  # a code flapping back in within the window was just alerted
+        in_window = {c for c, t in ps.hms_alert_times.items() if now - t < HMS_DEBOUNCE_S}
+        ps.hms_alerted -= new_codes - prev_codes - in_window  # back after the window: a new occurrence
+        # Every active code without a raised alert is a candidate on every update, so a code held back
+        # inside the window is raised at the first update after it, though the code set did not change.
+        added = new_codes - ps.hms_alerted - in_window
         if added:
             errors_payload = [
                 {
@@ -338,6 +304,7 @@ class NotificationManager:
             })
 
     def _check_health(self, ps: _PrinterAlertState, name: str) -> None:
+        """Alert when the monitor's steady verdict changes, or when a job's first one is not clean."""
         try:
             from camera import job_monitor
             result = job_monitor.get_latest_result(name)
@@ -351,13 +318,12 @@ class NotificationManager:
             if verdict == prev:
                 return
 
-            _RANK = {"clean": 0, "warning": 1, "critical": 2, "standby": -1}
-            rank_new  = _RANK.get(verdict.lower(), -1)
-            rank_prev = _RANK.get((prev or "").lower(), -1)
-
-            if rank_new < 0 or rank_prev < 0:
-                ps.last_verdict = verdict
+            _RANK = {"clean": 0, "warning": 1, "critical": 2}
+            if verdict not in _RANK:
                 return
+            if prev is None and verdict == "clean":
+                ps.last_verdict = verdict
+                return  # a job that opens clean is not news; one that opens worse is
 
             now = time.monotonic()
             if now - ps.last_health_time < HEALTH_DEBOUNCE_S:
@@ -371,12 +337,12 @@ class NotificationManager:
                 "to_verdict":   verdict,
                 "score":        result.get("anomaly_score"),
             }
-            if rank_new > rank_prev:
+            if prev is None or _RANK[verdict] > _RANK[prev]:
                 self._emit(ps, name, "health_escalated", "high",   payload)
             else:
                 self._emit(ps, name, "health_recovered", "medium", payload)
-        except Exception:
-            pass
+        except Exception as exc:
+            log.warning("notifications[%s]: health check failed: %s", name, exc)
 
     # ── Main entry point (called from session_manager.on_update) ─────────────
 
@@ -394,10 +360,18 @@ class NotificationManager:
             active_job = session_manager.get_job(name)
             ps = self._get_state(name)
             with ps.lock:
+                before = ps.last_gcode_state
                 self._check_gcode_state(ps, name, state, active_job)
                 self._check_stage(ps, name, active_job)
                 self._check_hms(ps, name, state)
-                self._check_health(ps, name)
+                now_active = ps.last_gcode_state in _ACTIVE_STATES
+                if now_active and before in _ACTIVE_STATES:
+                    self._check_health(ps, name)
+                elif now_active:
+                    # A new job. The monitor drops the last job's result on this same update, but
+                    # after this runs, so its verdict is not read until the next one.
+                    ps.last_verdict = None
+                    ps.last_health_time = float("-inf")
         except Exception as exc:
             log.debug("notifications[%s]: check_and_emit error: %s", name, exc)
 

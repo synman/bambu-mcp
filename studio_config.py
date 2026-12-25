@@ -55,6 +55,7 @@ def saved_codes(paths: list[Path] | None = None) -> dict[str, str]:
         try:
             data = _read(Path(path))
         except FileNotFoundError:
+            log.debug("saved_codes: no settings file at %s", path)
             continue
         except (OSError, ValueError) as e:
             log.warning("saved_codes: %s is unreadable: %s", path, e)

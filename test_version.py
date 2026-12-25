@@ -21,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
+import sdk  # noqa: E402
 import server  # noqa: E402
 
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
@@ -36,9 +37,13 @@ HEADERS = {"Content-Type": "application/json", "Accept": "application/json, text
 NOT_SERVING = (
     "make.py",                      # install / version-sync helper
     "gen_docs.py",                  # publishes the bpm docs site
+    "run_tests.py",                 # runs the test files
     "smoke_test.py",                # manual smoke run
     "thermal_snapshot_monitor.py",  # standalone script, imported by nothing
     "test_*.py",                    # tests
+    "log_checks.py",                # whole copy of the shared testing kit, imported by tests only
+    "log_reader.py",                # whole copy of the shared testing kit, imported by tests only
+    "log_bounds.py",                # whole copy of the shared testing kit, imported by tests only
     "calibration/*.py",             # operator calibration scripts, not imported by the daemon
     "docs/*",                       # docs and proof-of-concept scripts
     "hooks/*.py",                   # the repo-local pre-commit gate
@@ -74,15 +79,13 @@ def test_pyproject_version_equals_the_server_constant():
 
 
 def test_the_lowlevel_server_carries_the_constant():
-    assert server.mcp._mcp_server.version == server.__version__
-    options = server.mcp._mcp_server.create_initialization_options()
-    assert options.server_version == server.__version__
+    assert sdk.server_version(server.mcp) == server.__version__
 
 
 def test_initialize_over_http_reports_the_constant_not_the_sdk_version():
     from starlette.testclient import TestClient
 
-    app = server.mcp.streamable_http_app()
+    app = server._http_app("127.0.0.1", 8000)
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         response = client.post("/mcp", headers=HEADERS, json=INITIALIZE)
     assert response.status_code == 200, response.text
@@ -117,6 +120,7 @@ def test_serving_patterns_each_match_something():
     gate = _gate()
     files = _python_files()
     assert len(files) > 30, "tree walk found too little to pin anything"
+    files += [p.relative_to(ROOT).as_posix() for p in (ROOT / "skills").rglob("*.md")]
     dead = [pat for pat in gate.SERVING if not any(_match(f, pat) for f in files)]
     assert not dead, f"SERVING patterns that match no file: {dead}"
 

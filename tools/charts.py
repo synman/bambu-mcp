@@ -9,12 +9,15 @@ from __future__ import annotations
 import errno
 import hashlib
 import io
+import json
 import logging
 import os
 import re
+import threading
 import time
 import webbrowser
 from datetime import datetime
+from html import escape
 from pathlib import Path
 from typing import Optional
 
@@ -26,9 +29,10 @@ import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 import numpy as np
 
+import public_url
 from tools.url_factory import _q
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 # ── Dark colour palette ───────────────────────────────────────────────────────
 _BG      = "#0d1117"
@@ -59,6 +63,9 @@ _STATE_COLORS = {
     "PREPARE": _PURPLE,
 }
 
+# pyplot keeps one figure list for the whole process, so only one dashboard is drawn at a time.
+_DRAW = threading.Lock()
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 # Directory open_charts writes the static dashboard into: /tmp/bambu-charts-<name>.html.
@@ -67,10 +74,10 @@ _CHARTS_DIR = Path("/tmp")
 # Longest file name, in UTF-8 bytes, open_charts will ask the filesystem for (the usual limit is 255).
 _MAX_LEAF_BYTES = 200
 
-# Characters that cannot sit inside ONE file name: the path separators, control characters, and "%" itself
-# (encoded so two distinct printer names give two distinct file NAMES; the filesystem may still fold two
-# such names onto one file, e.g. APFS ignores case and Unicode normalisation).
-_UNSAFE_FILENAME_CHARS = re.compile(r"[/\\%\x00-\x1f\x7f]")
+# Characters that cannot sit inside ONE file name: the path separators, control characters, lone surrogates,
+# and "%" itself (encoded so two distinct printer names give two distinct file NAMES; the filesystem may
+# still fold two such names onto one file, e.g. APFS ignores case and Unicode normalisation).
+_UNSAFE_FILENAME_CHARS = re.compile(r"[/\\%\x00-\x1f\x7f\ud800-\udfff]")
 
 
 def _chart_file_path(name: str) -> Path | None:
@@ -85,13 +92,14 @@ def _chart_file_path(name: str) -> Path | None:
     """
     stem = "bambu-charts-" + _UNSAFE_FILENAME_CHARS.sub(lambda m: f"%{ord(m.group()):02X}", name)
     if len((stem + ".html").encode()) > _MAX_LEAF_BYTES:
-        digest = hashlib.sha256(name.encode()).hexdigest()[:12]
+        digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:12]
         room = _MAX_LEAF_BYTES - len(f"-{digest}.html")
         stem = stem.encode()[:room].decode(errors="ignore") + "-" + digest
     out = _CHARTS_DIR / (stem + ".html")
     try:
         return out if out.resolve().parent == _CHARTS_DIR.resolve() else None
-    except (OSError, RuntimeError):  # unresolvable target (e.g. a symlink loop)
+    except (OSError, RuntimeError) as exc:  # unresolvable target (e.g. a symlink loop)
+        log.warning("chart file path could not be resolved: %s", type(exc).__name__)
         return None
 
 
@@ -157,8 +165,8 @@ def _draw_events(ax, events: list, dt_range=None) -> None:
             ax.text(dt, 1.01, ev["label"], transform=ax.get_xaxis_transform(),
                     fontsize=4.5, color=_MUTED, rotation=45, va="bottom",
                     ha="left", clip_on=True)
-        except Exception:
-            pass
+        except Exception as exc:
+            log.debug("chart event marker not drawn: %s", type(exc).__name__)
 
 
 # ── Panel renderers ───────────────────────────────────────────────────────────
@@ -396,7 +404,8 @@ def _row_calibration() -> str:
 
     try:
         from camera.coord_transform import SHELL, SYNBOT, OFFSETS
-    except ImportError:
+    except ImportError as exc:
+        log.debug("camera calibration data not importable: %s", type(exc).__name__)
         _no_data(ax, "Calibration data not available")
         return _svg(fig)
 
@@ -452,7 +461,8 @@ def _spool_rgb(color) -> tuple:
     """Bar colour for a get_spool_info ``color``: a CSS3 name or "#RRGGBBAA"; grey when unparseable."""
     try:
         return mcolors.to_rgb(color)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError) as exc:
+        log.debug("spool color not parsed; using grey: %s", type(exc).__name__)
         return (0.27, 0.27, 0.27)
 
 
@@ -495,6 +505,19 @@ def _row_ams(printer_name: str) -> str:
 
 
 # ── Main tool ─────────────────────────────────────────────────────────────────
+
+def _draw_rows(name, series_data, is_h2d, events, health_history, factors, durations) -> list[str]:
+    """The six dashboard rows as SVG, drawn under the pyplot lock."""
+    with _DRAW:
+        return [
+            _row_temps(series_data, is_h2d, events),
+            _row_fans(series_data, events),
+            _row_health(health_history),
+            _row_analysis(factors, durations),
+            _row_calibration(),
+            _row_ams(name),
+        ]
+
 
 def open_charts(name: str) -> dict:
     """Generate and open a responsive telemetry dashboard for the named printer.
@@ -599,8 +622,8 @@ def open_charts(name: str) -> dict:
 
     # Always render the static file so output_path is stable across restarts.
     html = render_charts_html(name)
-    if html.startswith("<html><body style"):
-        return {"error": "not_connected"}
+    if isinstance(html, dict):
+        return html
     out = _chart_file_path(name)
     if out is None:
         return {"error": "unsafe_output_path",
@@ -608,7 +631,7 @@ def open_charts(name: str) -> dict:
                           f"(a symlink at the target path?); nothing was written"}
     try:
         fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:  # a lone surrogate prints as "?"
             fh.write(html)
     except OSError as e:
         if e.errno == errno.ELOOP or out.is_symlink():   # O_NOFOLLOW refused a symlink planted after the check
@@ -623,16 +646,21 @@ def open_charts(name: str) -> dict:
         from tools.system import get_server_info
         info = get_server_info()
         api_port = info.get("api_port", 0)
-    except Exception:
+    except Exception as exc:
+        log.debug("server info unavailable; using the static chart file: %s", type(exc).__name__)
         api_port = 0
 
-    url = f"http://localhost:{api_port}/api/charts?printer={_q(name)}" if api_port else out.as_uri()
+    url = f"{public_url.base(api_port)}/api/charts?printer={_q(name)}" if api_port else out.as_uri()
+
+    if not public_url.has_desktop():
+        return {"output_path": str(out), "opened": False, "url": url}
 
     # Reuse an existing browser tab rather than opening a new one each time.
     try:
         from tools.camera import _focus_existing_tab
         focused = _focus_existing_tab(url)
-    except Exception:
+    except Exception as exc:
+        log.debug("could not focus an existing chart tab: %s", type(exc).__name__)
         focused = False
 
     if focused:
@@ -642,7 +670,7 @@ def open_charts(name: str) -> dict:
         opened = webbrowser.open(url)
         log.info("open_charts: opened new tab %s opened=%s", url, opened)
 
-    return {"output_path": str(out), "opened": opened}
+    return {"output_path": str(out), "opened": opened, "url": url}
 
 
 def _assemble_html(name: str, svgs: list, section_titles: list) -> str:
@@ -656,13 +684,14 @@ def _assemble_html(name: str, svgs: list, section_titles: list) -> str:
     </section>"""
 
     ts_str = time.strftime("%Y-%m-%d %H:%M:%S")
+    js_name = json.dumps(name).replace("<", "\\u003c")
 
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Bambu MCP — {name} Dashboard</title>
+<title>Bambu MCP — {escape(name)} Dashboard</title>
 <style>
 *{{box-sizing:border-box;margin:0;padding:0}}
 body{{background:#0d1117;color:#c9d1d9;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:14px;line-height:1.5;padding:16px 20px}}
@@ -677,12 +706,12 @@ h2{{color:#f0f6fc;font-size:0.82rem;padding:9px 14px;background:#1c2128;border-b
 </style>
 </head>
 <body>
-<h1>&#x1F4CA; {name} — Telemetry Dashboard</h1>
+<h1>&#x1F4CA; {escape(name)} — Telemetry Dashboard</h1>
 <div class="sub"><span class="status" id="dot"></span><span id="ts">Generated {ts_str}</span> &nbsp;·&nbsp; live refresh every 30 s</div>
 {sections_html}
 <script>
 (function(){{
-  var printer = (new URLSearchParams(location.search).get('printer')) || {repr(name)};
+  var printer = (new URLSearchParams(location.search).get('printer')) || {js_name};
   function refresh(){{
     fetch('/api/charts_panels?printer=' + encodeURIComponent(printer))
       .then(function(r){{ return r.json(); }})
@@ -706,7 +735,7 @@ h2{{color:#f0f6fc;font-size:0.82rem;padding:9px 14px;background:#1c2128;border-b
 </html>"""
 
 
-def render_charts_html(name: str) -> str:
+def render_charts_html(name: str) -> str | dict:
     """Render and return the full telemetry dashboard HTML for a printer as a string.
 
     WHEN to use: you need the dashboard page markup itself (this is what the ``/api/charts``
@@ -729,11 +758,9 @@ def render_charts_html(name: str) -> str:
         hundred KB is typical, estimated rather than measured), so it suits the
         ``/api/charts`` HTTP route or a human-facing consumer; an agent should call
         ``open_charts`` or ``get_monitoring_series`` instead of pulling it into context.
-        This tool never returns a dict: when no telemetry collector exists for the printer
-        (the printer was not configured when the server started) it returns a short HTML
-        error page
-        (``<html><body style=...><h2>Printer '<name>' not connected</h2></body></html>``)
-        instead. It writes no file and opens no browser.
+        When no telemetry collector exists for the printer (the printer was not configured when the
+        server started) it returns ``{"error": "not_connected"}``.
+        It writes no file and opens no browser.
 
     Notes:
         History windows, reset behavior and health-data timing are the same as described in
@@ -744,7 +771,7 @@ def render_charts_html(name: str) -> str:
 
     raw_data = data_collector.get_all_data(name)
     if raw_data is None:
-        return f"<html><body style='background:#0d1117;color:#ff7b72;font-family:sans-serif;padding:40px'><h2>Printer '{name}' not connected</h2></body></html>"
+        return {"error": "not_connected"}
 
     series_data = raw_data.get("collections") or raw_data
     health_history = _jm.get_health_history(name)
@@ -760,14 +787,7 @@ def render_charts_html(name: str) -> str:
         "Temperature History", "Fan Speeds", "Anomaly &amp; Health",
         "Failure Analysis", "Camera Calibration", "AMS Filament",
     ]
-    svgs = [
-        _row_temps(series_data, is_h2d, events),
-        _row_fans(series_data, events),
-        _row_health(health_history),
-        _row_analysis(factors, durations),
-        _row_calibration(),
-        _row_ams(name),
-    ]
+    svgs = _draw_rows(name, series_data, is_h2d, events, health_history, factors, durations)
     return _assemble_html(name, svgs, section_titles)
 
 
@@ -821,12 +841,5 @@ def render_charts_panels(name: str) -> dict:
     tool_1_data = series_data.get("tool_1", {}).get("data", [])
     is_h2d = any(p.get("v", 0) != 0 for p in tool_1_data)
 
-    panels = [
-        _row_temps(series_data, is_h2d, events),
-        _row_fans(series_data, events),
-        _row_health(health_history),
-        _row_analysis(factors, durations),
-        _row_calibration(),
-        _row_ams(name),
-    ]
+    panels = _draw_rows(name, series_data, is_h2d, events, health_history, factors, durations)
     return {"panels": panels, "ts": time.strftime("%Y-%m-%d %H:%M:%S")}

@@ -4,9 +4,9 @@ Reference for the Bambu Lab **LAN file tunnel** on TCP port 6000 (H2 series, P2S
 answers, and what fails. It is the only LAN route to the printer's internal (eMMC) model cache and the only way to read one member of a 3MF without downloading it. **The reference client is read-only** — it never uploads,
 deletes, or changes printer state. The tested write helpers under Writes are separate and need the operator's explicit permission each time.
 
-- **Scope / owner:** `bambu-mcp` docs (agent-managed). Applies to the ecosystem (`bpm`, `the web app`, `bambu-mcp`); none of them has a `:6000` client today.
-- **Not covered:** the A1/P1 MJPEG camera (also port 6000, different protocol) — see the protocol topic of your knowledge store.
-- **Depth lives in a knowledge store.** This page is the operator/agent how-to. Facts, evidence tiers and correction history are in the `bambu-tcp-6000-protocol`, `bambu-tcp-6000-command-reference`, `bambu-h2d-internal-storage-emmc-model-cache` and `bambu-mqtt-storage-capability-fields` topics, if you keep one.
+- **Scope / owner:** `bambu-mcp` docs (agent-managed). Applies to the ecosystem (`bpm`, `the web app`, `bambu-mcp`). `bpm` has a small read-only client, `bpm.filetunnel.FileTunnel`, that reads one member of the current or last job's project (`mem:/16`) and nothing else. The web app and `bambu-mcp` have no client of their own: they go through `bpm`.
+- **Not covered:** the A1/P1 MJPEG camera (also port 6000, different protocol): see `skills/raw-commands/references/file-tunnel.md`.
+- **Command reference, internal storage and the capability bits** are in `skills/raw-commands/references/file-tunnel.md`, which the server also serves to agents.
 
 ## What works on an H2D (fw 01.03.00.00, measured 2026-09-19)
 
@@ -14,7 +14,7 @@ deletes, or changes printer state. The tested write helpers under Writes are sep
 |---|---|---|
 | List and page | yes | yes (flat, `history/` plus `bbl/`) |
 | Download a file | yes | **no** (`result 2`) |
-| Read one member of a 3MF | yes, but a member over roughly 250 to 450 KB uncompressed (typically the gcode) returns `result 14` | **no** (`result 2`) |
+| Read one member of a 3MF | yes, up to a size limit: a member of 243,560 bytes read back whole and every member of 259,145 bytes or more returned `result 14`, counted by uncompressed size (the gcode is typically over it) | **no** (`result 2`) |
 | Upload | yes (`storage:"udisk"`) | yes (`storage:"emmc"`), but evicts the oldest of 8 history jobs |
 | Overwrite | yes | not tested |
 | Delete | yes, full path | **no** (reports success, removes nothing) |
@@ -38,9 +38,11 @@ Read these from the printer's MQTT `push_status` (hex strings, bits counted from
 | `fun` | 28 | internal timelapse storage | 0 |
 | `fun` | 49 | part skip, the feature that fetches `mem:/16` | 1 |
 
-No live field says what the tunnel will serve, so bit 31 only proves it exists. Watch `fun2` bit 17 after every firmware upgrade and re-run the Verification block when it changes. bpm reads `fun` today but decodes none of these bits. Detail: the `bambu-mqtt-storage-capability-fields` topic of a knowledge store.
+No live field says what the tunnel will serve, so bit 31 only proves it exists. Watch `fun2` bit 17 after every firmware upgrade and re-run the Verification block when it changes. bpm reads `fun` today but decodes none of these bits. Detail: `skills/raw-commands/references/file-tunnel.md`.
 
 ## When to use it
+
+The calls below belong to the reference client on this page. The server has no tool for the tunnel.
 
 | You want to | Use |
 |---|---|
@@ -292,7 +294,7 @@ def delete_usb(t, name):
 | login rejected or no reply after the first frame (the client does not check the two acks, and how a bad access code surfaces is not characterized) | wrong login layout: the 64-byte auth used by the A1/P1 camera is a different protocol | use the 16-byte login above |
 | `result 2` on `FILE_DOWNLOAD` / `SUB_FILE` | path is not under `/media/usb0` (validated, even for non-existent files) | expected for the eMMC cache on H2D fw 01.03; nothing to retry |
 | `result 15` on `FILE_DOWNLOAD` | path is under `/media/usb0` but the file is missing; or you used the `{file:<name>}` form, which resolves under `/media/usb0/timelapse/` | check the path against a fresh `list_files()` |
-| `result 14` on `SUB_FILE` | no such member, a bare path with no `#member`, or the member is too large (gcode members from 453 KB up all failed, 243 KB worked) | check the name against the zip's member list; for large members download the file instead |
+| `result 14` on `SUB_FILE` | no such member, a bare path with no `#member`, or the member is too large (every member of 259,145 bytes or more failed, 243,560 bytes worked, by uncompressed size) | check the name against the zip's member list; for large members download the file instead |
 | `result 16` on `LIST_INFO` | `type` not one of `model`/`timelapse`/`video` | fix `type` |
 | `result 18` on ability | `api_version` > 3 | send ≤ 3 |
 | a job you just sent is not listed | you listed the wrong `storage`, or the cache evicted it (the `history/` area is an 8-file FIFO, so the ninth job pushes out the oldest) | list `internal` again |
@@ -305,6 +307,8 @@ def delete_usb(t, name):
 Stop and report to the operator (do not retry loops) if login is refused repeatedly: repeated failed authentication can lock the printer's services.
 
 ## Verification
+
+Offline first: `.venv/bin/python3 test_file_tunnel.py` takes the client and the write helpers out of this page and runs them against a fake printer on loopback, with `bpm`'s `FileTunnel` beside them. It reads the first Python block under `## Reference client` and under `## Writes`, so keep both headings and blocks in place. It proves the client against the rules written on this page, not against a printer.
 
 Run against a real printer before trusting a change to this page or the client. Read-only: `LIST_INFO`, one `SUB_FILE`, one small `FILE_DOWNLOAD`, and one download that is expected to be refused. Needs a USB stick holding at least one model under 300 KB, at least one internal file, and a printer that has run a job since boot.
 

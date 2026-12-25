@@ -8,18 +8,21 @@
 ## Build / Validate
 
 - Per-file: `python -m py_compile <file>.py`
-- Tests: each `test_*.py` runs directly, `.venv/bin/python3 <file>`, no pytest needed. Smoke test: `.venv/bin/python3 smoke_test.py`
-- Published docs: after any tool, docstring, route or `docs/site/overview.md` change, run `.venv/bin/python3 gen_docs.py [OUT_DIR]` (default: the `BAMBU_MCP_DOCS_OUT` setting, else `docs/site/generated`). It also refreshes the README Tools block. `.venv/bin/python3 test_gen_docs.py` checks the generator.
+- Tests: `.venv/bin/python3 run_tests.py` runs every `test_*.py`, several files at once, with a limit of 120 s per test and one pass and fail line at the end. Name files to run only those, `-v` shows the time of each test. Each file also runs directly, `.venv/bin/python3 <file>`, no pytest needed. Smoke test: `.venv/bin/python3 smoke_test.py`
+- Published docs: after any tool, docstring, route or `docs/site/overview.md` change, run `.venv/bin/python3 gen_docs.py ../bambu-printer-manager/docs/bambu-mcp`, the pages the site is built from, and stage them there (with no path it writes to the `BAMBU_MCP_DOCS_OUT` setting, else `docs/site/generated`). `test_gen_docs.py` fails while that copy differs from the code. It also refreshes the README Tools block. `.venv/bin/python3 test_gen_docs.py` checks the generator.
 - Daemon administration (supervision, restart, log levels, debug logging): `docs/operators-guide.md`. Do NOT rely on `bambu-mcp-daemon.sh restart` for env changes.
 
 ## Architecture
 
-- 104 MCP tools, 87 HTTP routes (via `gen_docs.py`), 1 system prompt. Domain knowledge is not served by this MCP.
+- 118 MCP tools, 89 HTTP routes (via `gen_docs.py`), 1 system prompt
+- Domain knowledge lives in `skills/<name>/SKILL.md`, served over the MCP Skills extension and by `get_skill`. Tool docstrings point there and never to an outside store. Each fact a skill states is pinned by its `test_skill_<name>.py`, so change the code, the skill and the test together
+- Errors: every tool failure reaches the client as `{"error": "<reason>"}`, the same in the reply's text and in its structured half. Tools are registered through `sdk.add_tool()`, which wraps `sdk.published()`, so a tool may return an `"Error: ..."` text or raise. A call with missing or wrong-typed arguments is refused by the SDK before the tool runs, in the SDK's own shape
+- Calibration photos: `photo/` grades and scores any camera's photo. It holds no device code. Limits live in `photo/standard.py` only. `photo/stops.py` reads a sliced file for the `print-flaw-tune` skill and `photo/temp_tower.py` reads and ranks a tower for the `temperature-tower` skill, and `photo/tower_build.py` plans, sets and ramps calibration tower files and builds the flow rate test tiles; each keeps its own limits
 - All printer ops route through the bambu-printer-manager library via `session_manager.get_printer(name)`
 - The library is considered stable — do not modify it to solve MCP-layer problems
 - No tool may open its own direct FTPS/MQTT/socket/HTTP connection (camera streaming excepted; LAN discovery goes through `lan_discovery.py`, which listens for SSDP and reads the TLS certificate on TCP 8883 because bpm's `BambuDiscovery` cannot share UDP 2021 with Bambu Studio and hides a failed bind)
 - Access codes stay out of MCP requests and responses where they can: `add_printer` with no `access_code` takes it from the slicer's saved settings (`studio_config.py`) or from a window on the server's own screen (`local_prompt.py`)
-- REST API server, camera stream servers and their relay children draw ports from a shared `PortPool` (default 49152-49251)
+- REST API server, camera stream servers and their relay children draw ports from a shared `PortPool` (default 49152-49351)
 - Port discovery: `get_server_info()` MCP tool or `GET /api/server_info` — never hardcode ports
 - Camera subsystem: `camera/mse_relay.py` runs bambu-mse-stream (vendored at a pinned commit as `camera/mse_relay_server.py`) as one child per streaming printer; `camera/mjpeg_server.py` serves the HUD page and proxies the relay's fMP4. RTSPS (H2D/X1) + TCP-TLS (A1/P1) single-frame clients remain for snapshots with no stream running; anomaly detection
 - Secrets: `~/.bambu-mcp/secrets.enc` (AES-256-GCM)
@@ -30,7 +33,9 @@
 
 Everything environment-specific is read from the process environment, never from source:
 `BAMBU_MCP_PORT` (daemon port, default 25099), `BAMBU_PORT_POOL_START` / `BAMBU_PORT_POOL_END`,
-`BAMBU_API_PORT`, `BAMBU_API_PRINTER`, `BAMBU_MCP_FTPS_TIMEOUT`, `MAX_MCP_OUTPUT_TOKENS`,
+`BAMBU_API_PORT`, `BAMBU_API_PRINTER`, `BAMBU_MCP_HOST` (listen address, default loopback),
+`BAMBU_MCP_ADMIN_TOKEN_SHA256`, `BAMBU_MCP_PUBLIC_HOST`, `BAMBU_MCP_ALLOWED_HOSTS`, `BAMBU_MCP_OPEN_BROWSER`,
+`BAMBU_MCP_LOG_FILE`, `BAMBU_MCP_LOG_LEVEL`, `BAMBU_MCP_LOG_SWITCH`, `BAMBU_MCP_LOG_MAX_BYTES`, `BAMBU_MCP_LOG_KEEP`, `BAMBU_MCP_LOG_MAX_DAYS`, `BAMBU_MCP_UPLOADS_DIR`, `BAMBU_MCP_SECRETS_KEY_FILE`, `BAMBU_MCP_FTPS_TIMEOUT`, `MAX_MCP_OUTPUT_TOKENS`,
 `BAMBU_MCP_RULES_GLOBAL` / `_PRINTER_APP` / `_PRINTER_MANAGER` / `_BAMBU_MCP` (files served as
 `bambu://rules/*`, unset means not configured), `BAMBU_MCP_REDACT_HOST_PATTERN` (extra hostname
 regex to redact), `BAMBU_MCP_DOCS_OUT`, `BAMBU_THERMAL_OUT`. A daemon gets them from its service

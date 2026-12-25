@@ -28,13 +28,15 @@ import threading
 import time
 from datetime import datetime, timezone
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("bambu_mcp." + __name__)
 
 from session_manager import session_manager
 from camera import mse_relay
 from camera.mjpeg_server import mjpeg_server
+import public_url
 from camera.protocol import get_protocol, get_rtsps_url
 from camera.status_helpers import build_active_filament
+from tools.state import _active_hms
 from tools.url_factory import _q
 
 def _no_printer(name: str) -> dict:
@@ -58,11 +60,9 @@ def _build_status(name: str) -> dict:
             nozzles = [{"id": 0, "temp": round(state.active_nozzle_temp, 1),
                         "target": state.active_nozzle_temp_target}]
         climate = state.climate
-        has_device_error = any(e.get("type") == "device_error" for e in (state.hms_errors or []))
         active_error_list = [
             {"code": e.get("code", ""), "msg": e.get("msg", ""), "url": e.get("url", "")}
-            for e in (state.hms_errors or [])
-            if e.get("type") == "device_hms" and has_device_error
+            for e in _active_hms(state.hms_errors or [])
         ]
         active_errors = len(active_error_list)
 
@@ -202,7 +202,7 @@ def _start_relay(name: str, printer) -> mse_relay.RelayProcess:
     return relay
 
 
-# Resolution string → (width, height); "native" means passthrough (no resize).
+# Resolution string → the box a frame is shrunk to fit; "native" means passthrough (no resize).
 _RESOLUTION_MAP: dict[str, tuple[int, int] | None] = {
     "native": None,
     "1080p":  (1920, 1080),
@@ -214,7 +214,9 @@ _RESOLUTION_MAP: dict[str, tuple[int, int] | None] = {
 
 
 def _resize_camera_frame(frame_bytes: bytes, resolution: str, quality_int: int) -> bytes:
-    """Resize and re-encode a JPEG camera frame.
+    """Shrink a JPEG camera frame to fit the resolution's box, keeping its shape, and re-encode it.
+
+    A frame already smaller than the box keeps its size.
 
     Used by get_snapshot. Returns the original bytes unchanged when resolution is
     "native" and quality_int is 85.
@@ -226,7 +228,7 @@ def _resize_camera_frame(frame_bytes: bytes, resolution: str, quality_int: int) 
     import io
     img = Image.open(io.BytesIO(frame_bytes))
     if dims is not None:
-        img = img.resize(dims, Image.LANCZOS)
+        img.thumbnail(dims, Image.LANCZOS)
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=quality_int)
     return buf.getvalue()
@@ -239,7 +241,7 @@ def get_snapshot(name: str, resolution: str = "native", quality: int = 85, inclu
     Captures one JPEG frame and returns it as a base64-encoded data URI suitable for
     direct display. Does not start or stop a background streaming server.
 
-    resolution controls image dimensions (resizes before JPEG encoding):
+    resolution names a box the frame is shrunk to fit, keeping its shape (never enlarged):
       "native" — original camera resolution (varies by model; may be 1920×1080 or larger)
       "1080p"  — 1920×1080
       "720p"   — 1280×720
@@ -357,6 +359,7 @@ def get_stream_url(name: str) -> dict:
     Returns:
         ``{"protocol": "rtsps" | "tcp_tls" | "none", "rtsps_url": str | None, "local_mjpeg_url": str | None, "streaming": bool}``.
         ``rtsps_url`` is set only for RTSPS printers (X1/H2D) with the password redacted (``rtsps://user:****@host``), otherwise null; ``local_mjpeg_url`` is the local stream page's URL (the key keeps its MJPEG-era name), null when no stream server is running; ``streaming`` is True when one is.
+        The password in ``rtsps_url`` is masked; the caller supplies the access code.
         Errors are dicts: ``{"error": "Printer '<name>' not connected"}`` when the printer is not registered, or ``{"error": "not_connected", "detail": "Printer hostname is not set"}`` when it has no hostname.
     """
     log.debug("get_stream_url: called for %s", name)
@@ -380,7 +383,7 @@ def start_stream(name: str, port: int | None = None) -> dict:
 
     WHEN to use: to make the live camera feed available at a local URL without opening a browser (for example to hand the URL to the user or another tool). To watch the feed in a browser use ``view_stream`` instead.
 
-    Side effects: starts a local HTTP stream server on a port from the shared ephemeral pool (49152-49351 by default; 200 ports, overridable with ``BAMBU_PORT_POOL_START`` / ``BAMBU_PORT_POOL_END``). The server listens on ALL network interfaces, not loopback only, and has NO authentication: anyone on the network who can reach the port can view the live camera feed and the printer's job name, temperatures, fan speeds and HMS errors until ``stop_stream`` is called. The returned URL says ``localhost`` for convenience only. The tool also starts the bambu-mse-stream camera relay (``camera/mse_relay.py``) as a child process on a second pool port, bound to 127.0.0.1 only, and waits up to 5 s for it to listen; a relay that does not start fails the call with ``stream_failed``. The relay holds one camera session to the printer (RTSPS or TCP-TLS), reconnecting every 2 s while the printer is away, and serves the page's video, ``/stats`` and the ``/snapshot`` frame that ``get_snapshot`` and the job monitor reuse. Auto-stop applies to RTSPS printers ONLY: it fires 10 s after the last ``/stream.mp4`` viewer disconnects and never arms if no viewer ever attached. TCP-TLS streams run until ``stop_stream``. ``start_stream`` itself only creates ``~/.bambu-mcp`` and pre-loads any plate images already on disk; while a browser has the HUD page open, its plate panels poll ``/thumbnail`` and ``/layout``, which resolve the running job's project info (this may download the .3mf over FTPS) and write ``plate_thumb_{name}.png``, ``plate_layout_{name}.png`` and ``active_project_{name}.json`` under ``~/.bambu-mcp``, deleting the two PNGs when a different job is detected. If a stream is already running for this printer nothing is changed and the existing URL is returned.
+    Side effects: starts a local HTTP stream server on a port from the shared ephemeral pool (49152-49351 by default; 200 ports, overridable with ``BAMBU_PORT_POOL_START`` / ``BAMBU_PORT_POOL_END``). The server listens on ALL network interfaces, not loopback only, and has NO authentication: anyone on the network who can reach the port can view the live camera feed and the printer's job name, temperatures, fan speeds and HMS errors until ``stop_stream`` is called. The returned URL says ``localhost`` for convenience only. The tool also starts the bambu-mse-stream camera relay (``camera/mse_relay.py``) as a child process on a second pool port, bound to 127.0.0.1 only, and waits up to 20 s for it to listen; a relay that does not start fails the call with ``stream_failed``. The relay holds one camera session to the printer (RTSPS or TCP-TLS), reconnecting every 2 s while the printer is away, and serves the page's video, ``/stats`` and the ``/snapshot`` frame that ``get_snapshot`` and the job monitor reuse. Auto-stop applies to RTSPS printers ONLY: it fires 10 s after the last ``/stream.mp4`` viewer disconnects and never arms if no viewer ever attached. TCP-TLS streams run until ``stop_stream``. ``start_stream`` itself only creates ``~/.bambu-mcp`` and pre-loads any plate images already on disk; while a browser has the HUD page open, its plate panels poll ``/thumbnail`` and ``/layout``, which resolve the running job's project info (this may download the .3mf over FTPS) and write ``plate_thumb_{name}.png``, ``plate_layout_{name}.png`` and ``active_project_{name}.json`` under ``~/.bambu-mcp``, deleting the two PNGs when a different job is detected. If a stream is already running for this printer nothing is changed and the existing URL is returned.
 
     Sibling disambiguation: ``start_stream`` only starts the server; ``view_stream`` starts it (if needed) and also opens it in the browser; ``stop_stream`` shuts it down; ``get_stream_url`` reports whether it is running without starting it.
 
@@ -463,11 +466,13 @@ def start_stream(name: str, port: int | None = None) -> dict:
             try:
                 t = _thumb_path.read_bytes()  if _thumb_path.exists()  else None
                 l = _layout_path.read_bytes() if _layout_path.exists() else None
-            except Exception:
+            except Exception as exc:
+                log.debug("cached plate images unreadable: %s", type(exc).__name__)
                 return None, None, None
             try:
                 k = tuple(_json.loads(_key_path.read_text()))
-            except Exception:
+            except Exception as exc:
+                log.debug("cached plate key unreadable: %s", type(exc).__name__)
                 k = ("", 0)
             return t, l, k
 
@@ -546,8 +551,8 @@ def start_stream(name: str, port: int | None = None) -> dict:
                     if _thumb_path.exists():  _thumb_path.unlink()
                     if _layout_path.exists(): _layout_path.unlink()
                     if _key_path.exists():    _key_path.unlink()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    log.debug("old plate images not removed: %s", type(exc).__name__)
                 _img_cache["thumbnail"] = None
                 _img_cache["layout"]    = None
 
@@ -668,7 +673,7 @@ def analyze_active_job(
         categories: List of category letters selecting which image assets are returned (case-insensitive); default None means ["X"], the composite only. Pass several letters to include more. See Notes for the categories and their sizes.
 
     Returns:
-        On success a dict of scalar fields: ``verdict``, ``stable_verdict``, ``success_probability``, ``decision_confidence``, ``factor_contributions``, ``anomaly_score``, ``hot_pct``, ``strand_score``, ``diff_score`` (null with no live reference, and during stages where the diff signal is suppressed), ``reference_age_s`` (null without a reference), ``quality``, ``layer``, ``total_layers``, ``progress_pct`` and ``timestamp``, plus one data URI per requested category: X adds ``job_state_composite_jpg`` (JPEG); P adds ``project_thumbnail_png`` and ``project_layout_png``; C adds ``raw_png`` and ``diff_png``; D adds ``air_zone_png``, ``mask_png``, ``annotated_png``, ``heat_png``, ``edge_png`` and ``factors_radar_png``; H adds ``health_panel_png``. Asset values are null when that image was not produced. ``stable_verdict`` is NOT computed by this tool and is always "clean", even when ``verdict`` is warning or critical; use ``verdict``. ``decision_confidence`` is computed against a single-sample confidence window and a fixed "clean" stability modifier, so it is not comparable to the background monitor's value for the same frame. ``decision_confidence`` is null if its own computation raises, and it loses its 0.25 camera-data weight while the job is in a preparation or maintenance stage (bed leveling, preheating, filament change, calibration, a pause: any stage ``get_job_info`` names in ``stage_id``), although the frame is still analyzed. ``success_probability`` and ``factor_contributions`` are always set on success.
+        On success a dict of scalar fields: ``verdict``, ``stable_verdict``, ``success_probability``, ``decision_confidence``, ``factor_contributions``, ``anomaly_score``, ``hot_pct``, ``strand_score``, ``diff_score`` (null with no live reference, and during stages where the diff signal is suppressed), ``reference_age_s`` (null without a reference), ``quality``, ``layer``, ``total_layers``, ``progress_pct`` and ``timestamp``, plus one data URI per requested category: X adds ``job_state_composite_jpg`` (JPEG); P adds ``project_thumbnail_png`` and ``project_layout_png``; C adds ``raw_png`` and ``diff_png``; D adds ``air_zone_png``, ``mask_png``, ``annotated_png``, ``heat_png``, ``edge_png`` and ``factors_radar_png``; H adds ``health_panel_png``. Asset values are null when that image was not produced. ``stable_verdict`` is always null: one frame cannot be steady. The monitor's is in ``open_job_state``. ``decision_confidence`` is computed for a single sample, and ``success_probability`` takes no credit for a steady clean run, so neither equals the background monitor's value for the same frame. ``decision_confidence`` is null if its own computation raises, and it loses its 0.25 camera-data weight while the job is in a preparation or maintenance stage (bed leveling, preheating, filament change, calibration, a pause: any stage ``get_job_info`` names in ``stage_id``), although the frame is still analyzed. ``success_probability`` and ``factor_contributions`` are always set on success.
         Errors are dicts: ``{"error": "Printer '<name>' not connected"}`` or ``{"error": "not_connected", "detail": "Printer hostname is not set"}`` from the printer lookup; ``{"error": "no_camera", "detail": "This printer model does not have a camera"}``; ``{"error": "not_connected"}`` when the printer has no MQTT state; ``{"error": "stream_failed", "detail": str}`` when the frame capture fails; ``{"error": "analysis_failed", "detail": str}`` when the analyzer raises, or when the failure-probability computation raises (``detail`` then begins "failure probability computation failed"). This tool does not check gcode_state itself and never returns ``no_active_job``.
 
     Notes:
@@ -784,11 +789,9 @@ def analyze_active_job(
     climate = state.climate if state else None
 
     # Collect HMS errors
-    has_device_error = any(e.get("type") == "device_error" for e in (state.hms_errors or []))
     hms_errors = [
         {"code": e.get("code", ""), "msg": e.get("msg", ""), "is_critical": True}
-        for e in (state.hms_errors or [])
-        if e.get("type") == "device_hms" and has_device_error
+        for e in _active_hms(state.hms_errors or [])
     ]
 
     # Detector settings
@@ -813,7 +816,8 @@ def analyze_active_job(
     try:
         from bpm.bambutools import getPrinterSeriesByModel
         _series = getPrinterSeriesByModel(_model).name if _model else "UNKNOWN"
-    except Exception:
+    except Exception as exc:
+        log.debug("printer series unknown: %s", type(exc).__name__)
         _series = "UNKNOWN"
     _active_nozzle = getattr(state, "active_nozzle", None) if state else None
     _speed_raw = getattr(_printer_obj, "speed_level", 0) if _printer_obj else 0
@@ -892,7 +896,7 @@ def analyze_active_job(
     try:
         _fp, _factors = compute_failure_probability(
             report.score, report.thresh_warn, report.thresh_crit,
-            printer_context, stable_verdict=report.stable_verdict or "clean",
+            printer_context, stable_verdict=None,
         )
         _success_prob: float = round(1.0 - _fp, 4)
     except Exception as e:
@@ -922,12 +926,13 @@ def analyze_active_job(
             q = {"preview": 70, "standard": 78, "full": 85}.get(report.quality, 78)
             img.save(buf, format="JPEG", quality=q, optimize=True)
             return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-        except Exception:
+        except Exception as exc:
+            log.debug("JPEG conversion failed; sending PNG: %s", type(exc).__name__)
             return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
 
     result = {
         "verdict":               report.verdict,
-        "stable_verdict":        report.stable_verdict,
+        "stable_verdict":        None,  # one frame cannot be steady; open_job_state has the monitor's
         "success_probability":   _success_prob,
         "decision_confidence":   _decision_conf,
         "factor_contributions":  _factors,
@@ -983,6 +988,8 @@ def open_job_state(name: str) -> dict:
 
         The cached result persists after a print ends and is cleared only when a new job starts, so the images opened may belong to the PREVIOUS job; check the returned ``timestamp``.
 
+        A server with no desktop opens nothing: ``opened`` is 0 and ``urls`` holds a link to each image. Give those to the human.
+
         Images opened (only those actually carried by the latest result are written and opened):
           - composite  : full 3-panel diagnostic view (camera + overlays + health strip)
           - annotated  : camera frame with anomaly detection markup
@@ -993,7 +1000,6 @@ def open_job_state(name: str) -> dict:
     """
     import base64
     import subprocess
-    import webbrowser
 
     log.debug("open_job_state: called for %s", name)
     from camera import job_monitor
@@ -1027,11 +1033,14 @@ def open_job_state(name: str) -> dict:
         return {"error": "no_images", "detail": "Monitor result contains no image assets"}
 
     # Open composite first (primary view), then remaining assets
-    for path in opened_paths:
-        subprocess.Popen(["open", path])
+    desktop = public_url.has_desktop()
+    if desktop:
+        for path in opened_paths:
+            subprocess.Popen(["open", path])
 
     return {
-        "opened": len(opened_paths),
+        "opened": len(opened_paths) if desktop else 0,
+        "urls": [public_url.generated_url(path) for path in opened_paths],
         "composite_path": composite_path,
         "paths": opened_paths,
         "verdict": result.get("verdict"),
@@ -1094,7 +1103,8 @@ return false
             capture_output=True, text=True, timeout=3,
         )
         return result.stdout.strip() == "true"
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        log.debug("could not focus an existing browser tab: %s", type(exc).__name__)
         return False
 
 
@@ -1111,7 +1121,7 @@ def view_stream(name: str) -> dict:
         name: Printer name (as returned by ``get_configured_printers``).
 
     Returns:
-        On success ``{"url": str, "port": int, "protocol": "rtsps" | "tcp_tls", "opened": bool, "overlay_active": True}``. ``url`` is the stream root (``http://localhost:{port}/``); ``port`` is the server port; ``opened`` is True if a browser tab was focused or the browser was launched successfully; ``overlay_active`` is always True and confirms the HUD and image panels are active.
+        On success ``{"url": str, "port": int, "protocol": "rtsps" | "tcp_tls", "opened": bool, "overlay_active": True}``. ``url`` is the stream root (``http://localhost:{port}/``); ``port`` is the server port; ``opened`` is True if a browser tab was focused or the browser was launched successfully, and False on a server with no desktop, so give the human ``url``; ``overlay_active`` is always True and confirms the HUD and image panels are active.
         Errors are the dicts returned by ``start_stream``, passed through unchanged (printer not connected, ``no_camera``, ``stream_failed``).
 
     Notes:
@@ -1129,8 +1139,9 @@ def view_stream(name: str) -> dict:
     if "error" in result:
         return result
     url = result["url"]
-    focused = _focus_existing_tab(url.rstrip("/"))
-    if focused:
+    if not public_url.has_desktop():
+        opened = False
+    elif _focus_existing_tab(url.rstrip("/")):
         log.debug("view_stream: focused existing tab for %s", name)
         opened = True
     else:

@@ -5,11 +5,14 @@ from __future__ import annotations
 import base64
 import gzip
 import json
+import logging
 import math
 import os
 import tempfile
 import threading
 from pathlib import Path
+
+log = logging.getLogger("bambu_mcp." + __name__)
 
 
 def _max_response_chars() -> int:
@@ -41,7 +44,8 @@ _MCP_CONFIG_PATH = Path.home() / ".copilot" / "mcp-config.json"
 def _load_tracker() -> dict:
     try:
         return json.loads(_TRACKER_FILE.read_text())
-    except Exception:
+    except Exception as exc:
+        log.debug("response size tracker unreadable; using defaults: %s", type(exc).__name__)
         return {"max_chars_seen": 0, "max_label": "", "recommended_tokens": 25000}
 
 
@@ -63,8 +67,9 @@ def _update_mcp_config(tokens: int) -> None:
         tmp = _MCP_CONFIG_PATH.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(cfg, indent=2))
         tmp.replace(_MCP_CONFIG_PATH)
-    except Exception:
-        pass  # config update is best-effort
+    except Exception as exc:
+        # config update is best-effort
+        log.debug("MCP client config not updated: %s", type(exc).__name__)
 
 
 def record_response_size(chars: int, label: str = "") -> None:
