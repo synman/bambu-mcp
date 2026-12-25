@@ -8,14 +8,14 @@ exclude = ["bambu_mcp.egg-info*", "*.egg-info"]
 
 [project]
 name = "bambu-mcp"
-version = "1.15.0"
+version = "1.15.1"
 requires-python = ">=3.12"
 dependencies = [
     "keyring",
     "mcp[cli]>=1.26,<3",
     "cryptography",
     "av>=14.0",
-    "pillow",
+    "pillow>=13.0.0",
     "numpy",
     "matplotlib",
     "bambu-printer-manager @ git+https://github.com/synman/bambu-printer-manager.git@devel",
