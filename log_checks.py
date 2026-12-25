@@ -58,6 +58,18 @@ CANARIES = ("sk-CANARY-7f3a9e", "hunter2-CANARY", "canary.person@example.com", "
 
 # The switch's own lines name DEBUG too. They are not the product's DEBUG line.
 _SWITCH_LINES = ("log level changed", "log switch")
+
+
+class Env(dict):
+    """An environment that shows none of its values when it is printed.
+
+    pytest prints the arguments of the call a test failed in, and with `-l` its local names too. Each
+    check that takes or builds an environment keeps it in this, so a red run shows how many names it
+    holds and no value, such as a key the shell exports. A fitted test builds its own with it too.
+    """
+
+    def __repr__(self) -> str:
+        return f"<environment of {len(self)} names>"
 # What a switch says when a raised level ends: on a running process, or at the next start.
 _REVERT_LINES = ("log level changed", "stale line ignored")
 # The level field of a DEBUG line: first on the line, or after a timestamp, or the level key of JSON.
@@ -84,7 +96,7 @@ _PIECE = 8  # the shortest part of a planted value that is taken for the value i
 HOSTILE_SHAPES = {
     "one long plain run": "a",
     "a scheme-like token repeated": "x:/",
-    "a URL start repeated": "http://a",
+    "a URL start repeated": "http:" + "//a",  # in two parts: an app's own scan for URLs reads this file
     "quotes and brackets repeated": "\"'[{(<",
     "many short words": "ab cd ",
 }
@@ -785,14 +797,167 @@ def _read_log(log_file) -> tuple[bytes, int | None]:
         return b"", None
 
 
+_CLOSE_GRACE = 5.0  # seconds a child has to exit after its stdin closed, when the time limit is already spent
+
+
+def _request_ids(stdin: str | None) -> set:
+    """The ids of the JSON-RPC requests among the lines of `stdin`: an object with a `method` and an `id`.
+
+    A fitted test may give None for a program that reads no stdin: that holds no request.
+    """
+    ids = set()
+    for line in (stdin or "").splitlines():
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(message, dict) and "method" in message and isinstance(message.get("id"), (int, str)):
+            ids.add(message["id"])
+    return ids
+
+
+def _answer_id(line: str | bytes):
+    """The id that a line of stdout answers, or None when the line is no JSON-RPC answer."""
+    try:
+        message = json.loads(line)
+    except ValueError:
+        return None
+    if not (isinstance(message, dict) and ("result" in message or "error" in message)):
+        return None
+    return message.get("id") if isinstance(message.get("id"), (int, str)) else None
+
+
+_PING_ID = 987654321  # the id of the one request a check adds: far from any id a fitted test sends
+
+
+def _ping(taken: set) -> tuple[int, str]:
+    """A `ping` request with an id that none of `taken` holds, as one line."""
+    one = _PING_ID
+    while one in taken:
+        one += 1
+    return one, json.dumps({"jsonrpc": "2.0", "id": one, "method": "ping"}) + "\n"
+
+
+class _Answers:
+    """A child's stdout and stderr, read to their ends on two threads, and the ids answered so far.
+
+    An answer is a line of stdout with an `id` and a `result` or an `error`.
+    """
+
+    def __init__(self, child: subprocess.Popen):
+        self.out: list = []
+        self.err: list = []
+        self.closed = False  # the child closed its stdout: no answer can come any more
+        self.ping = None  # the id of the ping that was sent, if one was
+        self._seen: set = set()
+        self._moved = threading.Condition()
+        self._child = child
+        self._readers = [threading.Thread(target=one, daemon=True) for one in (self._answers, self._errors)]
+        for one in self._readers:
+            one.start()
+
+    def _answers(self):
+        for line in self._child.stdout:
+            with self._moved:
+                self.out.append(line)
+                self._seen.add(_answer_id(line))
+                self._moved.notify_all()
+        with self._moved:
+            self.closed = True
+            self._moved.notify_all()
+
+    def _errors(self):
+        self.err.append(self._child.stderr.read())
+
+    def wait(self, ids: set, deadline: float) -> set:
+        """Wait until each of `ids` is answered, the child closes its stdout, or `deadline`. Returns the ids not answered."""
+        with self._moved:
+            self._moved.wait_for(lambda: self.closed or ids <= self._seen, max(0.0, deadline - time.monotonic()))
+            return set(ids) - self._seen
+
+    def past_everything(self, owed: set, send, deadline: float) -> set:
+        """Wait for the answers to `owed`, then for the answer to one `ping` more. Returns the ids of `owed` not answered.
+
+        A server may still be sending when the last request is answered: a line it could not use makes it
+        send a notification, which has no id to wait for. So once every request is answered, `send` is
+        given one `ping` request, and its answer shows the server is past all it was sent before. A
+        server that does not know `ping` answers with an error, which is an answer. The ping is not sent
+        when a request stays unanswered or the child closed its stdout.
+        """
+        unanswered = self.wait(owed, deadline)
+        if not unanswered and not self.closed:
+            one, line = _ping(owed)
+            with suppress(OSError, ValueError):  # a child that exited breaks the pipe
+                send(line)
+                self.wait({one}, deadline)
+            self.ping = one
+        return unanswered
+
+    def join(self) -> None:
+        for one in self._readers:
+            one.join(5)
+
+
+def _served(argv, stdin: str | None, env, timeout: float) -> tuple[subprocess.CompletedProcess, list]:
+    """Run a child on `stdin` and close its stdin only once every request in it is answered.
+
+    A server stops what it is still serving when its stdin closes, and can exit with an error for it.
+    So a run that sends its requests and closes at once passes or fails by how busy the node is. Each
+    line of `stdin` that is a JSON-RPC request, an object with a `method` and an `id`, is owed an
+    answer: a line of stdout with that `id` and a `result` or an `error`. The wait ends when each has
+    its answer, when the child closes its stdout, or at `timeout`. Once each has its answer the child
+    is sent one `ping` more and its answer is waited for: see `_Answers.past_everything`. That answer
+    is left out of what is returned. With no request in `stdin` it is closed at once. Returns the
+    finished child and the ids that were never answered.
+    """
+    env = Env(env)
+    owed = _request_ids(stdin)
+    if not owed:
+        return subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout, env=env), []
+    deadline = time.monotonic() + timeout
+    child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, env=env)  # fmt: skip
+    answers = _Answers(child)
+
+    def send(text):
+        child.stdin.write(text)
+        child.stdin.flush()
+
+    def first():
+        with suppress(OSError, ValueError):  # a child that exits early breaks the pipe
+            send(stdin)
+
+    writer = threading.Thread(target=first, daemon=True)
+    writer.start()
+    try:
+        unanswered = answers.wait(owed, deadline)
+        writer.join(max(0.0, deadline - time.monotonic()))
+        if writer.is_alive():  # the child takes none of its stdin: ending it below frees the writer
+            raise subprocess.TimeoutExpired(argv, timeout)
+        unanswered = answers.past_everything(owed, send, deadline)
+        with suppress(OSError, ValueError):
+            child.stdin.close()
+        child.wait(max(_CLOSE_GRACE, deadline - time.monotonic()))
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+        answers.join()
+        writer.join(5)
+        for pipe in (child.stdin, child.stdout, child.stderr):
+            with suppress(OSError, ValueError):
+                pipe.close()
+    said = "".join(line for line in answers.out if answers.ping is None or _answer_id(line) != answers.ping)
+    return subprocess.CompletedProcess(argv, child.returncode, said, "".join(answers.err)), sorted(unanswered, key=str)
+
+
 def _one_start(argv, env, stdin, timeout, returncode, log_file) -> list[str]:
     """The lines one start writes: to stderr, or what it adds to `log_file` when one is given.
 
     A file that was truncated or replaced, so that it no longer begins as it did, is read whole.
     """
     before, stamp = _read_log(log_file)
-    done = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout,
-                          env={**os.environ, **env})  # fmt: skip
+    done, _ = _served(argv, stdin, {**os.environ, **env}, timeout)
     assert done.returncode == returncode, f"the program exited {done.returncode}: {done.stderr[-300:]}"
     if log_file is None:
         return done.stderr.splitlines()
@@ -828,6 +993,7 @@ def next_start_reads_the_switch(
     point the program at `switch_file`. The lines are read from stderr. For a program that logs to a
     file, pass its path as `log_file`: the lines each start adds there are read instead.
     """
+    env = Env(env)
     switch_file = _switch_path(switch_file, switch_root)
     where = "stderr" if log_file is None else str(log_file)
 
@@ -874,6 +1040,7 @@ def each_start_writes_one_audit_line(
     text that only a WARNING line holds. `env`, `log_file` and the rest are as in
     `next_start_reads_the_switch`.
     """
+    env = Env(env)
     switch_file = _switch_path(switch_file, switch_root)
 
     def one_start(state: str, said: tuple) -> None:
@@ -903,12 +1070,29 @@ def each_start_writes_one_audit_line(
         switch_file.unlink(missing_ok=True)
 
 
+def _asserted(failed: AssertionError, what: str) -> AssertionError:
+    """The failure to raise when a run ends in an AssertionError: it is never read as the product's fault.
+
+    A check the fit wrote inside its own function failed, or the product itself asserts. Either way the
+    run did not do what the fit says it does, so nothing a check read from it proves anything.
+    """
+    return AssertionError(
+        f"{what} raised an AssertionError, so it proves nothing: a check inside the fit's own function "
+        f"failed, or the product itself asserts: {failed}"
+    )
+
+
 def _drive(run, logger_name: str) -> None:
-    """Run one operation. Its failure is logged as a caller would log it, so the traceback is read."""
+    """Run one operation. Its failure is logged as a caller would log it, so the traceback is read.
+
+    An AssertionError is not such a failure: it is raised on, as `_asserted` says.
+    """
     try:
         run()
     except NotImplementedError:  # an unfitted stub is no operation at all
         raise
+    except AssertionError as failed:
+        raise _asserted(failed, "the operation") from failed
     except Exception:
         logging.getLogger(logger_name or None).warning("operation failed", exc_info=True, extra={_MARK: "check"})
 
@@ -954,6 +1138,41 @@ def no_canary(run, logger_name: str = "", canaries=CANARIES) -> None:
     assert not leaked, f"planted values reached the log: {', '.join(leaked)}"
     assert _own_lines(written, logger_name), (
         "the operation wrote no log line of the product's own at DEBUG, so this check proved nothing"
+    )
+
+
+def fault_writes_a_warning(run, logger_name: str = "", *, says: str = "", what: str = "the fault") -> None:
+    """With the level as the product set it, a real fault leaves a line at WARNING or above.
+
+    `run()` drives one real fault: a request that crashes, a plugin that will not load, a config that
+    is refused. It may raise. No level is changed here, so a line written only at DEBUG or INFO does
+    not count: a fault must show with detail turned off. `says`, when given, must be in one such
+    line, so a line that does not say what went wrong does not count either. An AssertionError out of
+    `run()` is red: a check inside the fit's own function failed, or the product asserts.
+    """
+    seen: list[logging.LogRecord] = []
+    handler = _Collect(seen.append)
+    handler.setLevel(logging.WARNING)
+    cut_off = [x for x in _existing_loggers().values() if not x.propagate]
+    with _attached(handler, [logging.getLogger(), *cut_off]):
+        try:
+            run()
+        except NotImplementedError:  # an unfitted stub is no fault at all
+            raise
+        except AssertionError as failed:
+            raise _asserted(failed, what) from failed
+        except Exception:  # the fault may reach its caller: only the product's own line counts
+            pass
+    own = [
+        _message(record)
+        for record in seen
+        if _in_tree(record.name, logger_name)
+        and not hasattr(record, _MARK)
+        and not any(line in _message(record) for line in _SWITCH_LINES)
+    ]
+    assert own, f"{what} left no line of the product's own at WARNING or above, with the level as set"
+    assert not says or any(says in line for line in own), (
+        f"{what} left {len(own)} line(s) at WARNING or above and none says {says!r}"
     )
 
 
@@ -1127,6 +1346,8 @@ def _stdout_of(run, canaries) -> str:
             run(canaries)
         except NotImplementedError:
             raise
+        except AssertionError as failed:
+            raise _asserted(failed, "the operation") from failed
         except Exception:
             pass
     return stream.getvalue() + reached[1]
@@ -1163,6 +1384,8 @@ def no_canary_on_sink_failure(run, canaries=CANARIES, logger_name: str = "", bre
                     run(canaries)
                 except NotImplementedError:
                     raise
+                except AssertionError as failed:
+                    raise _asserted(failed, "the operation") from failed
                 except Exception:
                     pass
     finally:
@@ -1191,6 +1414,70 @@ def no_canary_on_sink_failure(run, canaries=CANARIES, logger_name: str = "", bre
     )
 
 
+class _DeadStream:
+    """A stream on a full disk: every call fails, and each failed call is counted."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __getattr__(self, name):
+        def fail(*args, **kwargs):
+            self.calls += 1
+            raise OSError(28, "No space left on device")
+
+        return fail
+
+
+def setup_keeps_a_lost_line_off_stderr(set_up, logger_name: str, canaries=CANARIES) -> None:
+    """The product's own setup must stop logging's raw report of a line that no handler could write.
+
+    `no_canary_on_sink_failure` turns `logging.raiseExceptions` on itself, after the fit ran the setup.
+    So it proves the handlers, and never a setup whose only guard is turning that flag off. A product
+    that relies on the flag passes that check with the guard deleted.
+
+    This check forces the flag on first, calls `set_up()` on a root logger with no handler, breaks
+    every stream the setup made on the root logger and on `logger_name` and its parents, writes one
+    WARNING that holds a planted value through `logger_name`, and reads stderr through `sys` and at
+    file descriptor level. A product passes with the flag turned off by its setup, or with handlers
+    whose own `handleError` writes no record text and no traceback.
+    """
+    names = [logger_name.rsplit(".", n)[0] for n in range(logger_name.count(".") + 1)] if logger_name else []
+    loggers = [logging.getLogger(name) for name in names]
+    was_raise, had = logging.raiseExceptions, {id(x): list(x.handlers) for x in loggers}
+    logging.raiseExceptions = True
+    full, seen, secret = _DeadStream(), io.StringIO(), canaries[0]
+    try:
+        with fresh_root() as root:
+            set_up()
+            found = [h for x in [root, *loggers] for h in x.handlers]
+            made = [(h, h.stream) for h in found if isinstance(h, logging.StreamHandler)]
+            try:
+                assert made, (
+                    "the setup made no stream or file handler this check can break, so it proved nothing. "
+                    "For another kind of handler use no_canary_on_sink_failure with break_sink"
+                )
+                for handler, _ in made:
+                    handler.stream = full
+                with _descriptors() as reached, redirect_stderr(seen):
+                    logging.getLogger(logger_name).warning("lost line value=%s", secret)
+            finally:
+                for handler, stream in made:
+                    handler.stream = stream
+                    if isinstance(handler, logging.FileHandler):
+                        handler.close()
+                for x in loggers:
+                    for handler in [h for h in x.handlers if h not in had[id(x)]]:
+                        x.removeHandler(handler)
+    finally:
+        logging.raiseExceptions = was_raise
+    assert full.calls, "no handler tried to write the WARNING line, so this check proved nothing"
+    assert secret not in seen.getvalue() + reached[2], (
+        "a planted value reached stderr when the line could not be written: logging's raw report printed "
+        "the message and its arguments. The setup must turn `logging.raiseExceptions` off, or give each "
+        "handler its own handleError that writes no record text and no traceback"
+    )
+
+
 def survives_broken_sink(run, logger_name: str = "", break_sink=None):
     """A log sink that cannot write (disk full) must not fail the operation. Returns what `run()` returned.
 
@@ -1214,17 +1501,18 @@ def stdout_is_protocol_only(
 ) -> list[dict]:
     """A stdio server at DEBUG writes only JSON-RPC 2.0 messages to stdout. Its log lines are on stderr.
 
-    Runs the real entry point as a child, which must exit `returncode` and answer `stdin` with at
-    least one message. Returns the parsed stdout messages.
+    Runs the real entry point as a child, which must exit `returncode` and answer every request in
+    `stdin`, with at least one message. Its stdin stays open until each request has its answer: a
+    server stops what it still serves when its stdin closes. Returns the parsed stdout messages.
 
     The child's stderr is judged too, where a protocol library's own lines also go: no input may
     forge a log line there, and none of `canaries`, each of which `stdin` must carry, may appear.
     Put `CANARIES` and `FORGED` in the requests, in a tool's name and arguments.
     """
+    env = Env(env)
     absent = [c for c in canaries if c not in stdin]
     assert not absent, f"stdin carries none of these canaries, so their absence proves nothing: {absent}"
-    done = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout,
-                          env={**os.environ, **env})  # fmt: skip
+    done, unanswered = _served(argv, stdin, {**os.environ, **env}, timeout)
     messages = []
     for line in done.stdout.splitlines():
         if not line.strip():
@@ -1236,6 +1524,7 @@ def stdout_is_protocol_only(
     assert done.returncode == returncode, f"the server exited {done.returncode}: {done.stderr[-300:]}"
     assert done.stderr.strip(), "at DEBUG the server wrote nothing to stderr, so this check proved nothing"
     assert messages, "the server wrote no protocol message to stdout, so this check proved nothing"
+    assert not unanswered, f"the server never answered request {unanswered} within {timeout}s"
     errors = done.stderr.splitlines()
     leaked = [x[:200] for x in errors if any(c in x for c in canaries)]
     assert not leaked, f"planted values reached the server's stderr: {leaked[:3]}"
@@ -1282,9 +1571,15 @@ def sdk_text_stays_out(
     call of an unknown tool, a get of an unknown prompt whose name also holds a line break and a
     forged log line, a read of an unknown resource, an unknown method, a malformed notification, a
     reply nobody asked for and a line that is not JSON. A server may answer any of them with an
-    error. No line of stderr may hold the canary or start with the forged text. It waits `settle` seconds, closes stdin and reads the child's
-    stderr. An empty stderr proves nothing and is red, unless `quiet` says the server writes none.
-    The child must exit `returncode`.
+    error. No line of stderr may hold the canary or start with the forged text. An empty stderr proves
+    nothing and is red, unless `quiet` says the server writes none. The child must exit `returncode`.
+
+    A server stops what it still serves when its stdin closes. So with a pipe for stdout, stdin stays
+    open until each input that is a request, with a `method` and an `id`, has its answer there, until
+    the child closes its stdout, or until `timeout`. Two of the inputs are no request, and a server
+    may answer them with a notification that has no id. So once each request is answered the check
+    sends one `ping` and waits for its answer, which shows the server is past all seven. With no pipe
+    for stdout there is no answer to read, and the check waits `settle` seconds before it closes stdin.
 
     A write into a pipe succeeds whether or not anybody reads it, so the run counts only on proof
     that the inputs were read. With a pipe for stdout that is a reply to the handshake or to the
@@ -1301,11 +1596,29 @@ def sdk_text_stays_out(
             child.stdin.flush()
         except OSError:
             raise AssertionError("the server closed its stdin before the inputs were sent") from None
-        unread = child.stdout is None and not _taken(child, text, timeout)
-        with suppress(subprocess.TimeoutExpired):
-            child.wait(settle)  # closing stdin at once would cancel what is still being served
+        owed = _request_ids(payload) if child.stdout is not None else set()
         try:
-            answers, errors = child.communicate(timeout=timeout)
+            if owed:  # closing stdin while a server still answers makes it stop what it serves
+                deadline = time.monotonic() + timeout
+                reader = _Answers(child)
+
+                def send(line):
+                    child.stdin.write(line if text else line.encode())
+                    child.stdin.flush()
+
+                reader.past_everything(owed, send, deadline)
+                with suppress(OSError, ValueError):
+                    child.stdin.close()
+                child.wait(max(_CLOSE_GRACE, deadline - time.monotonic()))
+                reader.join()
+                answers = ("" if isinstance(child.stdout, io.TextIOBase) else b"").join(reader.out)
+                errors = ("" if isinstance(child.stderr, io.TextIOBase) else b"").join(reader.err)
+                unread = False
+            else:  # no stdout to read an answer from: a fixed wait is all there is
+                unread = child.stdout is None and not _taken(child, text, timeout)
+                with suppress(subprocess.TimeoutExpired):
+                    child.wait(settle)
+                answers, errors = child.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             raise AssertionError(f"the server did not exit within {timeout}s of its stdin closing") from None
     finally:
@@ -1427,14 +1740,15 @@ def failed_call_text_stays_out(
     `failed_marker`, a text the program's own failure line holds, is owed: without it a startup line
     alone would pass, and nothing would show that the call was reached.
     """
+    env = Env(env or {})
     assert failed_marker, "give failed_marker, a text the program's own failure line holds"
-    planted = {**os.environ, **(env or {}), "LOG_CANARY": canary}
+    planted = Env({**os.environ, **env, "LOG_CANARY": canary})
     control = subprocess.run([sys.executable, "-I", "-c", _BARE_LOGGER], capture_output=True, text=True,
                              timeout=timeout, env=planted)  # fmt: skip
     assert _leak_form(control.stderr, canary), (
         f"a bare logger did not print the text, so its absence would prove nothing: {control.stderr[-300:]}"
     )
-    done = subprocess.run(run_failing, input=stdin, capture_output=True, text=True, timeout=timeout, env=planted)
+    done, _ = _served(run_failing, stdin, planted, timeout)
     assert done.returncode == returncode, f"the program exited {done.returncode}: {done.stderr[-300:]}"
     assert done.stderr.strip(), "the program wrote nothing to stderr, so this check proved nothing"
     assert failed_marker in done.stderr, f"no line holds {failed_marker!r}, so the failed call was not seen"
