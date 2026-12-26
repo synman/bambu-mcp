@@ -22,6 +22,11 @@ The package logger is `Switch(..., package=...)`. With none given it is the pack
 in: `__package__`, else `__name__`, up to the first dot. A file run, or imported as a top-level
 module named `log_switch`, sits in none, and then it is the lower-cased prefix with `-` as `_`.
 
+This file's own logger takes the package's level too. A copy below the package takes it by itself.
+A copy beside the package, or under another name, is given that level at each change, so a bare
+`DEBUG` line turns the switch's own DEBUG lines on there as well. With several switches in one
+process such a copy follows the one that changed a level last.
+
 A long-running service calls `check()` on each request: one `os.stat` at most once per interval,
 and a re-read only when the file changed. A hook or CLI calls `start()` and gets the same file on
 its next run. So one `echo DEBUG > file` flips both kinds with no restart, and `rm file` flips back.
@@ -121,8 +126,17 @@ class Switch:
         # basicConfig does nothing when a handler is already there, so the levels are set here.
         logging.getLogger().setLevel(logging.WARNING)
         logging.getLogger(self.package).setLevel(self.default)
+        self._lead_own_logger()
         self.check(force=True)
         return self
+
+    def _lead_own_logger(self) -> None:
+        """Give this file's own logger the package's level, where this copy does not sit below the package.
+
+        There it would stay at the root's WARNING, and no line of the switch file could turn its DEBUG lines on.
+        """
+        if not (log.name == self.package or log.name.startswith(self.package + ".")):
+            log.setLevel(logging.getLogger(self.package).level)
 
     def check(self, force: bool = False) -> None:
         """Cheap enough for every request. Never raises: a broken switch must not break the work."""
@@ -146,7 +160,8 @@ class Switch:
             stat = self.path.stat()
             seen = (stat.st_mtime_ns, stat.st_size)
         except FileNotFoundError:
-            log.debug("no log switch file path=%s", self.path)
+            if not self.levels:  # the look that ends a raise says so at WARNING: it writes no DEBUG line of its own
+                log.debug("no log switch file path=%s", self.path)
             seen = None
         except OSError:
             self._seen = ()  # read it again once it can be looked up
@@ -253,6 +268,7 @@ class Switch:
                 self._before.setdefault(name, logger.level)
             logger.setLevel(level)
         was, self.levels = self.levels, dict(wanted)
+        self._lead_own_logger()
         log.warning("log level changed why=%s was=%s now=%s default=%s until=%s path=%s",
                     why, _show(was), _show(wanted), self.default, _iso(self._until), self.path)  # fmt: skip
 
