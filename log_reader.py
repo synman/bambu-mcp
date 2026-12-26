@@ -1900,9 +1900,14 @@ def _is_append_open(node: ast.AST, aliases: dict) -> bool:
     return method or name in _OPENS or name == "os.open"
 
 
+def _allowed_entry(name: str, target: ast.expr | None) -> str:
+    """This sink as `allowed` names it: `"path target"`, the target as the source writes it."""
+    return f"{name} {None if target is None else ast.unparse(target)}"
+
+
 def _is_allowed(allowed: frozenset[str], name: str, target: ast.expr | None) -> bool:
-    """Whether `allowed` holds this sink as `"path target"`, the target as the source writes it."""
-    return f"{name} {None if target is None else ast.unparse(target)}" in allowed
+    """Whether `allowed` holds this sink."""
+    return _allowed_entry(name, target) in allowed
 
 
 def _unbounded_call(
@@ -2850,8 +2855,25 @@ def unbounded_sinks(
     the file, such as `"bound LOG_PATH"`: a sink on that target passes while its module calls the
     helper. The target may hold no name that is local to a function. `allowed` holds `"path target"`
     for a file that is bounded some other way, with the target as the source writes it.
+
+    The files are scanned once for each set of texts and helpers. `allowed` only filters what that
+    scan found, so a test that asks again with one allowance left out pays no second scan.
     """
-    trees = {name: _tree(root, name) for name in files}
+    texts = tuple((name, (Path(root) / name).read_text(encoding="utf-8")) for name in dict.fromkeys(files))
+    found = _unbounded_found(texts, frozenset(bounded_by), frozenset(capped_by_call))
+    out = []
+    for name, _text in texts:
+        lines = {line for file, line, entry in found if file == name and entry not in allowed}
+        out += [f"{name}:{line}" for line in sorted(lines)]
+    return out
+
+
+@functools.lru_cache(maxsize=16)
+def _unbounded_found(
+    texts: tuple[tuple[str, str], ...], bounded_by: frozenset[str], capped_by_call: frozenset[str]
+) -> tuple[tuple[str, int, str], ...]:
+    """Each unbounded file with no cap near it, as (path, line, its `allowed` entry), before `allowed` is read."""
+    trees = {name: _parsed(text, name) for name, text in texts}
     classes = _sink_classes(trees)
     paired = [entry.split(" ", 1) for entry in capped_by_call]
     helpers = bounded_by | {helper for helper, _ in paired}
@@ -2873,7 +2895,6 @@ def unbounded_sinks(
             for n in _walk(tree)
             if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in helpers
         ]
-        lines = set()
         for node, unbounded, target in _opened(tree, scopes, aliases, classes, name, bounded_by):
             if not unbounded:
                 continue
@@ -2881,12 +2902,9 @@ def unbounded_sinks(
                 written = ast.unparse(target)
                 if scopes.key(target, node) in capped or (written in by_call and scopes.shared(target, node)):
                     continue
-            if _is_allowed(allowed, name, target):
-                continue
             if not any(first <= node.lineno <= last for first, last in inside):
-                lines.add(node.lineno)
-        out += [f"{name}:{line}" for line in sorted(lines)]
-    return out
+                out.append((name, node.lineno, _allowed_entry(name, target)))
+    return tuple(out)
 
 
 def set_level_calls(root: Path, files: list[str]) -> list[str]:

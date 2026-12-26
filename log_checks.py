@@ -17,7 +17,8 @@ proves nothing. A sink check breaks the product's own streams. A handler with no
 `break_sink(handler)`, a context manager that makes its target fail.
 
 For servers and scrubbers: `library_loggers_stay_quiet`, `failed_call_text_stays_out`,
-`sdk_text_stays_out`, `access_lines_go_through` and `scrubber_is_linear`.
+`sdk_text_stays_out`, `access_lines_go_through` and `scrubber_is_linear`. `unknown_name_stays_out` is for
+any dispatch that takes a name from its caller: a tool, a prompt, a route.
 
 A level applies to the product's package logger, never the root. The checks that write a bare switch
 line take that logger's name and have no default for it. `bare_debug_stays_in_the_package` holds the
@@ -1261,6 +1262,55 @@ def no_argument_reaches_a_line(run, names, logger_name: str = "", *, others=None
         )
     if accepted:
         found.append(f"refused names arguments whose marked value the operation took: {accepted}")
+    assert not found, "; ".join(found)
+
+
+def unknown_name_stays_out(call, logger_name: str = "", *, says: str) -> None:
+    """A name the caller made up, for a tool the server does not have, reaches no line.
+
+    A line that names what the caller asked for holds text the caller chose: a filter on characters
+    still lets a caller write words of its own into the log. The server's own names are safe to log.
+
+    `call(name)` asks the real server for the tool, prompt or route `name`, through its own dispatch
+    and its gate. The check asks twice, each time with a name no server has. The first is letters,
+    digits and an underscore, which a filter on characters lets through. The second also holds a line
+    break and a forged log line. The server may refuse by raising or by answering with an error: what
+    reaches the caller is its reply, not a log line, and is not read. Every level is on. No line of any
+    logger may hold a name, whole, in another case or cut to 8 of its characters, and none may start with
+    the forged text.
+
+    `says`, a text the product's own refusal line holds, is owed for each call: without that line
+    nothing shows the call reached the dispatch, and a server that writes nothing would pass.
+    """
+    assert says, "give says, a text the product's own refusal line holds"
+    found = []
+    for number, tail in enumerate(("_tool", f"\n{FORGED}")):
+        mark = f"zq{number}k7f3a9e"  # no run of 8 of it looks like a memory address
+        kind = "a plain name" if number == 0 else "a name with a line break"
+        with _every_line(logger_name) as written:
+            try:
+                call(mark + tail)
+            except NotImplementedError:  # an unfitted stub asked nothing
+                raise
+            except AssertionError as failed:
+                raise _asserted(failed, "the call") from failed
+            except Exception:  # the refusal may reach its caller: only what was logged counts
+                pass
+        hit = [(r.name, line) for r, line in written if any(piece in line.casefold() for piece in _pieces(mark))]
+        if hit:
+            logger, line = hit[0]
+            at = min(line.casefold().find(piece) for piece in _pieces(mark) if piece in line.casefold())
+            found.append(
+                f"{kind} the caller made up reached {len(hit)} line(s), first from the logger {logger}: "
+                f"{line[max(at - 150, 0) : at + 40]!r}"
+            )
+        forged = [x for _, line in written for x in line.splitlines() if x.startswith(FORGED[:23])]
+        if forged:
+            found.append(f"{kind} forged {len(forged)} log line(s)")
+        if not any(says in line for line in _own_lines(written, logger_name)):
+            found.append(
+                f"for {kind} no line of the product's own says {says!r}, so nothing shows the call reached the dispatch"
+            )
     assert not found, "; ".join(found)
 
 
