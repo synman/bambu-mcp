@@ -231,9 +231,11 @@ the plist's `StandardOutPath`/`StandardErrorPath` all point there).
 
 The file is bounded. It rotates at `BAMBU_MCP_LOG_MAX_BYTES`, keeps `BAMBU_MCP_LOG_KEEP` old files
 gzipped beside it as `bambu-mcp.log.1.gz` and up, and deletes one after `BAMBU_MCP_LOG_MAX_DAYS`
-days, checked at start, at each rotation and once a day. Read an old file with `zcat`. A supervisor
-that also appends its own stdout or stderr to the same path is not bounded by this: point it at
-another file, or leave it to the container's log driver.
+days, checked at start, at each rotation and once a day. Read an old file with `zcat`. A rotation
+copies the file and then empties it, so a supervisor that appends the server's stdout and stderr to
+the same path, as `bambu-mcp-daemon.sh` does, keeps writing to the live file and is bounded with it.
+The cut comes with the server's next log line. The supervisor must open the file for append, and a
+line it writes between the copy and the cut is lost.
 
 ### Knobs and runtime controls
 

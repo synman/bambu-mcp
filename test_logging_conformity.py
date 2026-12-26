@@ -29,6 +29,7 @@ os.environ["BAMBU_MCP_LOG_FILE"] = str(TMP / "server.log")
 os.environ["BAMBU_MCP_LOG_SWITCH"] = str(TMP / "unused-switch")
 os.environ.pop("BAMBU_MCP_LOG_LEVEL", None)
 
+import log_bounds  # noqa: E402
 import log_checks  # noqa: E402
 import log_reader  # noqa: E402
 import logs  # noqa: E402
@@ -225,6 +226,55 @@ def test_a_running_server_flips_from_outside_and_keeps_stdout_clean():
     finally:
         child.kill()
         child.communicate()
+
+
+# ── The file a job sends the server's streams into ─────────────────────────────
+
+# Each job file named here sends the server's stdout and stderr into a file. A hidden folder other than
+# `.github/` is each machine's own and is in no clone, so a job file there is not read.
+STREAM_JOBS = ("bambu-mcp-daemon.sh",)
+
+
+def test_every_job_file_that_sends_a_stream_to_a_file_is_checked():
+    found = {redirect.where.split(":")[0] for redirect in log_reader.job_redirects(ROOT)}
+    own = {name for name in found if name.startswith(".") and not name.startswith(".github/")}
+    assert sorted(found - own) == sorted(STREAM_JOBS)
+
+
+def test_the_file_the_daemon_sends_its_streams_into_stays_bounded():
+    """bambu-mcp-daemon.sh appends the server's stdout and stderr to bambu-mcp.log beside the script.
+
+    server.py logs to that same file when BAMBU_MCP_LOG_FILE is not set. So one file is both here: the
+    daemon's open stream and the server's log file. Each run is the real main() with no printer session:
+    it starts, logs, finds its input closed and ends.
+    """
+    script, entry = (ROOT / "bambu-mcp-daemon.sh").read_text(), (ROOT / "server.py").read_text()
+    assert 'LOG_FILE="$SCRIPT_DIR/bambu-mcp.log"' in script and '>> "$LOG_FILE" 2>&1' in script, \
+        "the daemon's stream file is no longer bambu-mcp.log beside the script: start the server here as the script now does"
+    assert 'Path(__file__).parent / "bambu-mcp.log"' in entry, \
+        "the server's own log file is no longer bambu-mcp.log beside server.py: name the two files here as they now are"
+    cap, kept = 4096, 1
+    folder = Path(tempfile.mkdtemp())
+    (folder / "stream").mkdir()  # a folder of its own: the check counts every file beside the log
+    path = folder / "stream" / "bambu-mcp.log"
+    env = log_checks.Env({**{k: v for k, v in os.environ.items() if not k.startswith("BAMBU_")},
+                          "BAMBU_MCP_LOG_FILE": str(path), "BAMBU_MCP_LOG_SWITCH": str(folder / "switch"),
+                          "HOME": str(folder), "BAMBU_MCP_LOG_MAX_BYTES": str(cap), "BAMBU_MCP_LOG_KEEP": str(kept),
+                          "BAMBU_MCP_LOG_MAX_DAYS": "1"})
+    began, runs = time.monotonic(), []
+
+    def start(stream):
+        runs.append(1)
+        done = subprocess.run([sys.executable, "-c", _CHILD.format(root=str(ROOT))], env=env,
+                              stdin=subprocess.DEVNULL, stdout=stream, stderr=stream, timeout=60)
+        assert done.returncode == 0, f"the server ended {done.returncode}"
+
+    try:
+        # parts=2: each run is a new process, and two parts reach the cap in the fewest runs.
+        log_bounds.stream_stays_bounded(start, path, cap, kept=kept, parts=2)
+    finally:
+        logging.getLogger("tests.conformity").debug("daemon stream check: %d runs of the real main in %.2f s",
+                                                    len(runs), time.monotonic() - began)
 
 
 if __name__ == "__main__":

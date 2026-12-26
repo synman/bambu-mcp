@@ -73,9 +73,11 @@ class BoundedFile(logging.handlers.RotatingFileHandler):
 
     @staticmethod
     def _pack(source: str, dest: str) -> None:
+        """Copy, then empty. A supervisor may append the server's streams to this same file: if the file
+        were removed, its stream would go on filling a file with no name."""
         with open(source, "rb") as plain, gzip.open(dest, "wb") as packed:
             shutil.copyfileobj(plain, packed)
-        os.remove(source)
+        os.truncate(source, 0)
 
     def sweep(self) -> None:
         """Delete every rotated file older than max_days. The live file is never touched."""
