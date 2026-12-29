@@ -85,6 +85,36 @@ def test_stdio_eof_exits_even_when_a_session_thread_never_ends():
     assert shutdown_ran, "_shutdown did not run on stdin EOF"
 
 
+def test_sigterm_tears_down_and_the_process_exits():
+    """A session that ends its server with SIGTERM and leaves stdin open, as a client may."""
+    import signal
+
+    with tempfile.TemporaryDirectory() as tmp:
+        marker = Path(tmp) / "shutdown"
+        ready = Path(tmp) / "ready"
+        code = _CHILD.format(root=str(ROOT), marker=str(marker), release=True, grace=60).replace(
+            "server.main()", f"pathlib.Path({str(ready)!r}).write_text('1')\nserver.main()")
+        proc = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 60
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.1)
+            assert ready.exists(), "the server never reached main()"
+            time.sleep(2)              # let mcp.run() start waiting on stdin
+            assert proc.poll() is None, "the server ended before the signal"
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.wait(timeout=40)
+            except subprocess.TimeoutExpired:
+                raise AssertionError("process still alive 40 s after SIGTERM with a session thread running")
+            assert marker.exists(), "_shutdown did not run on SIGTERM"
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
 if __name__ == "__main__":
     import traceback
 

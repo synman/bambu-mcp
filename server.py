@@ -62,7 +62,7 @@ def _cycle_bpm_log_level() -> None:
 # ── MCP server ─────────────────────────────────────────────────────────────
 # Version of record. Bumped by hand with every change to a serving file; hooks/version_bump_gate.py
 # blocks a commit that skips it, and pyproject.toml must read the same string (test_version.py).
-__version__ = "1.21.4"
+__version__ = "1.21.5"
 
 _SERVE_SKILLS_VAR = "BAMBU_MCP_SERVE_SKILLS"
 _INSTRUCTIONS_HEAD = (
@@ -333,9 +333,15 @@ def main() -> None:
         import threading
         threading.Thread(target=_startup, daemon=True, name="bambu-mcp-startup").start()
         log.info("Starting Bambu Lab MCP server (transport: %s)", transport)
-        mcp.run(transport=transport)
-        log.info("stdin closed: the session that started this server is gone, shutting down")
-        _stdio_teardown()
+        try:
+            mcp.run(transport=transport)
+            log.info("stdin closed: the session that started this server is gone, shutting down")
+        finally:
+            signalled = sys.exc_info()[0] is not None
+            _stdio_teardown()   # also on SIGTERM: the REST API thread is no daemon and would hold us
+            if signalled:       # stdin is still open, so its reader thread would hold the exit
+                logging.shutdown()
+                os._exit(0)
     else:
         _startup()
         log.info("Starting Bambu Lab MCP server (transport: %s)", transport)
