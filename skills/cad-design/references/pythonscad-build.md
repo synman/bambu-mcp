@@ -21,9 +21,8 @@ The Homebrew step was never replayed on a fresh Mac. Steps 2 to 4 were replayed 
 
 ## Run the script
 
-```bash
-bash ${CLAUDE_PLUGIN_ROOT}/skills/cad-design/scripts/install_pythonscad.sh
-```
+Run `scripts/install_pythonscad.sh` of this skill with `bash`, by the full path `SKILL.md` gives under "What you
+need". A plugin path variable is not filled in inside this file, so do not copy one from here.
 
 | Flag | Effect |
 |---|---|

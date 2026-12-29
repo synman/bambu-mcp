@@ -1,7 +1,7 @@
 # Start G-code, markers and M1002 codes
 
 Read this before you change a printer's start G-code, before you inject a marker line to watch a print over
-MQTT, or before you read a `stg_cur` stage number that the status tool does not name.
+MQTT, or before you use an M1002 line.
 
 Every change here is a printer write or a printer-profile write. The user decides each one.
 
@@ -60,37 +60,13 @@ Tested on an idle A1 with `send_gcode`, read back with `get_job_info`. Nothing m
 
 ## M1002 stage codes
 
-The same enum appears in `stg_cur` and in `gcode_claim_action`. From community notes on X1-era printers and
-Bambu Studio's H2D profile comments. "Observed" means seen in live H2D use. Anything else is not checked by us.
+The stage numbers and their names are in `codes-and-enums.md`, beside this file. That table is the one the server
+decodes `stage_name` with. Prefer `stage_name` from `get_job_info` over a number.
 
-| Code | Meaning | Source |
-|---|---|---|
-| 0 | idle, clear messages | both |
-| 1 | auto bed leveling | both |
-| 2, 9, 10 | preheating bed, scanning bed surface, inspecting first layer | X1-era note |
-| 3 | sweeping XY, mechanical mode | both |
-| 4 | changing filament | both |
-| 5, 6, 16, 17, 20, 21 | pause: M400, runout, user, front cover off, nozzle fault, bed fault | X1-era note |
-| 7 | heating hotend | X1-era note |
-| 8 | calibrating extrusion | both |
-| 11 | identifying build plate type | both |
-| 12, 18 | calibrating micro lidar | X1-era note |
-| 13 | homing toolhead | both |
-| 14 | cleaning nozzle tip | both |
-| 15, 19 | checking extruder temperature, calibrating extruder flow | X1-era note |
-| 29, 49 | waiting for chamber cooling, or heating (before M191) | H2D profile comment |
-| 39 | XY toolhead-offset calibration, dual nozzle | H2D profile comment |
-| 54 | waiting for bed temperature (before M190) | H2D profile comment |
-| 66 | finishing air purge | H2D profile comment |
-| 72 | hotend type detection | observed on an H2D; the display reads "Hotend type detection" |
-| 73 | build plate alignment | H2D profile comment |
-| 74, 75 | foreign-object check on the heatbed: 74 textured PEI, 75 other plates | H2D profile comment |
-| 255 | completed (sentinel) | both |
-
-- Codes 24, 51 and 58 appear in the H2D enum. Their meaning is not confirmed.
-- Codes 70, 71, 76 and 77 have labels in one third-party parser, and they were not seen in live use. Only 72
-  was seen, and it always meant hotend type detection. Do not rely on those labels.
-- Code 72 is not the G39 nozzle check during a print. G39 is a separate routine.
+- Code 72 was seen on an H2D, and the display read "Hotend type detection". It is not the G39 nozzle check
+  during a print. G39 is a separate routine.
+- Bambu Studio's H2D profile comments name 29 and 49 as waiting for the chamber to cool or heat, 54 as waiting
+  for the bed, 39 as the two-nozzle XY offset calibration and 66 as the end of the air purge. Not checked by us.
 
 ## Other M1002 verbs
 

@@ -94,8 +94,8 @@ presets. Read `references/slicing.md` first.
 
 1. Ask the user for their saved project (a `.3mf` they saved in Bambu Studio or OrcaSlicer, with one object on the plate).
 2. `PY SLICE swap project.3mf part.stl out.3mf --name clip`: puts the checked mesh in place of the saved object.
-3. `PY SLICE slice out.3mf out_dir --printer-model-id O1D`: slices it. Take the id from the printer's model code, see
-   `references/slicing.md`.
+3. `PY SLICE slice out.3mf out_dir --printer-model-id O1D`: slices it. The id is the printer's model code, not its
+   name: see `references/slicing.md` for where to read it.
 4. Read the time, weight and `support_used` back to the user, with the file path.
 5. Hand off to the `printing` skill. It uploads the file and calls `print_file` only after the full summary and the
    user's yes. This skill never prints.

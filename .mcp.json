@@ -1,5 +1,0 @@
-{"mcpServers": {"bambu-mcp": {
-  "command": "python3",
-  "args": ["${CLAUDE_PLUGIN_ROOT}/plugin_launch.py"],
-  "env": {"BAMBU_MCP_SERVE_SKILLS": "0", "BAMBU_MCP_LOG_FILE": "${CLAUDE_PLUGIN_DATA}/bambu-mcp.log"}
-}}}

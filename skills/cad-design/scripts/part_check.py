@@ -21,7 +21,8 @@ RENDER_TIMEOUT_S = 300
 WELD_DECIMALS = 5            # points are rounded to 1e-5 mm before edges are matched
 FLAT_TOL_MM = 0.01           # a triangle is flat on the lowest plane within this height
 FLAT_BASE_MIN_MM2 = 20.0     # the flat base must have at least this area
-OVERHANG_DEG = 45.0          # faces tilted more than this below the horizon are overhangs
+OVERHANG_DEG = 45
+OVERHANG_TOL = 1e-4               # slack on the normal's z, so a face at the limit itself passes after float rounding.0          # faces tilted more than this below the horizon are overhangs
 SMALL_FACTOR = 2.0           # the smallest of size x and y is at least this many nozzles
 
 
@@ -105,7 +106,7 @@ def printable(tris, bed, nozzle=0.4):
     flat_area = float(area[flat].sum())
     below = np.zeros(len(tris), dtype=bool)
     moving = norm > 0
-    below[moving] = (cross[moving, 2] / norm[moving]) < -np.sin(np.radians(OVERHANG_DEG))
+    below[moving] = (cross[moving, 2] / norm[moving]) < -np.sin(np.radians(OVERHANG_DEG)) - OVERHANG_TOL
     overhang_area = float(area[below & ~flat].sum())
     small_limit = SMALL_FACTOR * nozzle
     return {
@@ -146,8 +147,11 @@ def _stderr_tail(text):
 
 def render(scad, out):
     """Run the engine on a .scad file and read back the STL it wrote."""
+    engine = find_engine()
+    if os.path.isfile(out):
+        os.remove(out)             # an old file must never pass as this run's result
     try:
-        proc = subprocess.run([find_engine(), "-o", out, scad], capture_output=True, text=True,
+        proc = subprocess.run([engine, "-o", out, scad], capture_output=True, text=True,
                               timeout=RENDER_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         raise ValueError(f"the engine did not finish in {RENDER_TIMEOUT_S} seconds") from None

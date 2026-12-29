@@ -1,9 +1,31 @@
 {
   "name": "bambu-mcp",
   "description": "Bambu Lab 3D printer control, with printer skills and a 3D design skill.",
-  "author": {"name": "Shell M. Shrader"},
+  "author": {
+    "name": "Shell M. Shrader"
+  },
   "homepage": "https://github.com/synman/bambu-mcp",
   "repository": "https://github.com/synman/bambu-mcp",
   "license": "MIT",
-  "keywords": ["bambu", "3d-printing", "mcp", "printer", "camera", "cad"]
+  "keywords": [
+    "bambu",
+    "3d-printing",
+    "mcp",
+    "printer",
+    "camera",
+    "cad"
+  ],
+  "mcpServers": {
+    "bambu-mcp": {
+      "command": "python3",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/plugin_launch.py"
+      ],
+      "env": {
+        "BAMBU_MCP_SERVE_SKILLS": "0",
+        "BAMBU_MCP_LOG_FILE": "${CLAUDE_PLUGIN_DATA}/bambu-mcp.log",
+        "BAMBU_MCP_UPLOADS_DIR": "${CLAUDE_PLUGIN_DATA}/uploads"
+      }
+    }
+  }
 }

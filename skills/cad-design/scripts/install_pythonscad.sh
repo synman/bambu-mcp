@@ -63,17 +63,30 @@ expect_export() {  # run name, required prefix, captured output
   esac
 }
 
+# Run the engine and print its output. A failing engine names the run and its code, then stops.
+run_engine() {  # run name, then the engine command
+  local name="$1" out rc=0
+  shift
+  out=$("$@" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "install_pythonscad: the $name run failed with code $rc. The engine's last lines:" >&2
+    printf '%s\n' "$out" | tail -n 5 >&2
+    exit "$rc"
+  fi
+  printf '%s\n' "$out"
+}
+
 step_check() {  # engine path
   local engine="$1" plate edit off
   mkdir -p "$DIR/check"
   cd "$DIR/check"
   printf '$fn=90;\ndifference(){ cube([40,30,5]); translate([10,15,-1]) cylinder(d=8,h=7); }\n' > plate.scad
   printf '$fn=90;\nunion(){ import("%s/plate.step"); translate([28,15,4]) cylinder(d=10,h=8); }\n' "$PWD" > edit.scad
-  plate=$("$engine" --enable=occt -o plate.step plate.scad 2>&1)
+  plate=$(run_engine plate.step "$engine" --enable=occt -o plate.step plate.scad)
   expect_export plate.step "STEP export: exact" "$plate"
-  edit=$("$engine" --enable=occt -o edit.step edit.scad 2>&1)
+  edit=$(run_engine edit.step "$engine" --enable=occt -o edit.step edit.scad)
   expect_export edit.step "STEP export: exact" "$edit"
-  off=$("$engine" -o off.step plate.scad 2>&1)
+  off=$(run_engine off.step "$engine" -o off.step plate.scad)
   expect_export off.step "STEP export: segmented" "$off"
 }
 

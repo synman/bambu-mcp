@@ -253,6 +253,9 @@ def _run_slicer(slicer, kind, project, out_dir):
     """Run the slicer with no shell; a failure names its return code and its last output line."""
     out_dir, project = os.path.abspath(out_dir), os.path.abspath(project)
     os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, SLICED)
+    if os.path.isfile(path):
+        os.remove(path)            # an old sliced file must never pass as this run's result
     cmd = slice_command(slicer, kind, out_dir, project)
     try:
         done = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -263,7 +266,6 @@ def _run_slicer(slicer, kind, project, out_dir):
         lines = [line for line in done.stdout.splitlines() if line.strip()]
         last = lines[-1].strip()[:ERROR_TAIL_CHARS] if lines else ""
         raise ValueError(f"the slicer returned {done.returncode}" + (f": {last}" if last else ""))
-    path = os.path.join(out_dir, SLICED)
     if not os.path.isfile(path):
         raise ValueError(f"the slicer wrote no {SLICED}")
     return path

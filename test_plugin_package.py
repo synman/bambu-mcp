@@ -1,4 +1,4 @@
-"""Tests for the Claude Code plugin package: the two manifests, .mcp.json and plugin_launch.py.
+"""Tests for the Claude Code plugin package: the two manifests, the server entry and plugin_launch.py.
 
 plugin_launch.py starts server.py over stdio from a virtual environment the plugin builds for
 itself. Its state table is tested row by row with a fake run and a fake execv, in temp folders,
@@ -35,6 +35,7 @@ EXPECTED_MCP = {
             "env": {
                 "BAMBU_MCP_SERVE_SKILLS": "0",
                 "BAMBU_MCP_LOG_FILE": "${CLAUDE_PLUGIN_DATA}/bambu-mcp.log",
+                "BAMBU_MCP_UPLOADS_DIR": "${CLAUDE_PLUGIN_DATA}/uploads",
             },
         }
     }
@@ -104,7 +105,7 @@ def _seed(data, version):
     (data / "venv" / ".bambu-mcp-version").write_text(version)
 
 
-# --- manifests and .mcp.json -------------------------------------------------
+# --- manifests and the server entry -------------------------------------------------
 
 
 def test_plugin_manifest_is_valid_and_names_the_plugin():
@@ -132,8 +133,42 @@ def test_marketplace_manifest_points_at_the_repo_root():
     assert entry["description"]
 
 
-def test_mcp_json_is_the_exact_server_entry():
-    assert _load(".mcp.json") == EXPECTED_MCP
+def test_the_server_entry_lives_in_the_plugin_manifest_and_is_exact():
+    manifest = _load(f"{PLUGIN_DIR}/plugin.json")
+    assert {"mcpServers": manifest["mcpServers"]} == EXPECTED_MCP
+
+
+def test_the_repo_root_holds_no_project_mcp_file():
+    """A root .mcp.json is also read as project config by anyone who opens a clone of the repo."""
+    assert not (ROOT / ".mcp.json").exists()
+
+
+def test_a_second_start_waits_for_the_first_install_and_then_installs_nothing():
+    import fcntl
+    import threading
+
+    pl = _pl()
+    run = FakeRun()
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp) / "data"
+        data.mkdir()
+        done = []
+        with (data / pl.LOCK_NAME).open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            worker = threading.Thread(target=lambda: done.append(pl.ensure_venv(ROOT, data, "9.9.9", run=run)))
+            worker.start()
+            worker.join(0.5)
+            assert worker.is_alive() and run.calls == [], run.calls
+            _seed(data, "9.9.9")
+            fcntl.flock(held, fcntl.LOCK_UN)
+        worker.join(10)
+        assert not worker.is_alive() and done == [data / "venv" / "bin" / "python3"], done
+        assert run.calls == [], run.calls
+
+
+def test_the_readme_says_what_moves_to_the_plugin_data_folder():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "The log and uploaded files move to the plugin's data folder." in readme
 
 
 # --- plugin_launch.py: the state table ----------------------------------------
@@ -170,6 +205,9 @@ def test_data_dir_prefers_the_flag_then_the_env_then_exits():
     assert pl.data_dir(["--data", "/a/b"], {"CLAUDE_PLUGIN_DATA": "/env"}) == Path("/a/b")
     assert pl.data_dir([], {"CLAUDE_PLUGIN_DATA": "/env"}) == Path("/env")
     assert "CLAUDE_PLUGIN_DATA" in _exits(lambda: pl.data_dir([], {}))
+    assert pl.data_dir(["--setup", "--data"], {"CLAUDE_PLUGIN_DATA": "/env"}) == Path("/env")
+    assert "CLAUDE_PLUGIN_DATA" in _exits(lambda: pl.data_dir(["--data"], {}))
+    assert pl.data_dir(["--data", ""], {"CLAUDE_PLUGIN_DATA": "/env"}) == Path("/env")
 
 
 def test_needs_install_only_when_the_venv_or_its_version_differs():
@@ -359,6 +397,14 @@ def test_launcher_source_never_writes_to_stdout():
         if "print(" in line:
             assert "file=sys.stderr" in line, line
     assert "sys.stdout" not in text
+
+
+def test_the_privacy_file_covers_what_the_plugin_adds():
+    text = (ROOT / "PRIVACY.md").read_text(encoding="utf-8")
+    for words in ("hooks/design_trigger.py", "It stores nothing, writes no file and contacts no host",
+                  "plugin_launch.py", "install_pythonscad.sh", "fetches the PythonSCAD source",
+                  "the log and the uploads go in the plugin's data folder"):
+        assert words in text, words
 
 
 if __name__ == "__main__":

@@ -3,13 +3,16 @@
 Starts server.py over stdio from a virtual environment under the plugin data folder. The venv
 gets the dependencies listed in pyproject.toml, never the plugin root itself, so nothing is
 written into the plugin folder; the server runs from the root. The venv is rebuilt when the
-pyproject.toml version changes. Standard library only. Once the server starts this process
+pyproject.toml version changes, under a lock file in the data folder, so two starts at once do not
+build over each other. A server still running from the old venv is not protected from that rebuild.
+Standard library only. Once the server starts this process
 speaks MCP over stdout, so it writes nothing to stdout: every message and all pip output go to
 stderr.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -18,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 VERSION_MARKER = ".bambu-mcp-version"
+LOCK_NAME = "install.lock"
 NEWER_PYTHONS = ("python3.13", "python3.12", "python3.14")
 
 
@@ -68,11 +72,33 @@ def needs_install(data: Path, version: str) -> bool:
     return marker.read_text(encoding="utf-8") != version
 
 
+@contextlib.contextmanager
+def _install_lock(data: Path):
+    """One install at a time per data folder: a second start waits here for the first."""
+    import fcntl
+
+    data.mkdir(parents=True, exist_ok=True)
+    with (data / LOCK_NAME).open("w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
 def ensure_venv(root: Path, data: Path, version: str, run=subprocess.run) -> Path:
-    venv = data / "venv"
-    python = _venv_python(venv)
+    python = _venv_python(data / "venv")
     if not needs_install(data, version):
         return python
+    with _install_lock(data):
+        if needs_install(data, version):
+            _build_venv(root, data, version, run)
+    return python
+
+
+def _build_venv(root: Path, data: Path, version: str, run) -> None:
+    venv = data / "venv"
+    python = _venv_python(venv)
     dependencies = read_dependencies(root)
     if not dependencies:
         raise SystemExit("bambu-mcp: pyproject.toml lists no dependencies to install")
@@ -88,7 +114,6 @@ def ensure_venv(root: Path, data: Path, version: str, run=subprocess.run) -> Pat
     if installed.returncode != 0:
         raise SystemExit("bambu-mcp: pip install failed; the next start tries again")
     (venv / VERSION_MARKER).write_text(version, encoding="utf-8")
-    return python
 
 
 def _server_args(argv: list[str]) -> list[str]:

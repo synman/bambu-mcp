@@ -38,8 +38,10 @@ extruder number. A part wider or deeper than the bed is refused, and the error n
 ## The printer model id
 
 The command line leaves `printer_model_id` empty in the sliced file. The id must be set before the file reaches a
-printer. Use the model code the server reports for the printer, for example through `get_printer_info`. Do not guess
-the code, and do not use a table from memory. The script refuses an id that is not 1 to 16 letters, digits or `-`,
+printer. It is the printer's model code, such as `O1D`, not its model name, such as `H2D`. `discover_printers` reports the
+code as `model`, and the model table in the `raw-commands` skill, its `codes-and-enums.md` file, maps each name
+to its code. `get_printer_info` gives the name, not the code. Do not guess the code. The script cannot tell a name
+from a code. The script refuses an id that is not 1 to 16 letters, digits or `-`,
 and it refuses to change an id the file already names.
 
 ## What was tried

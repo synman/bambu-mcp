@@ -30,7 +30,8 @@ Three things are stored outside that folder:
 - The server log, `bambu-mcp.log`, in the install folder. The environment
   variable `BAMBU_MCP_LOG_FILE` can name another path.
 - Uploaded files, in an `uploads` folder beside the code. The environment
-  variable `BAMBU_MCP_UPLOADS_DIR` can name another folder.
+  variable `BAMBU_MCP_UPLOADS_DIR` can name another folder. Installed as a
+  Claude Code plugin, the log and the uploads go in the plugin's data folder.
 - The MCP client file `~/.copilot/mcp-config.json`. The server writes the
   `MAX_MCP_OUTPUT_TOKENS` entry in it only when a response sets a new largest
   size and a quarter of that size in characters, rounded up, is more than the
@@ -127,6 +128,23 @@ Which listeners open depends on the transport the server is started with.
 
 The server sends no usage statistics and makes no call home. A search of the
 shipped Python files found no analytics, telemetry or reporting code.
+
+## Installed as a Claude Code plugin
+
+- The prompt hook (`hooks/design_trigger.py`) is handed each prompt you send,
+  by Claude Code. It looks for a few design phrases in the first 20,000
+  characters and may add two lines of context that point at the `cad-design`
+  skill. It stores nothing, writes no file and contacts no host.
+- The launcher (`plugin_launch.py`) builds a Python virtual environment in the
+  plugin's data folder, with a lock file beside it. See Installing below for
+  what it downloads.
+- The `cad-design` skill's scripts run only when asked. They read and write
+  the model, picture and slicer files you name, and they start the PythonSCAD
+  engine and your own slicer program on this machine.
+- `skills/cad-design/scripts/install_pythonscad.sh` runs only when you run it.
+  It installs build packages with Homebrew, fetches the PythonSCAD source and
+  its submodules from GitHub, and builds in `~/.bambu-mcp/pythonscad`, about
+  500 MB.
 
 ## Installing
 

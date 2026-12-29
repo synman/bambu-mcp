@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -1245,6 +1246,92 @@ def test_the_190_code_is_the_bare_stl_case_and_the_relative_folder_fact_is_recor
     assert "A relative output folder made Bambu Studio fail with 243" in SLICE_MD
     assert "Unable to open the file out.gcode.3mf.tmp" in SLICE_MD
 
+
+# --- found by the end-of-ask review ----------------------------------------------
+
+def _face_at(deg, size):
+    """One float32 triangle of the given size whose outward normal points deg degrees below the horizon."""
+    t = np.radians(deg)
+    pts = np.array([[[0.0, 0.0, 0.0], [0.0, size * np.sin(t), size * np.cos(t)], [size, 0.0, 0.0]]])
+    return pts.astype("<f4").astype(float)
+
+
+def test_a_face_at_the_overhang_limit_itself_passes_whatever_its_size():
+    assert pc.OVERHANG_TOL == 1e-4
+    for k in range(400):
+        got = pc.printable(_face_at(pc.OVERHANG_DEG, 1.01 + 0.37 * k), bed=(900, 900, 900))["overhang"]
+        assert got["ok"] is True and got["value"] == 0.0, (k, got)
+
+
+def test_a_face_a_tenth_of_a_degree_past_the_limit_is_an_overhang():
+    for k in range(50):
+        got = pc.printable(_face_at(pc.OVERHANG_DEG + 0.1, 1.01 + 0.37 * k), bed=(900, 900, 900))["overhang"]
+        assert got["ok"] is False and got["value"] > 0, (k, got)
+
+
+def test_render_never_passes_an_old_stl_as_this_runs_result():
+    scad = str(write(TMP / "stale.scad", "cube(1);\n"))
+    out = TMP / "stale.stl"
+    shutil.copyfile(BOX_STL, out)
+    with mock.patch.dict(os.environ, {"BAMBU_CAD_ENGINE": str(fake_engine("silent"))}):
+        try:
+            pc.render(scad, str(out))
+        except ValueError as exc:
+            assert "wrote no STL" in str(exc), str(exc)
+        else:
+            raise AssertionError("an old STL passed as the result of an engine that wrote nothing")
+    assert not out.exists()
+
+
+def test_slice_never_passes_an_old_sliced_file_as_this_runs_result():
+    saved = TMP / "saved-stale.3mf"
+    saved.write_bytes(_saved())
+    out_dir = TMP / "out-stale"
+    out_dir.mkdir(exist_ok=True)
+    (out_dir / "out.gcode.3mf").write_bytes(_sliced())
+    rc, got = _cli("slice", str(saved), str(out_dir), "--printer-model-id", "O1D",
+                   env={"BAMBU_CAD_SLICER": str(_fake_slicer()), "FAKE_MODE": "none"})
+    assert rc == 1 and got == {"error": "the slicer wrote no out.gcode.3mf"}, (rc, got)
+    assert not (out_dir / "out.gcode.3mf").exists()
+
+
+def test_a_built_engine_that_fails_names_the_run_its_code_and_its_last_line():
+    target = TMP / "engine_dies"
+    path = target / ENGINE_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write(path, f"#!{sys.executable}\nimport sys\nprint('dyld: library not loaded')\nsys.exit(134)\n").chmod(0o755)
+    rc, out, err = run_install(["--dir", str(target)], fake_bin("enginedies"))
+    assert rc == 134, (rc, out, err)
+    assert "the plate.step run failed with code 134" in err and "dyld: library not loaded" in err, err
+    assert "ready" not in out.split(), out
+
+
+def test_the_slicing_guide_says_where_the_model_code_comes_from():
+    text = (SKILL_DIR / "references" / "slicing.md").read_text(encoding="utf-8")
+    for words in ("`discover_printers` reports the", "its `codes-and-enums.md` file",
+                  "`get_printer_info` gives the name, not the code"):
+        assert words in text, words
+    assert "for example through `get_printer_info`" not in text
+    assert "model code, not its" in SKILL_MD
+
+
+def test_set_printer_model_id_refuses_a_sliced_file_with_no_id_to_set():
+    sp = _sp()
+    with zipfile.ZipFile(io.BytesIO(_sliced())) as z:
+        entries = {n: z.read(n) for n in z.namelist()}
+    info = entries["Metadata/slice_info.config"].decode("utf-8")
+    cut, count = re.subn(r'[ \t]*<metadata key="printer_model_id"[^>]*/>\n?', "", info)
+    assert count == 1, info
+    entries["Metadata/slice_info.config"] = cut.encode("utf-8")
+    _raises(lambda: sp.set_printer_model_id(_zipped(entries), "O1D"), "has no printer_model_id to set")
+
+
+def test_the_build_guide_and_readme_name_the_outside_programs_without_a_plugin_variable():
+    assert "${CLAUDE_PLUGIN" not in guide_text()
+    for ref in sorted((SKILL_DIR / "references").glob("*.md")):
+        assert "${CLAUDE_PLUGIN" not in ref.read_text(encoding="utf-8"), ref.name
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "Bambu Studio or OrcaSlicer" in readme and "PythonSCAD or OpenSCAD" in readme
 
 if __name__ == "__main__":
     failed = 0

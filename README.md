@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 1.21.1** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 1.21.2** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
@@ -86,7 +86,7 @@ claude plugin install bambu-mcp@bambu-mcp
   server's dependencies from `pyproject.toml`, which can take minutes. If the server does not come up, start Claude Code with `MCP_TIMEOUT=300000`, or build
   the environment first with `python3 plugin_launch.py --setup --data <the plugin's data folder>`.
 - Printers are added in chat with `add_printer`.
-- Printer state stays in `~/.bambu-mcp`. Only the log moves to the plugin's data folder.
+- Printer state stays in `~/.bambu-mcp`. The log and uploaded files move to the plugin's data folder.
 
 ## Client Configuration
 
@@ -249,7 +249,14 @@ Used through a declared package, so not declared again: `pydantic`, `starlette` 
 Standalone scripts only, not installed with the server: `scipy`
 (`thermal_snapshot_monitor.py`).
 
-`test_dependencies.py` enforces this section. A third-party import in a Python file that git
+Outside programs, needed only by the `cad-design` skill and installed by no step here:
+
+| Program | Used for |
+|---|---|
+| PythonSCAD or OpenSCAD | rendering a model. The skill's install script builds PythonSCAD on an Apple Silicon Mac with Homebrew and `git`, about 500 MB: `skills/cad-design/references/pythonscad-build.md` |
+| Bambu Studio or OrcaSlicer | slicing a checked part: `skills/cad-design/references/slicing.md` |
+
+`test_dependencies.py` enforces the package lists above. A third-party import in a Python file that git
 tracks or does not ignore fails it unless it is declared, listed above or in that test. So does a
 declared package that nothing imports.
 

@@ -93,7 +93,7 @@ A load from an AMS HT that is drying is refused. The refusal comes back in the c
 code `0x0500C04F`: "The AMS is drying and cannot perform this operation at the moment." Nothing loads.
 
 - `print_error` stays 0. The refusal shows in `get_hms_errors` as a `command_error` entry.
-- `load_filament` reports success when the command is sent. It does not wait for the reply. Check
-  `get_hms_errors` after a load.
+- `load_filament` waits up to 5 seconds for a refusal and returns it as an error with the printer's own
+  reason. A refusal that comes later than that shows only in `get_hms_errors`.
 - Check `dryer.state` before a load. `DRYING` blocks it. Stop the dry, or wait for it to end. A stop is a
   printer write: get the user's go-ahead first.
