@@ -62,24 +62,41 @@ def _cycle_bpm_log_level() -> None:
 # ── MCP server ─────────────────────────────────────────────────────────────
 # Version of record. Bumped by hand with every change to a serving file; hooks/version_bump_gate.py
 # blocks a commit that skips it, and pyproject.toml must read the same string (test_version.py).
-__version__ = "1.15.3"
+__version__ = "1.16.0"
+
+_SERVE_SKILLS_VAR = "BAMBU_MCP_SERVE_SKILLS"
+_INSTRUCTIONS_HEAD = (
+    "Bambu Lab 3D printers over the LAN: state, prints, filament, climate, files, camera and calibration. "
+    "Search for these tools for any question about, or change to, a Bambu printer or its job.\n"
+    "Every tool that changes a printer needs user_permission=True, set only after the user approves that exact "
+    "action. Every failure inside a tool comes back as {\"error\": \"<reason>\"}.\n"
+    "Skills, load the one that fits before you start: printing (start and control a print), printer-state (job, "
+    "stages, faults, pauses, temperatures), filament (AMS, spools, drying, K values, nozzles), print-watch (is the "
+    "print failing, detectors, alerts), camera-and-charts (snapshots, streams, dashboards), flow-tile-judge (flow "
+    "calibration tiles and max flow tower from a photo), print-flaw-tune (one rough or stringy spot on a finished "
+    "print), temperature-tower (pick a nozzle temperature from a tower), raw-commands (G-code, MQTT, protocol and enum facts).\n"
+)
+_LAST_SERVED = "If a skill does not load, call get_skill(name), or read skill://<name>/SKILL.md as a resource."
+_LAST_PLUGIN = ("The plugin that started this server brings these skills, so load them by name. "
+                "If one does not load, call get_skill(name).")
+
+
+def _serve_skills(environ=None) -> bool:
+    """False only when BAMBU_MCP_SERVE_SKILLS is 0: the plugin that started this server delivers them."""
+    env = os.environ if environ is None else environ
+    return env.get(_SERVE_SKILLS_VAR, "").strip() != "0"
+
+
+def _instructions(serve_skills: bool) -> str:
+    """The server instructions. Only the last sentence depends on whether this server serves skills."""
+    return _INSTRUCTIONS_HEAD + (_LAST_SERVED if serve_skills else _LAST_PLUGIN)
+
 
 mcp = sdk.make_server(
     "bambu-mcp",
-    instructions=(
-        "Bambu Lab 3D printers over the LAN: state, prints, filament, climate, files, camera and calibration. "
-        "Search for these tools for any question about, or change to, a Bambu printer or its job.\n"
-        "Every tool that changes a printer needs user_permission=True, set only after the user approves that exact "
-        "action. Every failure inside a tool comes back as {\"error\": \"<reason>\"}.\n"
-        "Skills, load the one that fits before you start: printing (start and control a print), printer-state (job, "
-        "stages, faults, pauses, temperatures), filament (AMS, spools, drying, K values, nozzles), print-watch (is the "
-        "print failing, detectors, alerts), camera-and-charts (snapshots, streams, dashboards), flow-tile-judge (flow "
-        "calibration tiles and max flow tower from a photo), print-flaw-tune (one rough or stringy spot on a finished "
-        "print), temperature-tower (pick a nozzle temperature from a tower), raw-commands (G-code, MQTT, protocol and enum facts).\n"
-        "If a skill does not load, call get_skill(name), or read skill://<name>/SKILL.md as a resource."
-    ),
+    instructions=_instructions(_serve_skills()),
     version=__version__,
-    skills=sdk.SKILLS_DIR,
+    skills=sdk.SKILLS_DIR if _serve_skills() else None,
 )
 
 # ── Register tools ─────────────────────────────────────────────────────────────
