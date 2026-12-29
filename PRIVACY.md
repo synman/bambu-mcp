@@ -138,6 +138,9 @@ shipped Python files found no analytics, telemetry or reporting code.
 - The launcher (`plugin_launch.py`) builds a Python virtual environment in the
   plugin's data folder, with a lock file beside it. See Installing below for
   what it downloads.
+- With a server address set, tool calls and their results go to that address
+  and nowhere else. The token is kept in Claude Code's credential store and is
+  sent only to that address.
 - The `cad-design` skill's scripts run only when asked. They read and write
   the model, picture and slicer files you name, and they start the PythonSCAD
   engine and your own slicer program on this machine.

@@ -36,6 +36,8 @@ EXPECTED_MCP = {
                 "BAMBU_MCP_SERVE_SKILLS": "0",
                 "BAMBU_MCP_LOG_FILE": "${CLAUDE_PLUGIN_DATA}/bambu-mcp.log",
                 "BAMBU_MCP_UPLOADS_DIR": "${CLAUDE_PLUGIN_DATA}/uploads",
+                "BAMBU_MCP_REMOTE_URL": "${user_config.server_url}",
+                "BAMBU_MCP_REMOTE_TOKEN": "${user_config.server_token}",
             },
         }
     }
@@ -405,6 +407,49 @@ def test_the_privacy_file_covers_what_the_plugin_adds():
                   "plugin_launch.py", "install_pythonscad.sh", "fetches the PythonSCAD source",
                   "the log and the uploads go in the plugin's data folder"):
         assert words in text, words
+
+
+def test_the_manifest_user_config_has_exactly_two_options_and_only_the_allowed_keys():
+    config = _load(f"{PLUGIN_DIR}/plugin.json")["userConfig"]
+    assert set(config) == {"server_url", "server_token"}
+    allowed = {"type", "title", "description", "required", "default", "sensitive"}
+    for option in config.values():
+        assert set(option) <= allowed, option
+    assert config["server_token"]["sensitive"] is True
+    assert not config["server_url"].get("sensitive", False)
+
+
+def test_remote_url_is_empty_for_a_missing_blank_or_unfilled_value():
+    pl = _pl()
+    assert pl.remote_url({}) == ""
+    assert pl.remote_url({"BAMBU_MCP_REMOTE_URL": "   "}) == ""
+    assert pl.remote_url({"BAMBU_MCP_REMOTE_URL": "${user_config.server_url}"}) == ""
+    assert pl.remote_url({"BAMBU_MCP_REMOTE_URL": " https://x.example/mcp "}) == "https://x.example/mcp"
+
+
+def test_main_with_a_remote_address_calls_the_bridge_and_no_local_setup():
+    pl = _pl()
+    env = {"BAMBU_MCP_REMOTE_URL": "http://127.0.0.1:1/mcp"}
+    with mock.patch("remote_bridge.main", return_value=7) as bridge, \
+            mock.patch.object(pl, "ensure_venv") as venv, \
+            mock.patch.object(pl, "find_python") as finder, \
+            mock.patch.object(pl.os, "execv") as execv:
+        rc = pl.main(["--data", "/unused"], environ=env, execv=execv)
+    assert rc == 7
+    bridge.assert_called_once_with(environ=env)
+    venv.assert_not_called()
+    finder.assert_not_called()
+    execv.assert_not_called()
+
+
+def test_setup_with_a_remote_address_prints_remote_mode_and_returns_zero():
+    pl = _pl()
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err), mock.patch.object(pl, "ensure_venv") as venv:
+        rc = pl.main(["--setup"], environ={"BAMBU_MCP_REMOTE_URL": "https://x.example/mcp"})
+    assert rc == 0
+    venv.assert_not_called()
+    assert "bambu-mcp: remote mode, nothing to set up" in err.getvalue()
 
 
 if __name__ == "__main__":

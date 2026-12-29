@@ -128,9 +128,22 @@ def _server_args(argv: list[str]) -> list[str]:
     return out
 
 
+def remote_url(environ) -> str:
+    """The server address the user gave the plugin, or empty when none was given."""
+    value = (environ.get("BAMBU_MCP_REMOTE_URL") or "").strip()
+    return "" if "${" in value else value
+
+
 def main(argv=None, environ=None, execv=os.execv) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     environ = os.environ if environ is None else environ
+    if remote_url(environ):
+        if "--setup" in argv:
+            print("bambu-mcp: remote mode, nothing to set up", file=sys.stderr)
+            return 0
+        import remote_bridge
+
+        return remote_bridge.main(environ=environ)
     newer = find_python(sys.version_info, shutil.which)
     if newer is not None:
         execv(newer, [newer, str(Path(__file__).resolve()), *argv])

@@ -37,6 +37,7 @@ VERSION_RE = re.compile(r'^__version__\s*=\s*["\']([^"\']+)["\']', re.M)
 SERVING = (
     "server.py",
     "plugin_launch.py",
+    "remote_bridge.py",
     "sdk.py",
     "admin_gate.py",
     "public_url.py",

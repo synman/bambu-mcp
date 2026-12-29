@@ -15,6 +15,21 @@
     "camera",
     "cad"
   ],
+  "userConfig": {
+    "server_url": {
+      "type": "string",
+      "title": "Server address",
+      "description": "Leave empty to run the printer server on this computer. To use a bambu-mcp server that already runs elsewhere, give its MCP address, such as https://printers.example.com/mcp.",
+      "default": ""
+    },
+    "server_token": {
+      "type": "string",
+      "title": "Server token",
+      "description": "The admin token of that server. Only used with a server address.",
+      "sensitive": true,
+      "default": ""
+    }
+  },
   "mcpServers": {
     "bambu-mcp": {
       "command": "python3",
@@ -24,7 +39,9 @@
       "env": {
         "BAMBU_MCP_SERVE_SKILLS": "0",
         "BAMBU_MCP_LOG_FILE": "${CLAUDE_PLUGIN_DATA}/bambu-mcp.log",
-        "BAMBU_MCP_UPLOADS_DIR": "${CLAUDE_PLUGIN_DATA}/uploads"
+        "BAMBU_MCP_UPLOADS_DIR": "${CLAUDE_PLUGIN_DATA}/uploads",
+        "BAMBU_MCP_REMOTE_URL": "${user_config.server_url}",
+        "BAMBU_MCP_REMOTE_TOKEN": "${user_config.server_token}"
       }
     }
   }
