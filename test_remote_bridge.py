@@ -133,6 +133,14 @@ def test_a_notification_answered_202_writes_nothing():
     assert fake.seen[0]["method"] == "POST"
 
 
+def test_a_202_reply_is_never_relayed_even_when_it_carries_a_body():
+    stray = {"jsonrpc": "2.0", "method": "notifications/message", "params": {}}
+    with remote_server() as fake:
+        fake.reply = lambda req: _json(stray, status=202)
+        msgs, _ = run(fake.url, [{"jsonrpc": "2.0", "method": "notifications/initialized"}])
+    assert msgs == [], msgs
+
+
 def test_the_bearer_header_is_sent_only_when_a_token_is_set():
     with remote_server() as fake:
         fake.reply = lambda req: _json(ANSWER)
