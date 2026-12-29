@@ -1,0 +1,53 @@
+# Slicing a checked part
+
+## Why a saved project and not a bare STL
+
+A bare STL does not slice for a two-nozzle printer: the slicer returns code 190 because it does not know the
+printer, nozzle, plate or filament. A project the user saved in their slicer carries all four. So the part's mesh
+goes into that project, and the slicer slices the project from the command line.
+
+## How the user saves the project
+
+In Bambu Studio or OrcaSlicer: pick the printer, the nozzle, the plate and the filament. Add any one object to the
+plate. Then File, Save Project As. The object is replaced, so it does not matter which one it is.
+
+## What `swap` keeps and drops
+
+`swap` keeps the project settings, the slice info, the filament sequence, the content types and the package
+relationships byte for byte. It drops the saved object, the thumbnails, the pictures and every other entry. It writes
+one object holding the part's mesh, centred on the bed in x and y, resting on z = 0. It keeps the saved object's
+extruder number. A part wider or deeper than the bed is refused, and the error names both sizes.
+
+## The two slicers
+
+- Bambu Studio 02.09.x and OrcaSlicer 2.5.5 both slice a saved project with
+  `--slice 1 --outputdir DIR --export-3mf out.gcode.3mf project.3mf`.
+- OrcaSlicer refuses a project saved by a newer Bambu Studio unless `--allow-newer-file` comes first. Without it the
+  return code is 232. The script adds the flag for OrcaSlicer only.
+- `BAMBU_CAD_SLICER` names the program to use. Without it the script looks at the two apps, then on the PATH.
+
+## Return codes
+
+- 190: measured with a bare STL, no saved project, for a two-nozzle printer. A saved project is the route. The message
+  holds the slicer's last output line.
+- A relative output folder made Bambu Studio fail with 243 at export (`Unable to open the file out.gcode.3mf.tmp`), so
+  the script hands the slicer absolute paths.
+- 232: OrcaSlicer read a project saved by a newer Bambu Studio. The script passes `--allow-newer-file` for OrcaSlicer.
+- A run past 900 seconds stops with a plain line.
+
+## The printer model id
+
+The command line leaves `printer_model_id` empty in the sliced file. The id must be set before the file reaches a
+printer. Use the model code the server reports for the printer, for example through `get_printer_info`. Do not guess
+the code, and do not use a table from memory. The script refuses an id that is not 1 to 16 letters, digits or `-`,
+and it refuses to change an id the file already names.
+
+## What was tried
+
+Only macOS was tried. Bambu Studio 02.09.x sliced a saved project and the result was read back. OrcaSlicer sliced a
+saved project too, but we never printed an OrcaSlicer file.
+
+## Printing
+
+Printing is not this skill's job. The sliced file goes to the `printing` skill, which uploads it and calls
+`print_file` only after the full summary and the user's yes.

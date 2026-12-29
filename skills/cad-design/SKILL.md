@@ -1,11 +1,11 @@
 ---
 name: cad-design
-description: Design a part to print and check the model. Use when a user wants a bracket, clip, spacer, plate or other small part made to a size, says "design a part", "make me a clip that fits", "model this bracket", or asks whether a designed part will print. It writes an OpenSCAD file, renders it with the PythonSCAD engine, draws it, measures it and checks it can be printed. Not for slicing or printing (printing skill), a temperature tower (temperature-tower) or one bad spot on a finished part (print-flaw-tune).
+description: Design a part to print and check the model. Use when a user wants a bracket, clip, spacer, plate or other small part made to a size, says "design a part", "make me a clip that fits", "model this bracket", or asks whether a designed part will print. It writes an OpenSCAD file, renders it with the PythonSCAD engine, draws it, measures it, checks it can be printed, and can slice it through the user's saved slicer project; printing stays with the printing skill. Not for a temperature tower (temperature-tower) or one bad spot on a finished part (print-flaw-tune).
 ---
 
 # Design a part and check the model
 
-This skill turns a plain ask into a checked STL file. It writes an OpenSCAD model, renders it with the PythonSCAD
+This skill turns a plain ask into a checked STL file, which it can then slice for the user's printer. It writes an OpenSCAD model, renders it with the PythonSCAD
 engine, draws it, measures it and checks that it can be printed. A number comes from the mesh, never from a picture.
 Pictures judge shape and placement only.
 
@@ -17,6 +17,8 @@ Pictures judge shape and placement only.
 - `SCRIPT`: the script file. In an installed plugin it is `${CLAUDE_PLUGIN_ROOT}/skills/cad-design/scripts/part_check.py`.
   When this skill is read through `get_skill` with no plugin, use the `skills/cad-design/scripts/part_check.py` file in
   the server folder.
+- `SLICE`: the slicing script. In an installed plugin it is `${CLAUDE_PLUGIN_ROOT}/skills/cad-design/scripts/slice_part.py`.
+  When this skill is read through `get_skill` with no plugin, use the `skills/cad-design/scripts/slice_part.py` file.
 - The PythonSCAD engine. `PY SCRIPT engine` shows the one it found. Build it once with
   `bash ${CLAUDE_PLUGIN_ROOT}/skills/cad-design/scripts/install_pythonscad.sh` (about 500 MB and a few minutes, on an
   Apple Silicon Mac with Homebrew only), see `references/pythonscad-build.md`. Or point `BAMBU_CAD_ENGINE` at a
@@ -24,7 +26,8 @@ Pictures judge shape and placement only.
 - For exact STEP the engine program takes `--enable=occt`: `engine --enable=occt -o part.step part.scad`. Read the
   `STEP export:` line every time; `segmented` means flat faces.
 
-Every command below is written `PY SCRIPT <command> ...`. Put the two values from above in place of `PY` and `SCRIPT`.
+Every command below is written `PY SCRIPT <command> ...` or `PY SLICE <command> ...`. Put the values from above in
+place of `PY`, `SCRIPT` and `SLICE`.
 
 ## Steps
 
@@ -47,6 +50,10 @@ For what FDM printing needs from a part, read `references/printability.md`.
 | `measure` | bounding box, volume, watertight and open edge count | `PY SCRIPT measure part.stl` |
 | `printable` | the five print checks against the bed and nozzle | `PY SCRIPT printable part.stl --bed 325 320 320 --nozzle 0.4` |
 | `draw` | one PNG: top, front and side views at one scale, sizes in mm | `PY SCRIPT draw part.stl part.png` |
+| `slicer` | prints the slicer program it found and its kind (`bambu` or `orca`) | `PY SLICE slicer` |
+| `swap` | puts the part's mesh into the user's saved project, see Slice | `PY SLICE swap project.3mf part.stl out.3mf --name clip` |
+| `slice` | slices a saved project with the slicer, with a 900 second limit | `PY SLICE slice out.3mf out_dir --printer-model-id O1D` |
+| `info` | time, weight, printer id, support flag and objects of a sliced file | `PY SLICE info out_dir/out.gcode.3mf` |
 
 Every command prints one JSON object. A failure prints `{"error": ...}` with a plain reason and exits 1. When the
 engine fails, the reason ends with the last line of its error output. A render that runs past 300 seconds stops with
@@ -80,9 +87,17 @@ Say, in this order:
   part, unless you measured it;
 - every assumption, such as a printer, nozzle or filament the user did not name.
 
-## Printing
+## Slice
 
-Slicing is not in this version yet. A print goes only through the `printing` skill and `print_file`, after the full
-summary and the user's yes.
+The slicer needs a project the user saved for their own printer, nozzle, plate and filament. This skill never invents
+presets. Read `references/slicing.md` first.
+
+1. Ask the user for their saved project (a `.3mf` they saved in Bambu Studio or OrcaSlicer, with one object on the plate).
+2. `PY SLICE swap project.3mf part.stl out.3mf --name clip`: puts the checked mesh in place of the saved object.
+3. `PY SLICE slice out.3mf out_dir --printer-model-id O1D`: slices it. Take the id from the printer's model code, see
+   `references/slicing.md`.
+4. Read the time, weight and `support_used` back to the user, with the file path.
+5. Hand off to the `printing` skill. It uploads the file and calls `print_file` only after the full summary and the
+   user's yes. This skill never prints.
 
 The way of working here was inspired by text-to-cad (MIT). See CREDITS.md.

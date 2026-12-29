@@ -6,6 +6,7 @@ No test needs the PythonSCAD engine: a fake engine script stands in for it.
 
 import argparse
 import importlib.util
+import io
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import sys
 import tempfile
 import traceback
 import types
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -375,7 +377,6 @@ def test_skill_head_credit_and_length():
     value = desc[0][len("description: "):]
     assert ": " not in value and " #" not in value and "Not for" in value, value
     assert "The way of working here was inspired by text-to-cad (MIT). See CREDITS.md." in SKILL_MD
-    assert "Slicing is not in this version yet." in SKILL_MD
     assert "scripts/install_pythonscad.sh" in SKILL_MD and "references/pythonscad-build.md" in SKILL_MD
 
 
@@ -772,6 +773,477 @@ def test_step_check_writes_the_two_scad_files_in_the_check_folder():
     edit = (d / "check" / "edit.scad").read_text(encoding="utf-8")
     assert plate == "$fn=90;\ndifference(){ cube([40,30,5]); translate([10,15,-1]) cylinder(d=8,h=7); }\n", plate
     assert edit == f'$fn=90;\nunion(){{ import("{d}/check/plate.step"); translate([28,15,4]) cylinder(d=10,h=8); }}\n', edit
+
+
+# ---- slicing: scripts/slice_part.py, references/slicing.md, the Slice section of SKILL.md ----------------------
+
+SLICE_SCRIPT = SKILL_DIR / "scripts" / "slice_part.py"
+SLICE_MD = (SKILL_DIR / "references" / "slicing.md").read_text(encoding="utf-8") if (SKILL_DIR / "references" / "slicing.md").exists() else ""
+PROJ = "Metadata/project_settings.config"
+KEPT = ("[Content_Types].xml", "_rels/.rels", PROJ, "Metadata/slice_info.config", "Metadata/filament_sequence.json")
+BAMBU_APP = "/Applications/BambuStudio.app/Contents/MacOS/BambuStudio"
+ORCA_APP = "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer"
+BED = ("0x0", "350x0", "350x320", "0x320")
+SAVED_MODEL = ('<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" '
+               'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n'
+               ' <metadata name="Application">BambuStudio-02.09.02.65</metadata>\n <resources/>\n <build/>\n</model>\n')
+SLICE_INFO = ('<?xml version="1.0" encoding="UTF-8"?>\n<config>\n  <header>\n'
+              '    <header_item key="X-BBL-Client-Version" value="02.09.02.65"/>\n  </header>\n  <plate>\n'
+              '    <metadata key="index" value="1"/>\n'
+              '    <metadata key="printer_model_id" value="{id}"/>\n'
+              '    <metadata key="nozzle_diameters" value="0.4"/>\n'
+              '    <metadata key="prediction" value="{time}"/>\n'
+              '    <metadata key="weight" value="{weight}"/>\n'
+              '    <metadata key="support_used" value="{support}"/>\n'
+              '    <object identify_id="1" name="part" skipped="false"/>\n'
+              '    <filament id="1" type="TPU" used_m="1.2" used_g="3.45"/>\n  </plate>\n</config>\n')
+FAKE_BODY = ("import os, shutil, sys\n"
+             "args = sys.argv[1:]\n"
+             "out = args[args.index('--outputdir') + 1]\n"
+             "mode = os.environ.get('FAKE_MODE', 'ok')\n"
+             "if mode == 'fail':\n"
+             "    print('loading the project')\n"
+             "    print('ERROR: the model does not fit the plate', flush=True)\n"
+             "    sys.exit(190)\n"
+             "if mode == 'ok':\n"
+             "    shutil.copy(os.environ['FAKE_SLICED'], os.path.join(out, 'out.gcode.3mf'))\n"
+             "sys.exit(0)\n")
+
+
+def _sp():
+    """The slice script loaded by path. A missing file fails the test that asks for it."""
+    spec = importlib.util.spec_from_file_location("slice_part", SLICE_SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _zipped(entries):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in entries.items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+def _unzip(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        return {n: z.read(n) for n in z.namelist()}
+
+
+def _saved(extruder="6", objects=1, bed=BED, drop_bed=False, extra=None):
+    """A saved project of the shape the slicer writes: one object, one plate, thumbnails, an old mesh."""
+    settings = {"printer_model": "Bambu Lab H2D"}
+    if not drop_bed:
+        settings["printable_area"] = list(bed)
+    one = (f'  <object id="2">\n    <metadata key="name" value="Saved"/>\n'
+           f'    <metadata key="extruder" value="{extruder}"/>\n'
+           '    <part id="1" subtype="normal_part">\n      <metadata key="name" value="Saved"/>\n    </part>\n  </object>\n')
+    plate = ('  <plate>\n    <metadata key="plater_id" value="1"/>\n    <model_instance>\n'
+             '      <metadata key="object_id" value="2"/>\n    </model_instance>\n  </plate>\n')
+    entries = {
+        "[Content_Types].xml": b"<Types/>", "_rels/.rels": b"<Relationships/>",
+        PROJ: json.dumps(settings).encode(), "3D/3dmodel.model": SAVED_MODEL.encode(),
+        "3D/Objects/object_1.model": b"<old/>" * 5000,
+        "Metadata/model_settings.config": ("<config>\n" + one * objects + plate + "</config>\n").encode(),
+        "Metadata/slice_info.config": b"<config>info</config>",
+        "Metadata/filament_sequence.json": b'{"plate_1": {}}',
+        "Metadata/plate_1.png": b"PNG", "Auxiliaries/.thumbnails/thumbnail_3mf.png": b"THUMB",
+    }
+    return _zipped(entries | (extra or {}))
+
+
+def _sliced(model_id="", time=1234, weight="3.45", support="false", objects=("part",)):
+    info = SLICE_INFO.format(id=model_id, time=time, weight=weight, support=support)
+    if objects != ("part",):
+        info = info.replace('    <object identify_id="1" name="part" skipped="false"/>\n',
+                            "".join(f'    <object identify_id="{i + 1}" name="{n}" skipped="false"/>\n'
+                                    for i, n in enumerate(objects)))
+    return _zipped({"Metadata/plate_1.gcode": b"G28\n", "Metadata/plate_1.gcode.md5": b"0" * 32,
+                    "Metadata/slice_info.config": info.encode(), "3D/3dmodel.model": b"<model/>"})
+
+
+def _raises(fn, text):
+    try:
+        fn()
+    except ValueError as exc:
+        assert text in str(exc), str(exc)
+        return
+    raise AssertionError(f"no ValueError naming {text!r}")
+
+
+def _object_vertices(model_bytes):
+    text = _unzip(model_bytes)["3D/Objects/object_1.model"].decode("utf-8")
+    verts = [tuple(float(v) for v in m) for m in re.findall(r'<vertex x="([^"]+)" y="([^"]+)" z="([^"]+)"', text)]
+    return verts, text.count("<triangle ")
+
+
+def test_swap_refuses_bytes_that_are_not_a_zip():
+    _raises(lambda: _sp().swap_mesh(b"not a zip", box_tris(40, 20, 5)), "not a slicer project")
+
+
+def test_swap_refuses_a_project_missing_any_required_entry():
+    for name in (PROJ, "3D/3dmodel.model", "Metadata/model_settings.config"):
+        data = _unzip(_saved())
+        del data[name]
+        _raises(lambda: _sp().swap_mesh(_zipped(data), box_tris(40, 20, 5)), "not a slicer project")
+
+
+def test_swap_refuses_a_sliced_project_with_its_named_reason():
+    sliced = _saved(extra={"Metadata/plate_1.gcode": b"G28"})
+    _raises(lambda: _sp().swap_mesh(sliced, box_tris(40, 20, 5)),
+            "this file is already sliced: give the saved project")
+
+
+def test_swap_needs_exactly_one_object_in_the_saved_project():
+    _raises(lambda: _sp().swap_mesh(_saved(objects=0), box_tris(40, 20, 5)), "the project must hold one object")
+    _raises(lambda: _sp().swap_mesh(_saved(objects=2), box_tris(40, 20, 5)), "the project must hold one object")
+
+
+def test_swap_names_a_printable_area_that_is_missing_or_unreadable():
+    _raises(lambda: _sp().swap_mesh(_saved(drop_bed=True), box_tris(40, 20, 5)), "printable_area")
+    _raises(lambda: _sp().swap_mesh(_saved(bed=("axb", "350x0", "350x320")), box_tris(40, 20, 5)), "printable_area")
+
+
+def test_swap_refuses_a_part_wider_or_deeper_than_the_bed_and_names_both_sizes():
+    _raises(lambda: _sp().swap_mesh(_saved(), box_tris(351, 20, 5)), "351")
+    _raises(lambda: _sp().swap_mesh(_saved(), box_tris(351, 20, 5)), "350")
+    _raises(lambda: _sp().swap_mesh(_saved(), box_tris(40, 321, 5)), "321")
+    _raises(lambda: _sp().swap_mesh(_saved(), box_tris(40, 321, 5)), "320")
+    out, _ = _sp().swap_mesh(_saved(), box_tris(350, 320, 5))
+    assert out
+
+
+def test_swap_keeps_the_kept_entries_byte_for_byte_and_drops_the_rest():
+    out, _ = _sp().swap_mesh(_saved(), box_tris(40, 20, 5))
+    got, src = _unzip(out), _unzip(_saved())
+    assert set(KEPT) <= set(got)
+    for name in KEPT:
+        assert got[name] == src[name], name
+    for dropped in ("Metadata/plate_1.png", "Auxiliaries/.thumbnails/thumbnail_3mf.png"):
+        assert dropped not in got, dropped
+    assert got["3D/Objects/object_1.model"] != src["3D/Objects/object_1.model"]
+    assert len(got["3D/Objects/object_1.model"]) < len(src["3D/Objects/object_1.model"])
+
+
+def test_swap_writes_the_mesh_with_the_box_counts_and_reads_back_the_size():
+    out, info = _sp().swap_mesh(_saved(), box_tris(40, 20, 5))
+    verts, faces = _object_vertices(out)
+    assert (len(verts), faces) == (8, 12), (len(verts), faces)
+    size = [max(v[i] for v in verts) - min(v[i] for v in verts) for i in range(3)]
+    assert all(abs(a - b) < 1e-4 for a, b in zip(size, (40, 20, 5))), size
+    assert info["triangles"] == 12 and info["points"] == 8, info
+    assert info["size_mm"] == [40, 20, 5], info
+
+
+def test_swap_merges_points_only_within_one_hundred_thousandth_of_a_millimetre():
+    near = box_tris(40, 20, 5)
+    near[0, 0, 0] += 1e-7
+    assert _sp().swap_mesh(_saved(), near)[1]["points"] == 8
+    far = box_tris(40, 20, 5)
+    far[0, 0, 0] += 1e-3
+    assert _sp().swap_mesh(_saved(), far)[1]["points"] == 9
+
+
+def test_swap_centres_the_part_on_the_bed_and_rests_it_on_z_zero():
+    shifted = box_tris(40, 20, 5) + np.array([100.0, 50.0, -4.4])
+    out, info = _sp().swap_mesh(_saved(), shifted)
+    model = _unzip(out)["3D/3dmodel.model"].decode("utf-8")
+    tx, ty, tz = (float(v) for v in re.search(r'<item [^>]*transform="[^"]*? ([^" ]+) ([^" ]+) ([^" ]+)"', model).groups())
+    assert (tx, ty, tz) == (175.0, 160.0, 0.0), (tx, ty, tz)
+    verts, _ = _object_vertices(out)
+    assert min(v[2] for v in verts) == 0.0 and max(v[2] for v in verts) == 5.0
+    assert info["placed_at_mm"] == [175, 160, 2.5], info
+    assert info["bed_mm"] == [350, 320], info
+
+
+def test_swap_carries_the_saved_extruder_value_into_the_settings_and_the_report():
+    out, info = _sp().swap_mesh(_saved(extruder="3"), box_tris(40, 20, 5))
+    assert info["extruder"] == "3", info
+    config = _unzip(out)["Metadata/model_settings.config"].decode("utf-8")
+    assert '<metadata key="extruder" value="3"/>' in config, config
+    assert config.count("<object ") == 1 and config.count('subtype="normal_part"') == 1
+    assert config.count("<model_instance>") == 1 and config.count("<plate>") == 1
+    assert '<metadata key="name" value="part"/>' in config
+    out2, info2 = _sp().swap_mesh(_saved(extruder="6"), box_tris(40, 20, 5), name="bracket")
+    assert info2["extruder"] == "6"
+    assert '<metadata key="name" value="bracket"/>' in _unzip(out2)["Metadata/model_settings.config"].decode("utf-8")
+
+
+def test_swap_keeps_the_application_line_the_slicer_reads_the_settings_by():
+    out, _ = _sp().swap_mesh(_saved(), box_tris(40, 20, 5))
+    model = _unzip(out)["3D/3dmodel.model"].decode("utf-8")
+    assert '<metadata name="Application">BambuStudio-02.09.02.65</metadata>' in model
+
+
+def test_slice_command_puts_the_allow_newer_flag_first_for_orca_only():
+    sp = _sp()
+    assert sp.slice_command("/x/BambuStudio", "bambu", "/out", "/p.3mf") == [
+        "/x/BambuStudio", "--slice", "1", "--outputdir", "/out", "--export-3mf", "out.gcode.3mf", "/p.3mf"]
+    assert sp.slice_command("/x/orca-slicer", "orca", "/out", "/p.3mf") == [
+        "/x/orca-slicer", "--allow-newer-file", "--slice", "1", "--outputdir", "/out", "--export-3mf",
+        "out.gcode.3mf", "/p.3mf"]
+
+
+def test_find_slicer_prefers_the_environment_then_the_apps_then_the_path():
+    sp = _sp()
+    nothing = lambda name: None  # noqa: E731
+    got = sp.find_slicer({"BAMBU_CAD_SLICER": "/env/OrcaSlicer"}, nothing, {"/env/OrcaSlicer", BAMBU_APP}.__contains__)
+    assert got == ("/env/OrcaSlicer", "orca"), got
+    got = sp.find_slicer({"BAMBU_CAD_SLICER": "/gone"}, nothing, {BAMBU_APP, ORCA_APP}.__contains__)
+    assert got == (BAMBU_APP, "bambu"), got
+    got = sp.find_slicer({}, nothing, {ORCA_APP}.__contains__)
+    assert got == (ORCA_APP, "orca"), got
+    got = sp.find_slicer({}, {"bambu-studio": "/usr/local/bin/bambu-studio"}.get, lambda p: False)
+    assert got == ("/usr/local/bin/bambu-studio", "bambu"), got
+    got = sp.find_slicer({}, {"orca-slicer": "/usr/local/bin/orca-slicer"}.get, lambda p: False)
+    assert got == ("/usr/local/bin/orca-slicer", "orca"), got
+    try:
+        sp.find_slicer({}, nothing, lambda p: False)
+    except ValueError as exc:
+        assert str(exc) == ("no slicer found. Install Bambu Studio or OrcaSlicer, or set BAMBU_CAD_SLICER "
+                            "to its program."), str(exc)
+    else:
+        raise AssertionError("no slicer must raise")
+
+
+def test_read_sliced_gives_the_time_weight_id_support_and_objects():
+    got = _sp().read_sliced(_sliced(model_id="", time=1234, weight="3.45", support="true", objects=("part", "clip")))
+    assert got == {"print_time_s": 1234, "weight_g": 3.45, "printer_model_id": "", "support_used": True,
+                   "objects": ["part", "clip"]}, got
+
+
+def test_read_sliced_refuses_a_file_with_no_sliced_plate():
+    _raises(lambda: _sp().read_sliced(_zipped({"3D/3dmodel.model": b"<model/>"})), "this file holds no sliced plate")
+
+
+def test_set_printer_model_id_sets_the_value_and_changes_no_other_entry():
+    sliced = _sliced(model_id="")
+    out = _sp().set_printer_model_id(sliced, "O1D")
+    got, src = _unzip(out), _unzip(sliced)
+    assert got["Metadata/slice_info.config"].decode("utf-8") == \
+        src["Metadata/slice_info.config"].decode("utf-8").replace('value=""', 'value="O1D"', 1)
+    assert _sp().read_sliced(out)["printer_model_id"] == "O1D"
+    for name in src:
+        if name != "Metadata/slice_info.config":
+            assert got[name] == src[name], name
+
+
+def test_set_printer_model_id_refuses_a_bad_id_and_a_different_existing_one():
+    sp = _sp()
+    for bad in ("", "A" * 17, "O 1D", "O_1D", "O1D."):
+        _raises(lambda: sp.set_printer_model_id(_sliced(), bad), "printer_model_id")
+    sp.set_printer_model_id(_sliced(), "A" * 16)
+    sp.set_printer_model_id(_sliced(), "O-1D")
+    _raises(lambda: sp.set_printer_model_id(_sliced(model_id="H2D"), "O1D"), "H2D")
+    _raises(lambda: sp.set_printer_model_id(_sliced(model_id="H2D"), "O1D"), "O1D")
+    again = sp.set_printer_model_id(_sliced(model_id="O1D"), "O1D")
+    assert sp.read_sliced(again)["printer_model_id"] == "O1D"
+
+
+def test_the_printer_id_pattern_and_the_slice_limits_are_the_named_values():
+    sp = _sp()
+    assert sp.PRINTER_ID_RE.fullmatch("A" * 16) and sp.PRINTER_ID_RE.fullmatch("O-1D")
+    assert not sp.PRINTER_ID_RE.fullmatch("A" * 17) and not sp.PRINTER_ID_RE.fullmatch("O_1D")
+    assert sp.SLICE_TIMEOUT_S == 900 and sp.ERROR_TAIL_CHARS == 300
+    assert sp.KEPT == KEPT, sp.KEPT
+
+
+def _fake_slicer(name="fake-bambu-studio"):
+    path = TMP / name
+    path.write_text("#!" + sys.executable + "\n" + FAKE_BODY, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _cli(*args, env=None, cwd=None):
+    run_env = dict(os.environ)
+    run_env.update(env or {})
+    done = subprocess.run([sys.executable, str(SLICE_SCRIPT), *args], capture_output=True, text=True,
+                          env=run_env, timeout=120, cwd=cwd)
+    return done.returncode, json.loads(done.stdout)
+
+
+def test_slice_command_runs_the_slicer_and_reads_back_the_sliced_file():
+    saved = TMP / "saved-ok.3mf"
+    saved.write_bytes(_saved())
+    sliced = TMP / "sliced-ok.3mf"
+    sliced.write_bytes(_sliced())
+    out_dir = TMP / "out-ok"
+    slicer = _fake_slicer()
+    rc, got = _cli("slice", str(saved), str(out_dir), "--printer-model-id", "O1D",
+                   env={"BAMBU_CAD_SLICER": str(slicer), "FAKE_MODE": "ok", "FAKE_SLICED": str(sliced)})
+    assert rc == 0, got
+    assert got["sliced"] == str(out_dir / "out.gcode.3mf"), got
+    assert got["slicer"] == str(slicer) and got["kind"] == "bambu", got
+    assert got["printer_model_id"] == "O1D" and got["print_time_s"] == 1234, got
+    assert _sp().read_sliced((out_dir / "out.gcode.3mf").read_bytes())["printer_model_id"] == "O1D"
+
+
+def test_slice_command_hands_the_slicer_absolute_paths_when_given_relative_ones():
+    work = TMP / "relative-work"
+    work.mkdir(exist_ok=True)
+    (work / "saved.3mf").write_bytes(_saved())
+    (TMP / "sliced-rel.3mf").write_bytes(_sliced())
+    rc, got = _cli("slice", "saved.3mf", "relout", env={"BAMBU_CAD_SLICER": str(_fake_slicer()),
+                   "FAKE_MODE": "ok", "FAKE_SLICED": str(TMP / "sliced-rel.3mf")}, cwd=str(work))
+    assert rc == 0, got
+    assert os.path.isabs(got["sliced"]) and got["sliced"].endswith(os.sep + "relout" + os.sep + "out.gcode.3mf"), got
+
+
+def test_slice_command_names_a_nonzero_return_code_with_the_last_output_line():
+    saved = TMP / "saved-fail.3mf"
+    saved.write_bytes(_saved())
+    rc, got = _cli("slice", str(saved), str(TMP / "out-fail"),
+                   env={"BAMBU_CAD_SLICER": str(_fake_slicer()), "FAKE_MODE": "fail"})
+    assert rc == 1, got
+    assert got == {"error": "the slicer returned 190: ERROR: the model does not fit the plate"}, got
+
+
+def test_slice_command_says_when_the_slicer_wrote_no_file():
+    saved = TMP / "saved-none.3mf"
+    saved.write_bytes(_saved())
+    rc, got = _cli("slice", str(saved), str(TMP / "out-none"),
+                   env={"BAMBU_CAD_SLICER": str(_fake_slicer()), "FAKE_MODE": "none"})
+    assert rc == 1, got
+    assert got == {"error": "the slicer wrote no out.gcode.3mf"}, got
+
+
+def test_swap_and_info_commands_print_one_json_object_and_fail_with_exit_1():
+    bad = TMP / "not-a-project.3mf"
+    bad.write_bytes(b"plain text")
+    stl = TMP / "box.stl"
+    _stl_file(stl, box_tris(40, 20, 5))
+    rc, got = _cli("swap", str(bad), str(stl), str(TMP / "never.3mf"))
+    assert rc == 1 and got == {"error": "not a slicer project"}, (rc, got)
+    assert not (TMP / "never.3mf").exists()
+    saved = TMP / "saved-swap.3mf"
+    saved.write_bytes(_saved())
+    rc, got = _cli("swap", str(saved), str(stl), str(TMP / "swapped.3mf"), "--name", "clip")
+    assert rc == 0 and got["size_mm"] == [40, 20, 5] and got["extruder"] == "6", (rc, got)
+    assert (TMP / "swapped.3mf").is_file()
+    rc, got = _cli("info", str(TMP / "swapped.3mf"))
+    assert rc == 1 and got == {"error": "this file holds no sliced plate"}, (rc, got)
+
+
+def _stl_file(path, tris):
+    record = np.zeros(len(tris), dtype=np.dtype([("normal", "<f4", (3,)), ("v", "<f4", (3, 3)), ("attr", "<u2")]))
+    record["v"] = tris
+    Path(path).write_bytes(b"\0" * 80 + struct.pack("<I", len(tris)) + record.tobytes())
+
+
+SLICE_COMMANDS = ("slicer", "swap", "slice", "info")
+
+
+def test_every_slice_command_in_skill_md_is_a_real_command_and_each_is_named():
+    script = SLICE_SCRIPT.read_text(encoding="utf-8")
+    real = set(re.findall(r'add_parser\("(\w+)"', script))
+    assert real == set(SLICE_COMMANDS), real
+    used = set(re.findall(r"PY SLICE (\w+)", SKILL_MD))
+    assert used == real, (used, real)
+    assert "`SLICE`" in SKILL_MD and "${CLAUDE_PLUGIN_ROOT}/skills/cad-design/scripts/slice_part.py" in SKILL_MD
+
+
+def test_skill_slice_section_names_the_steps_and_the_yes_before_print_file():
+    section = SKILL_MD[SKILL_MD.index("## Slice"):]
+    assert "swap" in section and "slice" in section and "support_used" in section, section
+    assert "print_file" in section and "yes" in section, section
+    assert "Slicing is not in this version yet" not in SKILL_MD
+    assert len(SKILL_MD.splitlines()) <= 150, len(SKILL_MD.splitlines())
+
+
+def test_slicing_reference_is_short_and_holds_the_codes_the_flag_and_the_id_source():
+    assert SLICE_MD, "references/slicing.md is missing"
+    assert len(SLICE_MD.splitlines()) <= 80, len(SLICE_MD.splitlines())
+    for text in ("190", "232", "--allow-newer-file", "printer_model_id", "get_printer_info", "macOS", "OrcaSlicer"):
+        assert text in SLICE_MD, text
+    assert "print_file" in SLICE_MD and "yes" in SLICE_MD
+
+
+def test_weld_keeps_a_ten_thousandth_apart_and_merges_a_millionth():
+    apart = box_tris(40, 20, 5)
+    apart[0, 0, 0] += 1e-4
+    assert len(_object_vertices(_sp().swap_mesh(_saved(), apart)[0])[0]) == 9
+    merged = box_tris(40, 20, 5)
+    merged[0, 0, 0] += 1e-6
+    assert len(_object_vertices(_sp().swap_mesh(_saved(), merged)[0])[0]) == 8
+
+
+def test_path_names_put_bambu_studio_before_orca_when_both_are_on_the_path():
+    found = {"bambu-studio": "/p/bs", "orca-slicer": "/p/os"}
+    assert _sp().find_slicer({}, found.get, lambda p: False) == ("/p/bs", "bambu")
+
+
+def test_a_printable_area_with_only_two_points_is_refused_by_name():
+    _raises(lambda: _sp().swap_mesh(_saved(bed=("0x0", "350x320")), box_tris(40, 20, 5)), "printable_area")
+
+
+def test_a_project_holding_only_a_plate_2_gcode_is_refused_as_sliced():
+    sliced = _saved(extra={"Metadata/plate_2.gcode": b"G28"})
+    _raises(lambda: _sp().swap_mesh(sliced, box_tris(40, 20, 5)), "this file is already sliced")
+
+
+def test_a_bed_that_does_not_start_at_zero_moves_the_centre_to_its_own_middle():
+    bed = ("10x20", "110x20", "110x220", "10x220")
+    out, info = _sp().swap_mesh(_saved(bed=bed), box_tris(40, 20, 5))
+    model = _unzip(out)["3D/3dmodel.model"].decode("utf-8")
+    tx, ty, tz = (float(v) for v in re.search(r'<item [^>]*transform="[^"]*? ([^" ]+) ([^" ]+) ([^" ]+)"', model).groups())
+    assert (tx, ty, tz) == (60.0, 120.0, 0.0), (tx, ty, tz)
+    assert info["placed_at_mm"] == [60, 120, 2.5], info
+
+
+def test_slice_run_passes_the_900_second_timeout_and_names_it_when_it_expires():
+    import subprocess as sub
+    sp = _sp()
+    seen = {}
+
+    def expire(cmd, **kwargs):
+        seen["timeout"] = kwargs.get("timeout")
+        raise sub.TimeoutExpired(cmd, kwargs.get("timeout"))
+
+    saved = TMP / "saved-timeout.3mf"
+    saved.write_bytes(_saved())
+    with mock.patch.object(sp.subprocess, "run", expire):
+        try:
+            sp._run_slicer(str(_fake_slicer()), "bambu", str(saved), str(TMP / "out-timeout"))
+        except ValueError as exc:
+            assert str(exc) == "the slicer did not finish in 900 seconds", str(exc)
+        else:
+            raise AssertionError("an expired slicer must raise")
+    assert seen["timeout"] == 900, seen
+
+
+def test_a_name_with_quotes_an_ampersand_and_angle_brackets_writes_readable_xml():
+    import xml.etree.ElementTree as ET
+    name = 'a "b" & <c>'
+    stl = TMP / "box-name.stl"
+    _stl_file(stl, box_tris(40, 20, 5))
+    saved = TMP / "saved-name.3mf"
+    saved.write_bytes(_saved())
+    rc, got = _cli("swap", str(saved), str(stl), str(TMP / "named.3mf"), "--name", name)
+    assert rc == 0, got
+    config = _unzip((TMP / "named.3mf").read_bytes())["Metadata/model_settings.config"].decode("utf-8")
+    root = ET.fromstring(config)
+    assert root.find("object/metadata[@key='name']").get("value") == name
+    assert root.find("object/part/metadata[@key='name']").get("value") == name
+
+
+def test_the_description_says_it_slices_and_leaves_printing_to_the_printing_skill():
+    desc = next(line for line in SKILL_MD.split("---")[1].splitlines() if line.startswith("description:"))
+    assert "slice" in desc and "printing skill" in desc, desc
+    assert "Not for slicing or printing" not in desc, desc
+    for trigger in ('"design a part"', '"make me a clip that fits"', '"model this bracket"', "will print"):
+        assert trigger in desc, trigger
+
+
+def test_the_skill_opening_says_the_checked_stl_can_then_be_sliced():
+    assert "checked STL file, which it can then slice for the user's printer" in SKILL_MD
+
+
+def test_the_190_code_is_the_bare_stl_case_and_the_relative_folder_fact_is_recorded():
+    assert "190: measured with a bare STL, no saved project" in SLICE_MD, SLICE_MD
+    assert "A relative output folder made Bambu Studio fail with 243" in SLICE_MD
+    assert "Unable to open the file out.gcode.3mf.tmp" in SLICE_MD
 
 
 if __name__ == "__main__":
