@@ -1,0 +1,134 @@
+# Privacy
+
+This file says what bambu-mcp stores, what it connects to, what it exposes on
+your network, and what it sends. Each statement matches the code in this repo.
+
+## What it stores on your machine
+
+Most state goes in `~/.bambu-mcp`:
+
+- Printer credentials: `secrets.enc`, encrypted with AES-256-GCM. The key is
+  kept in the OS keychain, or in `master.key` in the same folder when no
+  keychain is available. An environment variable can supply the key instead.
+- Printers you disconnected: `connection_<printer>.json`. Printers that are
+  connected have no file.
+- Your preferences: `user_prefs.json`.
+- The running job's project path: `active_project_<printer>.json`, removed
+  when the job ends.
+- The last job-health result, without image data: `job_health_<printer>.json`.
+- Plate images for the stream page: `plate_thumb_<printer>.png` and
+  `plate_layout_<printer>.png`.
+- The daemon's port and process ID: `daemon.port` and `daemon.pid`. These are
+  written only in streamable HTTP mode (`server.py`).
+- The largest response size seen so far: `response_size_tracker.json`. The
+  file is rewritten each time a response is larger than every response before it.
+- The log level switch: `log-switch`, unless `BAMBU_MCP_LOG_SWITCH` names
+  another path.
+
+Three things are stored outside that folder:
+
+- The server log, `bambu-mcp.log`, in the install folder. The environment
+  variable `BAMBU_MCP_LOG_FILE` can name another path.
+- Uploaded files, in an `uploads` folder beside the code. The environment
+  variable `BAMBU_MCP_UPLOADS_DIR` can name another folder.
+- The MCP client file `~/.copilot/mcp-config.json`. The server writes the
+  `MAX_MCP_OUTPUT_TOKENS` entry in it only when a response sets a new largest
+  size and a quarter of that size in characters, rounded up, is more than the
+  token limit the server started with. The new value takes effect at the next
+  restart.
+
+## What it connects to
+
+- Your own printers on the local network. The server opens MQTT, FTPS and
+  camera sessions to each printer you add, using the address, serial number
+  and access code you gave it.
+- The local network, through mDNS. The server advertises a `_bambu-mcp._tcp`
+  service with its version, the API address and the names of your printers.
+  The REST API registers it when the API starts, in every mode that starts
+  the API (see below).
+- The API docs page loads Swagger UI files from `unpkg.com` in the browser
+  that opens it. The server does not make that request itself.
+- In streamable HTTP mode only, the daemon's health check calls the REST API
+  on `127.0.0.1`.
+
+Other than these, the shipped Python files contact no host. Every other
+web address in them is `localhost`, `127.0.0.1` or `0.0.0.0`, or is a link in a
+docstring that the code does not open.
+
+## What it exposes on your network
+
+Which listeners open depends on the transport the server is started with.
+
+- Stdio mode (the default): the REST API opens. A camera stream server and its
+  relay open only when a stream is started. No daemon port opens.
+- Streamable HTTP mode: the same REST API and camera listeners, plus the daemon
+  port that serves the MCP tools.
+- The `sse` transport is neither of these. This file does not cover its listener.
+
+### REST API
+
+- Address: all interfaces (`0.0.0.0`), on a port from the shared pool that
+  starts at 49152 (`api_server.py`, `port_pool.py`). It starts at server
+  startup in both stdio and streamable HTTP mode (`server.py`).
+- With no admin token set (`BAMBU_MCP_ADMIN_TOKEN_SHA256` empty), nothing is
+  gated. Anyone who can reach the port can read and write (`admin_gate.py`).
+- With an admin token set, every write (any method other than GET, HEAD or
+  OPTIONS) needs `Authorization: Bearer <token>`. So do three GET routes:
+  `/api/dump_log`, `/api/upload_file_to_host` and `/api/download_file_from_printer`
+  (`admin_gate.py`). A request without the token is refused with HTTP 403
+  (`api_server.py`).
+- Other GET routes stay open on the network, without a token. They return
+  printer data, for example charts, camera stills and plate images
+  (`admin_gate.py`).
+
+### Camera stream server
+
+- Address: all interfaces. It binds `("", port)` (`camera/mjpeg_server.py`),
+  on a port from the shared pool. One server runs for each printer whose
+  stream is started, in either mode. `tools/camera.py` says it listens on all
+  network interfaces.
+- Authentication: none. `camera/mjpeg_server.py` checks no Authorization header,
+  and `tools/camera.py` says it has NO authentication.
+- Anyone on the network who can reach the port can read:
+  - the live video (`/stream.mp4`) and still frames (`/snapshot`, `/thumbnail`,
+    `/layout`, `/annotated`, `/factors_radar`) (`camera/mjpeg_server.py`);
+  - the job state (`/status`, `/job_state`), which holds the job name,
+    temperatures, fan speeds and HMS errors (`tools/camera.py`);
+  - the relay's statistics (`/stats`) (`camera/mjpeg_server.py`).
+- Anyone who can reach the port can also call `/open`, which opens a browser
+  window on the host machine (`camera/mjpeg_server.py`).
+- The server stops at `stop_stream`, or on auto-stop for RTSPS printers only
+  (`tools/camera.py`).
+
+### Camera relay
+
+- Address: `127.0.0.1` only. The server starts it with `--bind 127.0.0.1`
+  (`camera/mse_relay.py`), and its own default is also `127.0.0.1`
+  (`camera/mse_relay_server.py`).
+- Only this machine can reach it. It holds the camera session to the printer
+  (`tools/camera.py`), and the stream server above proxies its routes to
+  the network (`camera/mjpeg_server.py`).
+
+### Daemon port (streamable HTTP mode only)
+
+- Address: `127.0.0.1` by default. The environment variable `BAMBU_MCP_HOST`
+  names another address (`daemon_port.py`). Default port `25099`
+  (`daemon_port.py`).
+- A non-loopback address is refused unless `BAMBU_MCP_ADMIN_TOKEN_SHA256` is
+  set (`server.py`, `admin_gate.py`).
+- With an admin token set, every MCP tool call needs the bearer token, reads
+  included, because the reads return logs and printers' addresses
+  (`admin_gate.py`). `/healthz` stays open (`admin_gate.py`).
+- The MCP mount accepts requests whose host name is this machine's public
+  name, the names in `BAMBU_MCP_ALLOWED_HOSTS`, `127.0.0.1` or `localhost`
+  (`server.py`).
+
+## Usage statistics and calls home
+
+The server sends no usage statistics and makes no call home. A search of the
+shipped Python files found no analytics, telemetry or reporting code.
+
+## Installing
+
+Installing downloads Python packages from PyPI, and the `bambu-printer-manager`
+library from GitHub. `pyproject.toml` declares both.

@@ -239,6 +239,10 @@ declared package that nothing imports.
 
 ---
 
+## License, credits and privacy
+
+bambu-mcp is MIT licensed. See [LICENSE](LICENSE), [CREDITS.md](CREDITS.md) and [PRIVACY.md](PRIVACY.md).
+
 ## Documentation
 
 - Published docs: <https://synman.github.io/bambu-printer-manager/bambu-mcp/>. The pages are
