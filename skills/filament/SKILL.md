@@ -126,6 +126,7 @@ Unverified: AMS HT load while idle, AMS HT unload, loading from a unit other tha
 ## Drying
 
 Only `AMS_2_PRO` and `AMS_HT` can dry. See [references/drying.md](references/drying.md) for per-material temperature and hours, refusal codes and dryer states; read it before choosing values.
+TPU (flexible filament): which nozzle takes which hardness, hand feed, drying, starting flow and the stringing and blob checks are in [references/tpu.md](references/tpu.md); read it before any TPU print.
 
 1. `get_ams_units`: check `dryer` is not null and `dryer.refusal_message` is `""`.
 2. Pick values from the catalog (`drying_temp_idle`, `drying_hours_idle`; `_print` variants while printing). Stored preferences: `get_user_pref(name, "ams0:target_temp")`, also `duration_hours`, `rotate_tray`. Defaults 55 °C, 4 h.
@@ -154,6 +155,7 @@ K (pressure advance, "flow dynamics") is not the flow ratio. The flow ratio is a
 - `select_extrusion_calibration(name, tray_id, cali_idx)`: choose a row matching the tray's material, extruder and nozzle diameter. Uses `tray_id`, not spool `id`. No active-print guard: call only when idle. Then confirm with `get_extrusion_calibrations`. For AMS HT the command carries `ams_id` 32; unverified on firmware.
 
 Vendor guidance for the H2D (not enforced here): a saved manual K is used only when the print's flow dynamics calibration option is Off. Auto is unreliable with damp filament, a worn or partly clogged nozzle, TPU, third-party hotends or a 0.2 mm nozzle. Recalibrate after changing filament brand, nozzle, temperature or max volumetric speed.
+Auto versus manual K, the reply shape of the table and the flow dynamics option are in [references/k-value.md](references/k-value.md); read it before you change K.
 
 ## Nozzles
 

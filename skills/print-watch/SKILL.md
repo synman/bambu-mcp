@@ -171,6 +171,7 @@ Read support per printer from `get_detector_settings` (`supported`); ignore `ena
 - Older firmware-level versions of blob and air-print checks are `nozzle_blob_detect` and
   `air_print_detect`, changed with `set_print_option`, no sensitivity.
 - Lowering the spaghetti detector also raises this server's warning and critical thresholds.
+- The bit layout of the detector settings, and which printer reports which detector, are in [references/detectors.md](references/detectors.md); read it before a detector change on a printer you have not used.
 
 ## Alerts
 

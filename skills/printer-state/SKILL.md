@@ -76,7 +76,7 @@ filament, 7 Heating hotend, 13 Homing toolhead, 14 Cleaning nozzle tip, 19 Calib
 
 `get_hms_errors` returns `{"hms_errors": [...], "print_error": int}`. Each entry has `code`, `msg`,
 `module`, `severity`, `is_critical`, `type`, `url`. To look an error up, give the user `msg` and
-`url`; do not invent a meaning when `msg` says "Unknown HMS Error".
+`url`; do not invent a meaning when `msg` says "Unknown HMS Error". HMS `0C00-0100-0002-001B` (no Bambu text) and firmware updates or downgrades are in [references/firmware-notes.md](references/firmware-notes.md); read it before an update.
 
 | `type` | Source | Note |
 |---|---|---|
@@ -155,9 +155,9 @@ pause). Other models are not measured.
 | Minutes from start | 0 | 5 | 10 | 15 | 20 | 25 | 28.4 |
 
 Plan on about half an hour; subtract the elapsed column for time left. A cooler bed, open exhaust
-or open door makes it slower. In heating mode the printer runs its own fans, so do not set them.
+or open door makes it slower. In heating mode the printer runs its own fans, so do not set them. The heat-up milestones, ETA steps and idle nozzle timeout are in [references/chamber-heat.md](references/chamber-heat.md); read it before you promise a time.
 
-Homing (`G28`) on an H2D takes about 47 s; `gcode_state` stays `IDLE` throughout.
+Homing (`G28`) on an H2D takes about 47 s; `gcode_state` stays `IDLE` throughout. The measured homing and tool-change times are in [references/h2d-timings.md](references/h2d-timings.md); read it before you pick a wait.
 
 ## Fans, airduct and filtration
 

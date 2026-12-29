@@ -56,3 +56,44 @@ Values come from the catalog `get_filament_catalog` serves; look up the exact pr
 | `PRODUCT_TEST` | 7 |
 
 `CANNOT_STOP_HEAT_OOC` is heat out of control: tell the user at once. `dryer.sub_status` is `OFF`, `HEATING` or `DEHUMIDIFY`. `dryer.temp_target`, `duration_target_hours` and `filament_target` are the running order (-1, -1, empty when idle). `fail_message` / `fail_code` hold the last refused command.
+
+## Softening temperature and unit limits
+
+The drying command also sends a cooling target: the filament's softening temperature. Bambu Studio's
+filament profiles hold it. Without a profile, the value is 50 C.
+
+| Material | Softening C | Material | Softening C |
+|---|---|---|---|
+| PLA, TPU | 50 | PC | 90 |
+| PETG, PCTG | 60 | PVA | 75 |
+| ABS | 80 | PA, PAHT-CF, PPS | 150 |
+| ASA | 85 | Support for PLA | 55 |
+
+- Hard limits on the units, as Bambu Studio sets them: AMS 2 Pro 45 to 65 C, AMS HT 45 to 85 C.
+- Bambu Studio's screen takes 1 to 24 hours. The firmware accepts more; see the SKILL for the tool's range.
+- Bambu Studio disables Start when the target is above the filament's heat distortion temperature and that
+  filament is loaded in the tray. That value is in the catalog beside the softening one, and it is not the
+  same number. Not checked by us on the printer itself.
+
+## AMS 2 Pro temperature during a dry
+
+Measured on an H2D with an AMS 2 Pro, firmware not recorded. A dry target below the unit's current
+temperature makes the AMS 2 Pro report its temperature as exactly the target while it holds. The real
+reading returns when the dry stops.
+
+- The AMS HT does not do this. Its reading follows the real temperature.
+- Bambu Studio shows the same reading, so the printer is reporting it, not the MCP server. The cause is
+  not confirmed.
+- While the unit holds and its reading equals the target, do not report that number as the real
+  temperature. The real temperature is not known until the dry stops.
+
+## A load refused from a drying unit
+
+A load from an AMS HT that is drying is refused. The refusal comes back in the command reply with error
+code `0x0500C04F`: "The AMS is drying and cannot perform this operation at the moment." Nothing loads.
+
+- `print_error` stays 0. The refusal shows in `get_hms_errors` as a `command_error` entry.
+- `load_filament` reports success when the command is sent. It does not wait for the reply. Check
+  `get_hms_errors` after a load.
+- Check `dryer.state` before a load. `DRYING` blocks it. Stop the dry, or wait for it to end. A stop is a
+  printer write: get the user's go-ahead first.

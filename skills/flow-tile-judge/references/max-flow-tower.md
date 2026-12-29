@@ -13,6 +13,26 @@ The slicer's default, 5 to 20 in steps of 0.5, is far too low for a high flow no
 
 Line width is nozzle x 1.75, layer height is nozzle x 0.8, and the tower is (end - start + 1) / step mm tall.
 
+## Stock limits and a measured example
+
+Bambu's own presets for the H2D with a 0.6 mm High Flow nozzle set these limits (Bambu Studio 02.09.01.70):
+
+| Filament preset | Standard nozzle | High Flow nozzle |
+|---|---|---|
+| Bambu PLA Matte | 30 mm3/s | 40 mm3/s |
+| Bambu ABS | 25 mm3/s | 35 mm3/s |
+
+- Bambu's wiki aims this test at generic or third-party filament, whose limit may not be set right. Bambu
+  presets are already set. To check the stock number anyway, use start 30, end 50, step 1.
+- Bambu's wiki gives the formula: limit = start + (failure height in mm x step), then cut 5 to 10 percent.
+- Measured on an H2D, black Bambu PLA Matte, High Flow 0.6 mm, 220 C, flow ratio 1.029, 0.48 mm layers,
+  1.05 mm line: the 30 to 50 tower stayed clean to the rim, at real flow about 61 mm3/s. A second tower, 55 to
+  86, broke 47 to 55 layers up at real flow 81 to 86 mm3/s. The limit taken was 73 (81 less 10 percent).
+  Not checked by us on other filaments, nozzles or printers.
+- A tower that stays clean is not proof of a good limit. It only shows the break is above the range. Calipers
+  on the wall can back a higher number. Measured on this tower: a nominal 1.05 mm wall read 0.99 to 1.02 mm,
+  with no thinning seen up to real flow 61.
+
 ## Build the tower with no slicer window
 
 The model is the structure of Studio's own speed test. These tools set it up and ramp it; they do not make the mesh.

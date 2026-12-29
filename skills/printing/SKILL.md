@@ -125,6 +125,7 @@ Pass `use_ams=False` and no `ams_mapping` for a job from the holder alone. The h
 | Nozzle offset | H2D, H2D Pro, H2C, X2D, H3C | not sent |
 
 Tool defaults: `bed_leveling` True, `flow_calibration` False, `nozzle_offset_calibration` "auto", `timelapse` False.
+When to use `off` for the nozzle offset, the Bambu Studio fine flow pass, and what the start G-code's resonance sweep does with the vibration option are in [references/calibration-options.md](references/calibration-options.md); read it before you pick those options.
 
 Nozzle offset `off` is right when:
 - the plate uses one nozzle (the slicer does this itself; the tool does not, so you pass it);

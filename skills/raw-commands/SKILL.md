@@ -110,3 +110,4 @@ and read `stage_id` 99 from `get_job_info`, then send `M1002 gcode_claim_action 
 | [references/protocol.md](references/protocol.md) | writing or decoding MQTT: ports, topics, message shapes, command names, `project_file`, bitfields, SSDP |
 | [references/codes-and-enums.md](references/codes-and-enums.md) | decoding a stage code, state, model, serial prefix, tool, plate type or M1002 line |
 | [references/file-tunnel.md](references/file-tunnel.md) | files on port 6000 versus FTPS, internal eMMC storage, storage capability bits, the A1/P1 camera protocol |
+| [references/start-gcode-mods.md](references/start-gcode-mods.md) | changing a start G-code, the enhanced fan line, a marker line to watch a print over MQTT, or the M1002 stage codes |

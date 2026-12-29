@@ -20,6 +20,7 @@ choice, and on dark filament it can name a likely winner. When touch and photo d
 For the tower, read `references/max-flow-tower.md` now. It also shows how to build the tower's file with
 `plan_calibration_tower`, `apply_slice_settings`, `ramp_flow_tower` and `read_flow_tower`. For the speed plate, or when the printer's
 camera cannot separate the tiles of a planned plate, read `references/speed-plate.md`. The rest of this page is about flow rate tiles.
+For what a photo can and cannot decide on flow tiles, the lighting and exposure, and where the sources stop, read `references/photo-limits.md` before you judge a tile photo.
 
 ## Build the tiles with no slicer window
 
