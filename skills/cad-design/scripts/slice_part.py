@@ -254,6 +254,8 @@ def _run_slicer(slicer, kind, project, out_dir):
     out_dir, project = os.path.abspath(out_dir), os.path.abspath(project)
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, SLICED)
+    if os.path.exists(path) and os.path.samefile(project, path):
+        raise ValueError(f"the project to slice is {SLICED} in the output folder: name another output folder")
     if os.path.isfile(path):
         os.remove(path)            # an old sliced file must never pass as this run's result
     cmd = slice_command(slicer, kind, out_dir, project)

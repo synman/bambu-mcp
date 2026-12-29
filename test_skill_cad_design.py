@@ -1333,6 +1333,23 @@ def test_the_build_guide_and_readme_name_the_outside_programs_without_a_plugin_v
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "Bambu Studio or OrcaSlicer" in readme and "PythonSCAD or OpenSCAD" in readme
 
+
+def test_render_refuses_to_write_over_its_own_model_file():
+    scad = write(TMP / "same.scad", "cube(1);\n")
+    with mock.patch.dict(os.environ, {"BAMBU_CAD_ENGINE": str(fake_engine("box"))}):
+        _raises(lambda: pc.render(str(scad), str(scad)), "is the model file itself")
+    assert scad.read_text(encoding="utf-8") == "cube(1);\n"
+
+
+def test_slice_refuses_a_project_that_is_the_output_file_and_keeps_it():
+    out_dir = TMP / "out-same"
+    out_dir.mkdir(exist_ok=True)
+    project = out_dir / "out.gcode.3mf"
+    project.write_bytes(_saved())
+    rc, got = _cli("slice", str(project), str(out_dir), env={"BAMBU_CAD_SLICER": str(_fake_slicer()), "FAKE_MODE": "none"})
+    assert rc == 1 and "name another output folder" in got["error"], (rc, got)
+    assert project.read_bytes() == _saved()
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

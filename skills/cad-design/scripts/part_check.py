@@ -21,8 +21,8 @@ RENDER_TIMEOUT_S = 300
 WELD_DECIMALS = 5            # points are rounded to 1e-5 mm before edges are matched
 FLAT_TOL_MM = 0.01           # a triangle is flat on the lowest plane within this height
 FLAT_BASE_MIN_MM2 = 20.0     # the flat base must have at least this area
-OVERHANG_DEG = 45
-OVERHANG_TOL = 1e-4               # slack on the normal's z, so a face at the limit itself passes after float rounding.0          # faces tilted more than this below the horizon are overhangs
+OVERHANG_DEG = 45.0          # faces tilted more than this below the horizon are overhangs
+OVERHANG_TOL = 1e-4          # slack on the normal's z, so a face at the limit itself passes after float rounding
 SMALL_FACTOR = 2.0           # the smallest of size x and y is at least this many nozzles
 
 
@@ -148,6 +148,8 @@ def _stderr_tail(text):
 def render(scad, out):
     """Run the engine on a .scad file and read back the STL it wrote."""
     engine = find_engine()
+    if os.path.exists(out) and os.path.samefile(scad, out):
+        raise ValueError("the STL to write is the model file itself: name another output file")
     if os.path.isfile(out):
         os.remove(out)             # an old file must never pass as this run's result
     try:
