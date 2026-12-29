@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 1.17.0** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 1.18.0** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
@@ -24,8 +24,8 @@ MCP tool reference and REST API reference.
   through for X1, P2S and H2 series, TLS port 6000 stills encoded once for A1 and P1, played in
   the browser as fragmented MP4 (Media Source Extensions).
 - Printer credentials encrypted at rest with AES-256-GCM, keychain-backed master key.
-- Nine skills that teach an agent to use the tools and read the results: `printing`, `print-watch`,
-  `printer-state`, `filament`, `camera-and-charts`, `raw-commands`, `flow-tile-judge`, `print-flaw-tune` and `temperature-tower`. A client that
+- Ten skills that teach an agent to use the tools and read the results: `printing`, `print-watch`,
+  `printer-state`, `filament`, `camera-and-charts`, `raw-commands`, `flow-tile-judge`, `print-flaw-tune`, `temperature-tower` and `cad-design` (design a part and check its model). A client that
   supports the MCP Skills extension loads them itself (mcp 2.4 or later). `get_skill` reads them on any client.
   Set `BAMBU_MCP_SERVE_SKILLS=0` when a plugin delivers the skills, so the server serves none of them. The
   default serves them, and `get_skill` works either way.
