@@ -1,0 +1,9 @@
+{
+  "name": "bambu-mcp",
+  "description": "Bambu Lab 3D printer control, with printer skills and a 3D design skill.",
+  "author": {"name": "Shell M. Shrader"},
+  "homepage": "https://github.com/synman/bambu-mcp",
+  "repository": "https://github.com/synman/bambu-mcp",
+  "license": "MIT",
+  "keywords": ["bambu", "3d-printing", "mcp", "printer", "camera", "cad"]
+}

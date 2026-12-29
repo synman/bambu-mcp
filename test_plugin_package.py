@@ -1,0 +1,378 @@
+"""Tests for the Claude Code plugin package: the two manifests, .mcp.json and plugin_launch.py.
+
+plugin_launch.py starts server.py over stdio from a virtual environment the plugin builds for
+itself. Its state table is tested row by row with a fake run and a fake execv, in temp folders,
+so no real pip install or server start happens here.
+
+Run directly (no pytest needed):  .venv/bin/python3 test_plugin_package.py
+"""
+
+import contextlib
+import importlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+PLUGIN_DIR = ".claude-plugin"
+LAUNCH_PY = ROOT / "plugin_launch.py"
+OLD_PYTHON = (3, 9, 6, "final", 0)
+NEW_PYTHON = (3, 12, 1, "final", 0)
+AUTHOR = {"name": "Shell M. Shrader"}
+EXPECTED_MCP = {
+    "mcpServers": {
+        "bambu-mcp": {
+            "command": "python3",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/plugin_launch.py"],
+            "env": {
+                "BAMBU_MCP_SERVE_SKILLS": "0",
+                "BAMBU_MCP_LOG_FILE": "${CLAUDE_PLUGIN_DATA}/bambu-mcp.log",
+            },
+        }
+    }
+}
+
+
+def _pl():
+    return importlib.import_module("plugin_launch")
+
+
+def _load(rel):
+    return json.loads((ROOT / rel).read_text(encoding="utf-8"))
+
+
+def _exits(fn):
+    """Return the message of the SystemExit that fn raises; fail when it does not raise."""
+    try:
+        fn()
+    except SystemExit as exc:
+        return str(exc.code)
+    raise AssertionError("expected SystemExit")
+
+
+def _as(version_info):
+    return mock.patch.object(sys, "version_info", version_info)
+
+
+class FakeRun:
+    """Records each command and returns scripted return codes in call order.
+
+    A successful venv creation leaves a python3 behind, as the real one does.
+    """
+
+    def __init__(self, codes=()):
+        self.calls = []
+        self.kwargs = []
+        self.codes = list(codes)
+
+    def __call__(self, cmd, **kwargs):
+        self.calls.append(list(cmd))
+        self.kwargs.append(kwargs)
+        code = self.codes.pop(0) if self.codes else 0
+        if cmd[1:3] == ["-m", "venv"] and code == 0:
+            py = Path(cmd[-1]) / "bin" / "python3"
+            py.parent.mkdir(parents=True, exist_ok=True)
+            py.write_text("")
+        return SimpleNamespace(returncode=code)
+
+    def assert_all_stdout_to_stderr(self):
+        assert self.kwargs, "no command was recorded"
+        for kwargs in self.kwargs:
+            assert kwargs.get("stdout") is sys.stderr, kwargs
+
+
+def _real_dependencies():
+    import tomllib
+
+    with (ROOT / "pyproject.toml").open("rb") as fh:
+        return tomllib.load(fh)["project"]["dependencies"]
+
+
+def _seed(data, version):
+    """Make data/venv look installed at version."""
+    py = data / "venv" / "bin" / "python3"
+    py.parent.mkdir(parents=True, exist_ok=True)
+    py.write_text("")
+    (data / "venv" / ".bambu-mcp-version").write_text(version)
+
+
+# --- manifests and .mcp.json -------------------------------------------------
+
+
+def test_plugin_manifest_is_valid_and_names_the_plugin():
+    manifest = _load(f"{PLUGIN_DIR}/plugin.json")
+    assert manifest["name"] == "bambu-mcp"
+    assert "version" not in manifest
+    assert manifest["author"] == AUTHOR
+    assert manifest["homepage"] == manifest["repository"] == "https://github.com/synman/bambu-mcp"
+    assert manifest["license"] == "MIT"
+    assert 4 <= len(manifest["keywords"]) <= 6
+    assert manifest["description"]
+
+
+def test_marketplace_manifest_points_at_the_repo_root():
+    market = _load(f"{PLUGIN_DIR}/marketplace.json")
+    assert market["name"] == "bambu-mcp"
+    assert "version" not in market
+    assert market["owner"] == AUTHOR
+    assert market["description"]
+    assert len(market["plugins"]) == 1
+    entry = market["plugins"][0]
+    assert entry["name"] == "bambu-mcp"
+    assert entry["source"] == "./"
+    assert "version" not in entry
+    assert entry["description"]
+
+
+def test_mcp_json_is_the_exact_server_entry():
+    assert _load(".mcp.json") == EXPECTED_MCP
+
+
+# --- plugin_launch.py: the state table ----------------------------------------
+
+
+def test_find_python_on_39_takes_python312_when_found():
+    found = _pl().find_python((3, 9, 6), lambda name: "/fake/" + name if name == "python3.12" else None)
+    assert found == "/fake/python3.12"
+
+
+def test_find_python_on_39_with_none_found_exits_naming_312():
+    msg = _exits(lambda: _pl().find_python((3, 9, 6), lambda name: None))
+    assert "3.12" in msg
+
+
+def test_find_python_on_312_and_313_returns_none():
+    assert _pl().find_python((3, 12, 1), lambda name: "/fake") is None
+    assert _pl().find_python((3, 13, 0), lambda name: "/fake") is None
+
+
+def test_find_python_prefers_313_over_312():
+    found = _pl().find_python((3, 9, 6), lambda name: "/fake/" + name)
+    assert found == "/fake/python3.13"
+
+
+def test_read_version_equals_the_server_version():
+    import server
+
+    assert _pl().read_version(ROOT) == server.__version__
+
+
+def test_data_dir_prefers_the_flag_then_the_env_then_exits():
+    pl = _pl()
+    assert pl.data_dir(["--data", "/a/b"], {"CLAUDE_PLUGIN_DATA": "/env"}) == Path("/a/b")
+    assert pl.data_dir([], {"CLAUDE_PLUGIN_DATA": "/env"}) == Path("/env")
+    assert "CLAUDE_PLUGIN_DATA" in _exits(lambda: pl.data_dir([], {}))
+
+
+def test_needs_install_only_when_the_venv_or_its_version_differs():
+    pl = _pl()
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp)
+        assert pl.needs_install(data, "1.0")
+        _seed(data, "1.0")
+        assert not pl.needs_install(data, "1.0")
+        assert pl.needs_install(data, "1.1")
+        (data / "venv" / "bin" / "python3").unlink()
+        assert pl.needs_install(data, "1.0")
+
+
+def test_fresh_install_builds_the_venv_and_writes_the_version_after_success():
+    pl = _pl()
+    run = FakeRun()
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp) / "data"
+        py = pl.ensure_venv(ROOT, data, "1.17.0", run=run)
+        assert py == data / "venv" / "bin" / "python3"
+        assert run.calls[0] == [sys.executable, "-m", "venv", str(data / "venv")]
+        assert (data / "venv" / ".bambu-mcp-version").read_text(encoding="utf-8") == "1.17.0"
+        assert not pl.needs_install(data, "1.17.0")
+    assert len(run.calls) == 2
+    run.assert_all_stdout_to_stderr()
+
+
+def test_pip_installs_exactly_the_pyproject_dependencies_and_never_the_root():
+    pl = _pl()
+    run = FakeRun()
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp) / "data"
+        py = pl.ensure_venv(ROOT, data, "1.17.0", run=run)
+    deps = _real_dependencies()
+    assert deps, "pyproject.toml must list dependencies"
+    assert pl.read_dependencies(ROOT) == deps
+    assert run.calls[1] == [
+        str(py), "-m", "pip", "install", "--disable-pip-version-check", *deps,
+    ]
+    for cmd in run.calls:
+        assert str(ROOT) not in cmd, cmd
+    assert not any(arg.startswith(str(ROOT)) for arg in run.calls[1]), run.calls[1]
+
+
+def test_pyproject_without_dependencies_exits_and_writes_no_version_file():
+    pl = _pl()
+    run = FakeRun()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "root"
+        root.mkdir()
+        (root / "pyproject.toml").write_text(
+            '[project]\nname = "x"\nversion = "1.0"\n', encoding="utf-8"
+        )
+        data = Path(tmp) / "data"
+        msg = _exits(lambda: pl.ensure_venv(root, data, "1.0", run=run))
+        assert "dependencies" in msg
+        assert run.calls == []
+        assert not (data / "venv" / ".bambu-mcp-version").exists()
+
+
+def test_failing_pip_exits_and_writes_no_version_file():
+    pl = _pl()
+    run = FakeRun(codes=[0, 1])
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp) / "data"
+        msg = _exits(lambda: pl.ensure_venv(ROOT, data, "1.17.0", run=run))
+        assert "pip" in msg
+        assert not (data / "venv" / ".bambu-mcp-version").exists()
+        assert pl.needs_install(data, "1.17.0")
+    run.assert_all_stdout_to_stderr()
+
+
+def test_failing_venv_creation_exits_and_writes_no_version_file():
+    pl = _pl()
+    run = FakeRun(codes=[1])
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp) / "data"
+        _exits(lambda: pl.ensure_venv(ROOT, data, "1.17.0", run=run))
+        assert len(run.calls) == 1
+        assert not (data / "venv" / ".bambu-mcp-version").exists()
+    run.assert_all_stdout_to_stderr()
+
+
+def test_changed_version_reinstalls_and_removes_the_old_venv():
+    pl = _pl()
+    run = FakeRun()
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp)
+        _seed(data, "1.15.0")
+        (data / "venv" / "old-marker").write_text("")
+        pl.ensure_venv(ROOT, data, "1.17.0", run=run)
+        assert not (data / "venv" / "old-marker").exists()
+        assert len(run.calls) == 2
+        assert (data / "venv" / ".bambu-mcp-version").read_text(encoding="utf-8") == "1.17.0"
+        run.assert_all_stdout_to_stderr()
+
+
+def test_equal_version_runs_nothing():
+    pl = _pl()
+    run = FakeRun()
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp)
+        _seed(data, "1.17.0")
+        py = pl.ensure_venv(ROOT, data, "1.17.0", run=run)
+        assert run.calls == []
+        assert py == data / "venv" / "bin" / "python3"
+
+
+def test_main_on_an_old_python_reexecs_with_the_newer_one_and_the_same_args():
+    pl = _pl()
+    calls = []
+    which = lambda name: "/fake/bin/python3.13" if name == "python3.13" else None  # noqa: E731
+    with _as(OLD_PYTHON), mock.patch.object(pl.shutil, "which", which):
+        rc = pl.main(["--data", "/unused"], environ={}, execv=lambda p, a: calls.append((p, a)))
+    assert rc == 0
+    assert calls == [
+        ("/fake/bin/python3.13", ["/fake/bin/python3.13", str(LAUNCH_PY), "--data", "/unused"])
+    ]
+
+
+def test_main_on_an_old_python_with_none_found_exits_and_creates_nothing():
+    pl = _pl()
+    calls = []
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp) / "data"
+        with _as(OLD_PYTHON), mock.patch.object(pl.shutil, "which", lambda name: None):
+            msg = _exits(
+                lambda: pl.main(["--data", str(data)], environ={}, execv=lambda p, a: calls.append(p))
+            )
+        assert "3.12" in msg
+        assert calls == []
+        assert not data.exists()
+
+
+def test_main_without_data_exits_and_creates_nothing():
+    pl = _pl()
+    calls = []
+    with _as(NEW_PYTHON):
+        msg = _exits(lambda: pl.main([], environ={}, execv=lambda p, a: calls.append(p)))
+    assert "CLAUDE_PLUGIN_DATA" in msg
+    assert calls == []
+
+
+def test_main_with_a_current_venv_execs_the_server_and_drops_launcher_flags():
+    pl = _pl()
+    calls = []
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp)
+        _seed(data, pl.read_version(ROOT))
+        py = data / "venv" / "bin" / "python3"
+        with _as(NEW_PYTHON):
+            rc = pl.main(
+                ["--data", str(data), "--extra", "x"], environ={}, execv=lambda p, a: calls.append((p, a))
+            )
+    assert rc == 0
+    assert calls == [(str(py), [str(py), str(ROOT / "server.py"), "--extra", "x"])]
+
+
+def test_setup_prints_ready_on_stderr_and_starts_nothing():
+    pl = _pl()
+    calls = []
+    out, err = io.StringIO(), io.StringIO()
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp)
+        _seed(data, pl.read_version(ROOT))
+        with _as(NEW_PYTHON), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = pl.main(["--setup", "--data", str(data)], environ={}, execv=lambda p, a: calls.append(p))
+    assert rc == 0
+    assert calls == []
+    assert out.getvalue() == ""
+    assert "bambu-mcp: ready" in err.getvalue()
+
+
+def test_setup_child_process_with_no_data_folder_writes_nothing_to_stdout():
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PLUGIN_DATA"}
+    done = subprocess.run(
+        [sys.executable, str(LAUNCH_PY), "--setup"], capture_output=True, text=True, env=env, timeout=120
+    )
+    assert done.stdout == ""
+    assert done.returncode == 1
+
+
+def test_launcher_source_never_writes_to_stdout():
+    text = LAUNCH_PY.read_text(encoding="utf-8")
+    for line in text.splitlines():
+        if "print(" in line:
+            assert "file=sys.stderr" in line, line
+    assert "sys.stdout" not in text
+
+
+if __name__ == "__main__":
+    import traceback
+
+    failed = 0
+    for tname, fn in sorted(globals().items()):
+        if tname.startswith("test_") and callable(fn):
+            try:
+                fn()
+                print(f"ok   {tname}")
+            except Exception:
+                failed += 1
+                print(f"FAIL {tname}")
+                traceback.print_exc()
+    print(f"{failed} failed")
+    sys.exit(1 if failed else 0)

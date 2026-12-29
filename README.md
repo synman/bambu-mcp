@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 1.16.0** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 1.17.0** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
@@ -73,6 +73,20 @@ Run it again after any upstream dependency change.
 4. **Verify**: call `get_printer_state(name="myprinter")`.
 
 ---
+
+## Install as a Claude Code plugin
+
+```bash
+claude plugin marketplace add synman/bambu-mcp
+claude plugin install bambu-mcp@bambu-mcp
+```
+
+- Needs Python 3.12 or later and `git` on PATH (the printer library installs from GitHub).
+- The first start builds a virtual environment in the plugin's data folder and installs the
+  server's dependencies from `pyproject.toml`, which can take minutes. If the server does not come up, start Claude Code with `MCP_TIMEOUT=300000`, or build
+  the environment first with `python3 plugin_launch.py --setup --data <the plugin's data folder>`.
+- Printers are added in chat with `add_printer`.
+- Printer state stays in `~/.bambu-mcp`. Only the log moves to the plugin's data folder.
 
 ## Client Configuration
 

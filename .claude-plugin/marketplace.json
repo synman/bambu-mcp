@@ -1,0 +1,12 @@
+{
+  "name": "bambu-mcp",
+  "owner": {"name": "Shell M. Shrader"},
+  "description": "Bambu Lab 3D printer control for Claude Code, as an MCP server with skills.",
+  "plugins": [
+    {
+      "name": "bambu-mcp",
+      "source": "./",
+      "description": "Bambu Lab printer control over MCP, with printer skills and a 3D design skill."
+    }
+  ]
+}

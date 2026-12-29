@@ -29,7 +29,7 @@ _BANNED = [
     r"10\.151\.",
     "ds16" + "21",
     r"~/" + "ai",
-    r"\.cla" + "ude",
+    r"\.cla" + "ude(?!-plugin)",
     "workspace-" + "paths",
     "mcp-" + "reload",
     "bambu-printer-" + "app",
@@ -89,6 +89,15 @@ def test_the_scan_catches_a_planted_fault_and_skips_what_it_should():
         (root / "image.png").write_bytes(b"\x89PNG /Users/x")
         found = scan(root)
         assert len(found) == 1 and found[0].startswith("bad.py:1:"), found
+
+
+def test_the_plugin_folder_passes_and_the_bare_home_folder_name_still_fails():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "bare.py").write_text("X = '.claude/settings.json'\n")
+        (root / "plugin.py").write_text("X = '.claude-plugin/plugin.json'\n")
+        found = scan(root)
+        assert [hit.split(":")[0] for hit in found] == ["bare.py"], found
 
 
 def test_the_scan_sees_a_new_file_before_it_is_added():

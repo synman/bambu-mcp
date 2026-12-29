@@ -1,0 +1,123 @@
+"""Launcher for bambu-mcp as a Claude Code plugin.
+
+Starts server.py over stdio from a virtual environment under the plugin data folder. The venv
+gets the dependencies listed in pyproject.toml, never the plugin root itself, so nothing is
+written into the plugin folder; the server runs from the root. The venv is rebuilt when the
+pyproject.toml version changes. Standard library only. Once the server starts this process
+speaks MCP over stdout, so it writes nothing to stdout: every message and all pip output go to
+stderr.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+VERSION_MARKER = ".bambu-mcp-version"
+NEWER_PYTHONS = ("python3.13", "python3.12", "python3.14")
+
+
+def read_version(root: Path) -> str:
+    import tomllib
+
+    with (root / "pyproject.toml").open("rb") as fh:
+        return tomllib.load(fh)["project"]["version"]
+
+
+def read_dependencies(root: Path) -> list[str]:
+    import tomllib
+
+    with (root / "pyproject.toml").open("rb") as fh:
+        return list(tomllib.load(fh)["project"].get("dependencies", []))
+
+
+def find_python(version_info=sys.version_info, which=shutil.which) -> str | None:
+    if version_info[:2] >= (3, 12):
+        return None
+    for name in NEWER_PYTHONS:
+        found = which(name)
+        if found:
+            return found
+    raise SystemExit("bambu-mcp needs Python 3.12 or later; none was found on PATH")
+
+
+def data_dir(argv, environ) -> Path:
+    if "--data" in argv:
+        i = argv.index("--data")
+        if i + 1 < len(argv) and argv[i + 1]:
+            return Path(argv[i + 1])
+    value = environ.get("CLAUDE_PLUGIN_DATA", "")
+    if value:
+        return Path(value)
+    raise SystemExit("bambu-mcp: no plugin data folder; set CLAUDE_PLUGIN_DATA or pass --data <folder>")
+
+
+def _venv_python(venv: Path) -> Path:
+    return venv / "bin" / "python3"
+
+
+def needs_install(data: Path, version: str) -> bool:
+    venv = data / "venv"
+    marker = venv / VERSION_MARKER
+    if not _venv_python(venv).exists() or not marker.exists():
+        return True
+    return marker.read_text(encoding="utf-8") != version
+
+
+def ensure_venv(root: Path, data: Path, version: str, run=subprocess.run) -> Path:
+    venv = data / "venv"
+    python = _venv_python(venv)
+    if not needs_install(data, version):
+        return python
+    dependencies = read_dependencies(root)
+    if not dependencies:
+        raise SystemExit("bambu-mcp: pyproject.toml lists no dependencies to install")
+    if venv.exists():
+        shutil.rmtree(venv)
+    made = run([sys.executable, "-m", "venv", str(venv)], stdout=sys.stderr)
+    if made.returncode != 0:
+        raise SystemExit(f"bambu-mcp: could not create the virtual environment in {venv}")
+    installed = run(
+        [str(python), "-m", "pip", "install", "--disable-pip-version-check", *dependencies],
+        stdout=sys.stderr,
+    )
+    if installed.returncode != 0:
+        raise SystemExit("bambu-mcp: pip install failed; the next start tries again")
+    (venv / VERSION_MARKER).write_text(version, encoding="utf-8")
+    return python
+
+
+def _server_args(argv: list[str]) -> list[str]:
+    """Drop the launcher's own --data flag so the server sees only its arguments."""
+    out = []
+    rest = iter(argv)
+    for arg in rest:
+        if arg == "--data":
+            next(rest, None)
+            continue
+        out.append(arg)
+    return out
+
+
+def main(argv=None, environ=None, execv=os.execv) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    environ = os.environ if environ is None else environ
+    newer = find_python(sys.version_info, shutil.which)
+    if newer is not None:
+        execv(newer, [newer, str(Path(__file__).resolve()), *argv])
+        return 0
+    data = data_dir(argv, environ)
+    python = ensure_venv(ROOT, data, read_version(ROOT))
+    if "--setup" in argv:
+        print("bambu-mcp: ready", file=sys.stderr)
+        return 0
+    execv(str(python), [str(python), str(ROOT / "server.py"), *_server_args(argv)])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
