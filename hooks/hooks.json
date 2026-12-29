@@ -1,0 +1,11 @@
+{
+  "description": "Points Claude at the cad-design skill when a prompt asks for a part to be designed.",
+  "hooks": {
+    "UserPromptSubmit": [
+      {"hooks": [
+        {"type": "command", "command": "python3",
+         "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/design_trigger.py"], "timeout": 5}
+      ]}
+    ]
+  }
+}
