@@ -1345,10 +1345,11 @@ def test_slice_refuses_a_project_that_is_the_output_file_and_keeps_it():
     out_dir = TMP / "out-same"
     out_dir.mkdir(exist_ok=True)
     project = out_dir / "out.gcode.3mf"
-    project.write_bytes(_saved())
+    saved = _saved()               # built once: a second build can carry a later zip time stamp
+    project.write_bytes(saved)
     rc, got = _cli("slice", str(project), str(out_dir), env={"BAMBU_CAD_SLICER": str(_fake_slicer()), "FAKE_MODE": "none"})
     assert rc == 1 and "name another output folder" in got["error"], (rc, got)
-    assert project.read_bytes() == _saved()
+    assert project.read_bytes() == saved
 
 if __name__ == "__main__":
     failed = 0
