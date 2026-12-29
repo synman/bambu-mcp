@@ -412,6 +412,39 @@ def test_a_pid_file_naming_this_process_does_not_block_a_start():
             daemon_port._PID_FILE, daemon_port._PORT_FILE = saved
 
 
+def test_two_first_callers_at_once_get_one_master_key_and_no_error():
+    import threading
+    import time
+    from unittest import mock
+
+    real = os.urandom
+
+    def slow(n):
+        time.sleep(0.2)            # holds the first caller inside key creation
+        return real(n)
+
+    with tempfile.TemporaryDirectory() as tmp, _env(BAMBU_MCP_SECRETS_KEY=None, BAMBU_MCP_SECRETS_KEY_FILE=None):
+        got, errors = [], []
+
+        def call():
+            try:
+                got.append(secrets_store._get_key())
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        with mock.patch.object(secrets_store, "_KEY_PATH", Path(tmp, "master.key")), \
+                mock.patch.object(secrets_store, "_STORE_PATH", Path(tmp, "secrets.enc")), \
+                mock.patch.dict(sys.modules, {"keyring": None}), \
+                mock.patch.object(secrets_store.os, "urandom", slow):
+            threads = [threading.Thread(target=call) for _ in range(2)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+        assert not errors, errors
+        assert len(got) == 2 and got[0] == got[1], got
+
+
 def test_the_master_key_can_come_from_a_file_and_a_missing_file_is_an_error():
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp, "key")

@@ -79,6 +79,11 @@ def _store_key(key: bytes) -> None:
 
 def _get_key() -> bytes:
     """Resolve the 256-bit master key using the priority chain."""
+    with lock:                     # two first callers must not each make a key
+        return _get_key_locked()
+
+
+def _get_key_locked() -> bytes:
     env = os.environ.get("BAMBU_MCP_SECRETS_KEY")
     if env:
         return _decode_env_key(env)
