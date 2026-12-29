@@ -17,8 +17,12 @@ Pictures judge shape and placement only.
 - `SCRIPT`: the script file. In an installed plugin it is `${CLAUDE_PLUGIN_ROOT}/skills/cad-design/scripts/part_check.py`.
   When this skill is read through `get_skill` with no plugin, use the `skills/cad-design/scripts/part_check.py` file in
   the server folder.
-- The PythonSCAD engine. `PY SCRIPT engine` shows the one it found. For now the user points `BAMBU_CAD_ENGINE` at a
-  PythonSCAD or OpenSCAD program they have. The engine install script is not in this version yet.
+- The PythonSCAD engine. `PY SCRIPT engine` shows the one it found. Build it once with
+  `bash ${CLAUDE_PLUGIN_ROOT}/skills/cad-design/scripts/install_pythonscad.sh` (about 500 MB and a few minutes, on an
+  Apple Silicon Mac with Homebrew only), see `references/pythonscad-build.md`. Or point `BAMBU_CAD_ENGINE` at a
+  PythonSCAD or OpenSCAD program the user already has.
+- For exact STEP the engine program takes `--enable=occt`: `engine --enable=occt -o part.step part.scad`. Read the
+  `STEP export:` line every time; `segmented` means flat faces.
 
 Every command below is written `PY SCRIPT <command> ...`. Put the two values from above in place of `PY` and `SCRIPT`.
 

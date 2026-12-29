@@ -376,7 +376,7 @@ def test_skill_head_credit_and_length():
     assert ": " not in value and " #" not in value and "Not for" in value, value
     assert "The way of working here was inspired by text-to-cad (MIT). See CREDITS.md." in SKILL_MD
     assert "Slicing is not in this version yet." in SKILL_MD
-    assert "The engine install script is not in this version yet." in SKILL_MD
+    assert "scripts/install_pythonscad.sh" in SKILL_MD and "references/pythonscad-build.md" in SKILL_MD
 
 
 def test_printability_note_is_short_and_linked():
@@ -466,6 +466,312 @@ def test_engine_on_path_prefers_pythonscad_over_openscad():
 def test_draw_png_is_pinned_at_960_by_320():
     data = Path(pc.draw(box_tris(10, 20, 30), str(TMP / "pin.png"))).read_bytes()
     assert struct.unpack(">II", data[16:24]) == (960, 320), struct.unpack(">II", data[16:24])
+
+
+# --- the PythonSCAD installer (scripts/install_pythonscad.sh) ---------------------
+
+INSTALL = SKILL_DIR / "scripts" / "install_pythonscad.sh"
+GUIDE_PATH = SKILL_DIR / "references" / "pythonscad-build.md"
+PINNED = "30634633395d8ef97c6da05820cd037a8de50472"
+PACKAGES = ("bison boost cairo cgal cmake double-conversion eigen flex fontconfig freetype gettext glew glib gmp "
+            "harfbuzz hidapi libffi libxml2 libzip mpfr nettle ninja opencascade opencsg pkgconf python@3.12 ragel"
+            ).split()
+REFUSAL = "install_pythonscad: this build is proven only on an Apple Silicon Mac with Homebrew. Nothing was changed."
+INSTALL_FLAGS = ("--dir", "--force", "--skip-brew", "--help")
+ENGINE_REL = Path("build") / "PythonSCAD.app" / "Contents" / "MacOS" / "PythonSCAD"
+CALLED = TMP / "called"
+
+
+def install_text():
+    return INSTALL.read_text(encoding="utf-8")
+
+
+def guide_text():
+    return GUIDE_PATH.read_text(encoding="utf-8")
+
+
+def fake_bin(tag, uname_s="Darwin", uname_m="arm64", fail=("brew", "git", "cmake")):
+    """A folder of fake commands. Each failing fake logs its call to CALLED/<tag>-<name> and exits 99."""
+    bin_dir = TMP / f"bin_{tag}"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    write(bin_dir / "uname", f"#!/bin/sh\ncase \"$1\" in\n  -s) echo {uname_s} ;;\n  -m) echo {uname_m} ;;\nesac\n")
+    (bin_dir / "uname").chmod(0o755)
+    for name in fail:
+        path = write(bin_dir / name, f"#!/bin/sh\nmkdir -p '{CALLED}'\ntouch '{CALLED}/{tag}-{name}'\nexit 99\n")
+        path.chmod(0o755)
+    return bin_dir
+
+
+def called(tag, name):
+    return (CALLED / f"{tag}-{name}").exists()
+
+
+def run_install(args, bin_dir=None, home=None):
+    path = ":".join([*([str(bin_dir)] if bin_dir else []), "/usr/bin", "/bin"])
+    env = {"PATH": path, "HOME": str(home or TMP / "home")}
+    proc = subprocess.run(["/bin/bash", str(INSTALL), *args], capture_output=True, text=True, env=env, timeout=120)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def fake_built_engine(dir_, plate="exact (B-Rep): 1 solid", edit="exact (B-Rep): 1 solid",
+                      off="segmented (PolySet): 1 solid", log=None):
+    """A fake finished build at DIR/build/...: prints the STEP export line for the -o target it was given.
+    With log, each run appends its arguments as one line to that file."""
+    path = dir_ / ENGINE_REL
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = {"plate.step": "STEP export: " + plate, "edit.step": "STEP export: " + edit,
+             "off.step": "STEP export: " + off}
+    record = f"open({str(log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n" if log else ""
+    text = (f"#!{sys.executable}\nimport sys\n{record}"
+            f"LINES = {lines!r}\nprint(LINES[sys.argv[sys.argv.index('-o') + 1]])\n")
+    write(path, text).chmod(0o755)
+    return path
+
+
+def test_installer_refuses_a_non_apple_silicon_host_before_making_anything():
+    for tag, uname_s, uname_m in (("linux", "Linux", "x86_64"), ("intel", "Darwin", "x86_64")):
+        target = TMP / f"refuse_{tag}"
+        rc, out, err = run_install(["--dir", str(target)], fake_bin(tag, uname_s, uname_m))
+        assert rc == 2 and out == "" and err.strip() == REFUSAL, (tag, rc, out, err)
+        assert not target.exists(), tag
+
+
+def test_installer_refuses_when_brew_is_not_on_path():
+    target = TMP / "nobrew_target"
+    rc, out, err = run_install(["--dir", str(target)], fake_bin("nobrew", fail=()))
+    assert rc == 2 and out == "" and err.strip() == REFUSAL, (rc, out, err)
+    assert not target.exists()
+
+
+def test_help_prints_usage_and_makes_nothing():
+    home = TMP / "home_help"
+    rc, out, err = run_install(["--help"], fake_bin("help"), home)
+    assert rc == 0 and out.startswith("Usage: install_pythonscad.sh") and err == "", (rc, out, err)
+    assert not home.exists() and not called("help", "brew")
+
+
+def test_an_existing_build_is_checked_and_not_rebuilt():
+    d = TMP / "built"
+    engine = fake_built_engine(d)
+    rc, out, err = run_install(["--dir", str(d)], fake_bin("built"))
+    assert rc == 0, (rc, out, err)
+    lines = out.splitlines()
+    assert lines[0] == f"install_pythonscad: already built at {engine}", out
+    assert lines[1:4] == ["STEP export: exact (B-Rep): 1 solid", "STEP export: exact (B-Rep): 1 solid",
+                          "STEP export: segmented (PolySet): 1 solid"], out
+    assert lines[-1] == f"install_pythonscad: ready, engine at {engine}", out
+    assert not list(CALLED.glob("built-*")), list(CALLED.glob("built-*"))
+
+
+def test_an_existing_build_with_segmented_plate_exits_1():
+    d = TMP / "built_bad_plate"
+    fake_built_engine(d, plate="segmented (PolySet): 1 solid")
+    rc, out, err = run_install(["--dir", str(d)], fake_bin("builtbadplate"))
+    assert rc == 1 and "plate.step" in err and "install_pythonscad: ready, engine at" not in out, (rc, out, err)
+
+
+def test_an_existing_build_with_wrong_edit_or_off_run_exits_1():
+    for label, kwargs, run in (("edit", {"edit": "segmented (PolySet): 1 solid"}, "edit.step"),
+                               ("off", {"off": "exact (B-Rep): 1 solid"}, "off.step")):
+        d = TMP / f"built_bad_{label}"
+        fake_built_engine(d, **kwargs)
+        rc, out, err = run_install(["--dir", str(d)], fake_bin(f"builtbad{label}"))
+        assert rc == 1 and run in err and "install_pythonscad: ready, engine at" not in out, (label, rc, out, err)
+
+
+def test_brew_install_runs_first_and_stops_the_script_on_failure():
+    d = TMP / "brewfirst"
+    rc, out, err = run_install(["--dir", str(d)], fake_bin("brewfirst"))
+    assert rc == 99 and called("brewfirst", "brew") and not called("brewfirst", "git"), (rc, out, err)
+
+
+def test_skip_brew_goes_straight_to_the_source_step():
+    d = TMP / "skipbrew"
+    rc, out, err = run_install(["--dir", str(d), "--skip-brew"], fake_bin("skip"))
+    assert rc == 99 and called("skip", "git") and not called("skip", "brew"), (rc, out, err)
+    assert not called("skip", "cmake")
+
+
+def test_force_removes_only_the_build_folder_then_rebuilds():
+    d = TMP / "forced"
+    fake_built_engine(d)
+    (d / "keep.txt").write_text("keep", encoding="utf-8")
+    rc, out, err = run_install(["--dir", str(d), "--force"], fake_bin("forced"))
+    assert rc == 99 and called("forced", "brew"), (rc, out, err)
+    assert "already built" not in out and not (d / "build").exists(), out
+    assert (d / "keep.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_installer_holds_the_pinned_commit_the_occt_switch_and_the_step_lines():
+    script = install_text()
+    assert PINNED in script and PINNED in guide_text()
+    assert "-DENABLE_OCCT=ON" in script and "-DENABLE_OCCT=ON" in guide_text()
+    assert "--enable=occt -o plate.step plate.scad" in script and "STEP export: exact" in script
+    assert "STEP export: segmented" in script and "-o off.step plate.scad" in script
+
+
+def test_installer_and_guide_hold_every_package_of_the_list():
+    for pkg in PACKAGES:
+        assert pkg in install_text(), pkg
+        assert pkg in guide_text(), pkg
+
+
+def test_installer_never_uses_sudo_or_edits_a_profile():
+    script = install_text()
+    assert not re.search(r"\bsudo\b", script)
+    assert ".zshrc" not in script and ".bash_profile" not in script
+
+
+def test_installer_has_strict_mode_a_bash_shebang_and_the_executable_bit():
+    script = install_text()
+    assert script.startswith("#!/usr/bin/env bash\n") and "set -euo pipefail" in script
+    assert INSTALL.stat().st_mode & 0o111 and os.access(INSTALL, os.X_OK)
+
+
+def test_guide_and_skill_name_only_real_flags_and_the_guide_names_each():
+    for flag in INSTALL_FLAGS:
+        assert flag in guide_text(), flag
+    for text in (guide_text(), SKILL_MD):
+        for line in text.splitlines():
+            if "install_pythonscad.sh" in line:
+                for tok in re.findall(r"(?<![\w-])--[a-z][a-z-]*", line):
+                    assert tok in INSTALL_FLAGS, (tok, line)
+
+
+def test_guide_is_short_and_says_the_homebrew_step_was_not_replayed():
+    guide = guide_text()
+    assert len(guide.splitlines()) <= 150, len(guide.splitlines())
+    assert "never replayed on a fresh Mac" in guide
+
+
+RECIPE_D_FLAGS = (
+    "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_PREFIX_PATH=/opt/homebrew", "-DOPENSCAD_VERSION=2026.12.27",
+    "-DENABLE_OCCT=ON", "-DHEADLESS=ON", "-DNULLGL=ON", "-DENABLE_TESTS=OFF", "-DEXPERIMENTAL=ON",
+    "-DENABLE_PYTHON=ON", "-DPYTHON_VERSION=3.12", "-DPython3_EXECUTABLE=/opt/homebrew/opt/python@3.12/bin/python3.12",
+    "-DENABLE_CDR=OFF", "-DUSE_MIMALLOC=OFF", "-DENABLE_GAMEPAD=OFF", "-DUSE_CCACHE=OFF",
+)
+
+
+def test_installer_refuses_linux_even_when_the_machine_reports_arm64():
+    target = TMP / "refuse_linux_arm"
+    rc, out, err = run_install(["--dir", str(target)], fake_bin("linuxarm", "Linux", "arm64"))
+    assert rc == 2 and out == "" and err.strip() == REFUSAL, (rc, out, err)
+    assert not target.exists()
+
+
+def test_default_folder_under_home_is_the_one_already_built_names():
+    home = TMP / "home_default"
+    engine = fake_built_engine(home / ".bambu-mcp" / "pythonscad")
+    rc, out, err = run_install([], fake_bin("defaultdir"), home)
+    assert rc == 0 and out.splitlines()[0] == f"install_pythonscad: already built at {engine}", (rc, out, err)
+
+
+def test_brew_runs_with_the_three_homebrew_variables_set_to_1():
+    bin_dir = fake_bin("brewenv", fail=())
+    log = TMP / "brew_env.txt"
+    write(bin_dir / "brew", f"#!/bin/sh\nenv > '{log}'\nexit 99\n").chmod(0o755)
+    rc, out, err = run_install(["--dir", str(TMP / "brewenv")], bin_dir)
+    assert rc == 99, (rc, out, err)
+    env_lines = set(log.read_text(encoding="utf-8").splitlines())
+    for var in ("HOMEBREW_NO_AUTO_UPDATE=1", "HOMEBREW_NO_INSTALL_UPGRADE=1",
+                "HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1"):
+        assert var in env_lines, var
+
+
+def test_unknown_option_exits_2_names_it_and_makes_nothing():
+    target = TMP / "unknown_opt"
+    rc, out, err = run_install(["--bogus", "--dir", str(target)], fake_bin("unknownopt"))
+    assert rc == 2 and out == "" and "--bogus" in err, (rc, out, err)
+    assert not target.exists() and not called("unknownopt", "brew")
+
+
+def test_dir_without_a_value_stops_with_its_named_error():
+    rc, out, err = run_install(["--dir"], fake_bin("dirnoval"))
+    assert rc != 0 and out == "" and "--dir needs a folder" in err, (rc, out, err)
+
+
+def test_engine_flags_per_run_occt_on_plate_and_edit_only():
+    d = TMP / "flags"
+    log = TMP / "engine_args.txt"
+    fake_built_engine(d, log=log)
+    rc, out, err = run_install(["--dir", str(d)], fake_bin("flags"))
+    assert rc == 0, (rc, out, err)
+    runs = log.read_text(encoding="utf-8").splitlines()
+    assert runs == ["--enable=occt -o plate.step plate.scad",
+                    "--enable=occt -o edit.step edit.scad",
+                    "-o off.step plate.scad"], runs
+
+
+def test_fetch_and_configure_run_the_recipe_calls_in_order():
+    d = TMP / "fetch"
+    src = d / "pythonscad-src"
+    target = d / ENGINE_REL
+    staged = fake_built_engine(TMP / "fetch_stage")
+    log = TMP / "fetch_calls.txt"
+    bin_dir = fake_bin("fetch", fail=())
+    write(bin_dir / "brew", "#!/bin/sh\nexit 0\n").chmod(0o755)
+    write(bin_dir / "git", f"#!/bin/sh\necho \"git $*\" >> '{log}'\n"
+          "if [ \"$1\" = init ]; then mkdir -p \"$3\"; fi\nexit 0\n").chmod(0o755)
+    write(bin_dir / "cmake", f"#!/bin/sh\necho \"cmake $*\" >> '{log}'\n[ -d pythonscad-src ] || exit 3\n"
+          f"if [ \"$1\" = --build ]; then\n  mkdir -p '{target.parent}'\n  cp '{staged}' '{target}'\n"
+          f"  chmod +x '{target}'\nfi\nexit 0\n").chmod(0o755)
+    rc, out, err = run_install(["--dir", str(d), "--skip-brew"], bin_dir)
+    assert rc == 0, (rc, out, err)
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert calls[:5] == [
+        f"git init -q {src}",
+        f"git -C {src} remote add origin https://github.com/pythonscad/pythonscad.git",
+        f"git -C {src} fetch -q --depth 1 origin {PINNED}",
+        f"git -C {src} checkout -q FETCH_HEAD",
+        f"git -C {src} submodule update -q --init --recursive --depth 1",
+    ], calls
+    assert len(calls) == 7 and calls[6] == "cmake --build build -j8", calls
+    configure = calls[5].split()
+    assert configure[:7] == ["cmake", "-S", "pythonscad-src", "-B", "build", "-G", "Ninja"], configure
+    for flag in RECIPE_D_FLAGS:
+        assert flag in configure, flag
+    assert "install_pythonscad: ready, engine at" in out, out
+
+
+def test_a_relative_dir_is_made_absolute_before_use():
+    base = TMP / "reldir_base"
+    (base / "rel").mkdir(parents=True, exist_ok=True)
+    fake_built_engine(base / "rel")
+    proc = subprocess.run(["/bin/bash", str(INSTALL), "--dir", "rel"], capture_output=True, text=True,
+                          cwd=str(base), env={"PATH": f"{fake_bin('reldir')}:/usr/bin:/bin",
+                                              "HOME": str(TMP / "home")}, timeout=120)
+    expected = Path(os.path.realpath(base)) / "rel" / ENGINE_REL
+    assert proc.returncode == 0 and proc.stdout.splitlines()[0] == f"install_pythonscad: already built at {expected}", \
+        (proc.returncode, proc.stdout, proc.stderr)
+
+
+def test_a_file_that_is_not_executable_is_not_a_finished_build():
+    d = TMP / "notexec"
+    engine = d / ENGINE_REL
+    engine.parent.mkdir(parents=True, exist_ok=True)
+    write(engine, f"#!{sys.executable}\n").chmod(0o644)
+    rc, out, err = run_install(["--dir", str(d)], fake_bin("notexec"))
+    assert rc == 99 and "already built" not in out and called("notexec", "brew"), (rc, out, err)
+
+
+def test_a_run_that_prints_no_export_line_fails_and_says_no_line():
+    d = TMP / "noline"
+    engine = d / ENGINE_REL
+    engine.parent.mkdir(parents=True, exist_ok=True)
+    write(engine, f"#!{sys.executable}\n").chmod(0o755)
+    rc, out, err = run_install(["--dir", str(d)], fake_bin("noline"))
+    assert rc == 1 and "STEP export: (no line)" in out and "plate.step" in err, (rc, out, err)
+
+
+def test_step_check_writes_the_two_scad_files_in_the_check_folder():
+    d = TMP / "checkfiles"
+    fake_built_engine(d)
+    rc, out, err = run_install(["--dir", str(d)], fake_bin("checkfiles"))
+    assert rc == 0, (rc, out, err)
+    plate = (d / "check" / "plate.scad").read_text(encoding="utf-8")
+    edit = (d / "check" / "edit.scad").read_text(encoding="utf-8")
+    assert plate == "$fn=90;\ndifference(){ cube([40,30,5]); translate([10,15,-1]) cylinder(d=8,h=7); }\n", plate
+    assert edit == f'$fn=90;\nunion(){{ import("{d}/check/plate.step"); translate([28,15,4]) cylinder(d=10,h=8); }}\n', edit
 
 
 if __name__ == "__main__":
