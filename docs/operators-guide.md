@@ -332,6 +332,7 @@ The server runs on mcp 1.26 and on mcp 2.x. `sdk.py` is the only file that knows
 | `BAMBU_MCP_LOG_MAX_BYTES` | size at which the log file rotates | `10485760` |
 | `BAMBU_MCP_LOG_KEEP` | rotated log files kept, gzipped as `<log file>.N.gz` | `5` |
 | `BAMBU_MCP_LOG_MAX_DAYS` | days after which a rotated log file is deleted | `14` |
+| `BAMBU_MCP_ALERT_PLUGINS` | absolute folders of alert plug-ins, split by `:` (see Alert plug-ins) | unset: none |
 
 With a token set, every MCP tool call needs `Authorization: Bearer <token>`, and so do every REST
 write, `/api/dump_log`, `/api/upload_file_to_host` and `/api/download_file_from_printer`. A refusal is
@@ -349,6 +350,24 @@ save, so the store is not lost. An updater that recreates the container without 
 the start, so recreate it through compose. `upload_file` and `download_file` paths are
 paths inside the container. To send a file from another machine, `POST /api/upload_file_to_host`,
 then `POST /api/upload_file_to_printer` with `src=<that file name>` and `dest=<remote path>`.
+
+## Alert plug-ins
+
+`BAMBU_MCP_ALERT_PLUGINS` names folders, split by `:`. Each folder is one plug-in, and its folder name
+is the plug-in's name (`^[a-z0-9_]+$`). The server reads the setting once, at start. A change needs a restart.
+
+A plug-in folder holds `__init__.py` with `API_VERSION = 1` and `create(host)`, which returns an object with:
+`start()`, `on_alert(alert: dict)`, `tick()` (every 15 s), `health() -> dict` (at most 4096 JSON characters)
+and `stop()`. `host` has `log`, `data_dir` (`~/.bambu-mcp/plugins/<name>`, mode 0700), `printers()`,
+`look(printer)` (a read-only snapshot, or None) and `frame(printer)` (a JPEG, or None). Nothing in `host` writes
+to a printer.
+
+Each plug-in runs on its own thread. A raising call is logged and counted. Five in a row make it `failing`.
+A call that runs past 120 s makes it `stuck`. A missing or broken plug-in is `not_loaded` and is tried
+again every 60 s. `get_server_info` shows the states in `alert_plugins`: `not_loaded`, `running`, `failing`,
+`stuck`, and an empty list when the setting is off.
+
+A plug-in runs code. Only a trusted folder belongs in this setting.
 
 ---
 

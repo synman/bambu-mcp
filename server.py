@@ -62,7 +62,7 @@ def _cycle_bpm_log_level() -> None:
 # ── MCP server ─────────────────────────────────────────────────────────────
 # Version of record. Bumped by hand with every change to a serving file; hooks/version_bump_gate.py
 # blocks a commit that skips it, and pyproject.toml must read the same string (test_version.py).
-__version__ = "1.24.0"
+__version__ = "1.25.0"
 
 _SERVE_SKILLS_VAR = "BAMBU_MCP_SERVE_SKILLS"
 _INSTRUCTIONS_HEAD = (
@@ -201,6 +201,11 @@ def _startup() -> None:
         api_server.start(log_level_setter=logs.set_level)
     except Exception as exc:
         log.warning("API server startup error: %s", exc)
+    try:
+        import alert_outlet
+        alert_outlet.start()
+    except Exception as exc:
+        log.warning("Alert plug-in startup error: %s", type(exc).__name__)
 
 
 def _shutdown() -> None:
@@ -208,6 +213,11 @@ def _shutdown() -> None:
     # api_server runs autonomously in a non-daemon thread — do not stop it here.
     # It keeps the process alive after the MCP stdio transport exits, and is
     # terminated only when the process is explicitly killed.
+    try:
+        import alert_outlet
+        alert_outlet.stop()
+    except Exception as exc:
+        log.warning("Alert plug-in shutdown error: %s", type(exc).__name__)
     try:
         from camera import job_monitor
         job_monitor.stop_all()

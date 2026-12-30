@@ -206,7 +206,8 @@ python3 -I -c 'import json,base64,gzip,sys; r=json.load(open(sys.argv[1])); prin
 ## Server, ports and access
 
 `get_server_info()` returns `api_port`, `api_url`, `pool_start`, `pool_end`, `pool_size`, `pool_available`,
-`pool_claimed`, `stream_count` and `streams` (`{name: {port, url}}`).
+`pool_claimed`, `stream_count`, `streams` (`{name: {port, url}}`) and `alert_plugins` (one row per alert plug-in,
+`[]` when the alert plug-in setting is unset).
 
 - The REST API, stream pages and camera relays share one pool, 49152 to 49351 unless the server is set otherwise.
   Never assume a port; read it.

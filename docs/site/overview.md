@@ -130,6 +130,12 @@ port from the same pool. The camera protocol follows the printer model:
 The rules resources read files from the server's home directory, so their content depends on
 the machine running the server.
 
+## Alert plug-ins
+
+`BAMBU_MCP_ALERT_PLUGINS` can name folders of trusted code. Each one gets every printer alert on its own
+thread, and a read-only look at the printers. It cannot write to a printer. A plug-in runs code, so only a
+folder you trust belongs in the setting. The operators guide has the interface and the states.
+
 ## Further reading
 
 - [README](https://github.com/synman/bambu-mcp#readme): project layout and quick start.

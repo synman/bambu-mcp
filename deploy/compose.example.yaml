@@ -28,6 +28,7 @@ services:
       # printf %s "$TOKEN" | shasum -a 256. The hash only, never the token.
       BAMBU_MCP_ADMIN_TOKEN_SHA256: ${BAMBU_MCP_ADMIN_TOKEN_SHA256:?set the token hash}
       BAMBU_MCP_SECRETS_KEY_FILE: /run/secrets/master_key
+      # BAMBU_MCP_ALERT_PLUGINS: /data/plugins/example_plugin  (trusted folders only, split by ":")
     secrets:
       - master_key
     volumes:

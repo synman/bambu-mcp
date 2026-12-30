@@ -29,6 +29,7 @@ Alert schema:
 
 from __future__ import annotations
 
+import copy
 import logging
 import threading
 import time
@@ -134,12 +135,17 @@ class NotificationManager:
         self._states: dict[str, _PrinterAlertState] = {}
         self._global_lock = threading.Lock()
         self._push: Optional[Callable[[str], Any]] = None  # set by wire_push()
+        self._tap: Optional[Callable[[dict], Any]] = None  # set by wire_tap()
 
     # ── Wiring ────────────────────────────────────────────────────────────────
 
     def wire_push(self, push: Callable[[str], Any]) -> None:
         """Call `push(printer_name)` after each queued alert. It must not block."""
         self._push = push
+
+    def wire_tap(self, tap: Optional[Callable[[dict], Any]]) -> None:
+        """Call `tap(alert)` with a copy of each queued alert. It must not block. `None` removes it."""
+        self._tap = tap
 
     # ── Internal helpers ──────────────────────────────────────────────────────
 
@@ -160,7 +166,17 @@ class NotificationManager:
         }
         ps.alerts.append(alert)
         log.info("notifications[%s]: %s (%s) payload=%s", name, alert_type, severity, payload)
+        self._try_tap(alert)
         self._try_push(name)
+
+    def _try_tap(self, alert: dict) -> None:
+        tap = self._tap
+        if tap is None:
+            return
+        try:
+            tap(copy.deepcopy(alert))
+        except Exception as exc:
+            log.warning("notifications: tap failed: %s", type(exc).__name__)
 
     def _try_push(self, name: str) -> None:
         """Tell subscribed MCP clients to re-read this printer's alerts."""

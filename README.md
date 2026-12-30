@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 1.24.0** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 1.25.0** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
@@ -178,6 +178,7 @@ bambu-mcp/
 ├── session_manager.py   ← Persistent BambuPrinter MQTT sessions
 ├── data_collector.py    ← Telemetry history per printer
 ├── notifications.py     ← State-change alert queue
+├── alert_outlet.py      ← Alert plug-ins: trusted folders that get alerts (see the operators guide)
 ├── secrets_store.py     ← AES-256-GCM secrets store
 ├── auth.py              ← Printer credential CRUD on top of secrets_store
 ├── job_project.py       ← Running job's resolved .3mf path per printer
@@ -195,6 +196,8 @@ bambu-mcp/
 ├── docs/                ← Operators guide, LAN file tunnel protocol, site overview source
 └── config/              ← Example client configs and settings template
 ```
+
+Trusted folders can receive every alert through `BAMBU_MCP_ALERT_PLUGINS`; see [Alert plug-ins](docs/operators-guide.md#alert-plug-ins).
 
 ## Logging
 

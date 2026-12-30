@@ -40,6 +40,7 @@ SERVING = (
     "remote_bridge.py",
     "sdk.py",
     "admin_gate.py",
+    "alert_outlet.py",
     "public_url.py",
     "api_server.py",
     "auth.py",

@@ -52,6 +52,7 @@ def get_server_info() -> dict:
           plus all active stream server and camera relay ports).
         - ``stream_count``: number of active camera stream servers.
         - ``streams``: dict of ``{printer_name: {port, url}}`` for each active stream.
+        - ``alert_plugins``: one row per alert plug-in from ``alert_outlet.health()``; ``[]`` when none is set.
 
         On failure: ``{"error": "Error retrieving server info: <exception>"}``.
 
@@ -79,6 +80,7 @@ def get_server_info() -> dict:
     """
     log.debug("get_server_info: called")
     try:
+        import alert_outlet
         import api_server
         from port_pool import port_pool as _pp
         from camera.mjpeg_server import mjpeg_server as _mjs
@@ -87,6 +89,7 @@ def get_server_info() -> dict:
         streams = _mjs.get_active_streams()
         pool_size = state["pool_end"] - state["pool_start"] + 1
         result = {
+            "alert_plugins":  alert_outlet.health(),
             "api_port":       api_port,
             "api_url":        public_url.base(api_port) + "/api",
             "pool_start":     state["pool_start"],
