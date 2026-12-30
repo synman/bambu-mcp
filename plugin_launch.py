@@ -8,6 +8,8 @@ build over each other. A server still running from the old venv is not protected
 Standard library only. Once the server starts this process
 speaks MCP over stdout, so it writes nothing to stdout: every message and all pip output go to
 stderr.
+The plugin's Mode setting decides local or remote. Local mode is never a fallback: with no Mode
+set, a Server address picks remote, and with neither set the launcher stops and starts nothing.
 """
 
 from __future__ import annotations
@@ -134,10 +136,30 @@ def remote_url(environ) -> str:
     return "" if "${" in value else value
 
 
+def launch_mode(environ) -> str:
+    """Return "local" or "remote" from the Mode setting, or stop with a message."""
+    mode = (environ.get("BAMBU_MCP_MODE") or "").strip().lower()
+    if "${" in mode:
+        mode = ""
+    address = remote_url(environ)
+    if mode == "local":
+        return "local"
+    if address and mode in ("", "remote"):
+        return "remote"
+    if mode == "remote":
+        raise SystemExit("bambu-mcp: Mode is remote but no Server address is set. Set the plugin's Server address.")
+    if mode == "":
+        raise SystemExit(
+            "bambu-mcp: no Mode is set. Set the plugin's Mode to local to run the printer server on this "
+            "computer, or set a Server address to use a server that already runs."
+        )
+    raise SystemExit("bambu-mcp: Mode must be local or remote.")
+
+
 def main(argv=None, environ=None, execv=os.execv) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     environ = os.environ if environ is None else environ
-    if remote_url(environ):
+    if launch_mode(environ) == "remote":
         if "--setup" in argv:
             print("bambu-mcp: remote mode, nothing to set up", file=sys.stderr)
             return 0

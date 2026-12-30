@@ -27,6 +27,18 @@ LAUNCH_PY = ROOT / "plugin_launch.py"
 OLD_PYTHON = (3, 9, 6, "final", 0)
 NEW_PYTHON = (3, 12, 1, "final", 0)
 AUTHOR = {"name": "Shell M. Shrader"}
+LOCAL = {"BAMBU_MCP_MODE": "local"}
+UNFILLED = "${user_config.mode}"
+REMOTE_ADDRESS = "https://x.example/mcp"
+NO_MODE_MSG = (
+    "bambu-mcp: no Mode is set. Set the plugin's Mode to local to run the printer server on this "
+    "computer, or set a Server address to use a server that already runs."
+)
+
+
+def _env(mode=None, address=None):
+    pairs = (("BAMBU_MCP_MODE", mode), ("BAMBU_MCP_REMOTE_URL", address))
+    return {key: value for key, value in pairs if value is not None}
 EXPECTED_MCP = {
     "mcpServers": {
         "bambu-mcp": {
@@ -38,6 +50,7 @@ EXPECTED_MCP = {
                 "BAMBU_MCP_UPLOADS_DIR": "${CLAUDE_PLUGIN_DATA}/uploads",
                 "BAMBU_MCP_REMOTE_URL": "${user_config.server_url}",
                 "BAMBU_MCP_REMOTE_TOKEN": "${user_config.server_token}",
+                "BAMBU_MCP_MODE": "${user_config.mode}",
             },
         }
     }
@@ -59,6 +72,13 @@ def _exits(fn):
     except SystemExit as exc:
         return str(exc.code)
     raise AssertionError("expected SystemExit")
+
+
+def _returns(fn):
+    try:
+        return fn()
+    except SystemExit as exc:
+        raise AssertionError(f"expected no stop, got SystemExit: {exc.code!r}") from None
 
 
 def _as(version_info):
@@ -323,9 +343,10 @@ def test_main_on_an_old_python_reexecs_with_the_newer_one_and_the_same_args():
     pl = _pl()
     calls = []
     which = lambda name: "/fake/bin/python3.13" if name == "python3.13" else None  # noqa: E731
-    with _as(OLD_PYTHON), mock.patch.object(pl.shutil, "which", which):
-        rc = pl.main(["--data", "/unused"], environ={}, execv=lambda p, a: calls.append((p, a)))
+    with _as(OLD_PYTHON), mock.patch.object(pl.shutil, "which", which), mock.patch("remote_bridge.main") as bridge:
+        rc = _returns(lambda: pl.main(["--data", "/unused"], environ=LOCAL, execv=lambda p, a: calls.append((p, a))))
     assert rc == 0
+    bridge.assert_not_called()
     assert calls == [
         ("/fake/bin/python3.13", ["/fake/bin/python3.13", str(LAUNCH_PY), "--data", "/unused"])
     ]
@@ -336,22 +357,23 @@ def test_main_on_an_old_python_with_none_found_exits_and_creates_nothing():
     calls = []
     with tempfile.TemporaryDirectory() as tmp:
         data = Path(tmp) / "data"
-        with _as(OLD_PYTHON), mock.patch.object(pl.shutil, "which", lambda name: None):
-            msg = _exits(
-                lambda: pl.main(["--data", str(data)], environ={}, execv=lambda p, a: calls.append(p))
-            )
+        with _as(OLD_PYTHON), mock.patch.object(pl.shutil, "which", lambda name: None), \
+                mock.patch("remote_bridge.main") as bridge:
+            msg = _exits(lambda: pl.main(["--data", str(data)], environ=LOCAL, execv=lambda p, a: calls.append(p)))
         assert "3.12" in msg
         assert calls == []
+        bridge.assert_not_called()
         assert not data.exists()
 
 
 def test_main_without_data_exits_and_creates_nothing():
     pl = _pl()
     calls = []
-    with _as(NEW_PYTHON):
-        msg = _exits(lambda: pl.main([], environ={}, execv=lambda p, a: calls.append(p)))
+    with _as(NEW_PYTHON), mock.patch("remote_bridge.main") as bridge:
+        msg = _exits(lambda: pl.main([], environ=LOCAL, execv=lambda p, a: calls.append(p)))
     assert "CLAUDE_PLUGIN_DATA" in msg
     assert calls == []
+    bridge.assert_not_called()
 
 
 def test_main_with_a_current_venv_execs_the_server_and_drops_launcher_flags():
@@ -361,11 +383,10 @@ def test_main_with_a_current_venv_execs_the_server_and_drops_launcher_flags():
         data = Path(tmp)
         _seed(data, pl.read_version(ROOT))
         py = data / "venv" / "bin" / "python3"
-        with _as(NEW_PYTHON):
-            rc = pl.main(
-                ["--data", str(data), "--extra", "x"], environ={}, execv=lambda p, a: calls.append((p, a))
-            )
+        with _as(NEW_PYTHON), mock.patch("remote_bridge.main") as bridge:
+            rc = _returns(lambda: pl.main(["--data", str(data), "--extra", "x"], environ=LOCAL, execv=lambda p, a: calls.append((p, a))))
     assert rc == 0
+    bridge.assert_not_called()
     assert calls == [(str(py), [str(py), str(ROOT / "server.py"), "--extra", "x"])]
 
 
@@ -376,8 +397,10 @@ def test_setup_prints_ready_on_stderr_and_starts_nothing():
     with tempfile.TemporaryDirectory() as tmp:
         data = Path(tmp)
         _seed(data, pl.read_version(ROOT))
-        with _as(NEW_PYTHON), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = pl.main(["--setup", "--data", str(data)], environ={}, execv=lambda p, a: calls.append(p))
+        with _as(NEW_PYTHON), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                mock.patch("remote_bridge.main") as bridge:
+            rc = _returns(lambda: pl.main(["--setup", "--data", str(data)], environ=LOCAL, execv=lambda p, a: calls.append(p)))
+        bridge.assert_not_called()
     assert rc == 0
     assert calls == []
     assert out.getvalue() == ""
@@ -386,11 +409,26 @@ def test_setup_prints_ready_on_stderr_and_starts_nothing():
 
 def test_setup_child_process_with_no_data_folder_writes_nothing_to_stdout():
     env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PLUGIN_DATA"}
+    env["BAMBU_MCP_MODE"] = "local"
     done = subprocess.run(
-        [sys.executable, str(LAUNCH_PY), "--setup"], capture_output=True, text=True, env=env, timeout=120
+        [sys.executable, str(LAUNCH_PY), "--setup"], capture_output=True, text=True, env=env,
+        stdin=subprocess.DEVNULL, timeout=30,
     )
     assert done.stdout == ""
     assert done.returncode == 1
+    assert "CLAUDE_PLUGIN_DATA" in done.stderr, done.stderr
+
+
+def test_setup_child_process_with_blank_mode_stops_before_any_install():
+    pl = _pl()
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PLUGIN_DATA", "BAMBU_MCP_REMOTE_URL")}
+    env["BAMBU_MCP_MODE"] = ""
+    with tempfile.TemporaryDirectory() as tmp:
+        _seed(Path(tmp), pl.read_version(ROOT))
+        done = subprocess.run([sys.executable, str(LAUNCH_PY), "--setup", "--data", tmp],
+                              capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=30)
+    assert done.stdout == "" and done.returncode == 1
+    assert NO_MODE_MSG in done.stderr, done.stderr
 
 
 def test_launcher_source_never_writes_to_stdout():
@@ -409,12 +447,14 @@ def test_the_privacy_file_covers_what_the_plugin_adds():
         assert words in text, words
 
 
-def test_the_manifest_user_config_has_exactly_two_options_and_only_the_allowed_keys():
+def test_the_manifest_user_config_has_exactly_three_options_and_only_the_allowed_keys():
     config = _load(f"{PLUGIN_DIR}/plugin.json")["userConfig"]
-    assert set(config) == {"server_url", "server_token"}
-    allowed = {"type", "title", "description", "required", "default", "sensitive"}
+    assert list(config) == ["mode", "server_url", "server_token"]
+    allowed = {"type", "title", "description", "default", "sensitive"}
     for option in config.values():
         assert set(option) <= allowed, option
+    assert config["mode"]["default"] == ""
+    assert not config["mode"].get("sensitive", False)
     assert config["server_token"]["sensitive"] is True
     assert not config["server_url"].get("sensitive", False)
 
@@ -434,7 +474,7 @@ def test_main_with_a_remote_address_calls_the_bridge_and_no_local_setup():
             mock.patch.object(pl, "ensure_venv") as venv, \
             mock.patch.object(pl, "find_python") as finder, \
             mock.patch.object(pl.os, "execv") as execv:
-        rc = pl.main(["--data", "/unused"], environ=env, execv=execv)
+        rc = _returns(lambda: pl.main(["--data", "/unused"], environ=env, execv=execv))
     assert rc == 7
     bridge.assert_called_once_with(environ=env)
     venv.assert_not_called()
@@ -446,10 +486,91 @@ def test_setup_with_a_remote_address_prints_remote_mode_and_returns_zero():
     pl = _pl()
     err = io.StringIO()
     with contextlib.redirect_stderr(err), mock.patch.object(pl, "ensure_venv") as venv:
-        rc = pl.main(["--setup"], environ={"BAMBU_MCP_REMOTE_URL": "https://x.example/mcp"})
+        rc = _returns(lambda: pl.main(["--setup"], environ={"BAMBU_MCP_REMOTE_URL": "https://x.example/mcp"}))
     assert rc == 0
     venv.assert_not_called()
     assert "bambu-mcp: remote mode, nothing to set up" in err.getvalue()
+
+
+def test_mode_local_with_no_address_returns_local():
+    assert _returns(lambda: _pl().launch_mode(_env("local"))) == "local"
+
+
+def test_mode_local_with_an_address_returns_local():
+    assert _returns(lambda: _pl().launch_mode(_env("local", REMOTE_ADDRESS))) == "local"
+
+
+def test_mode_remote_with_an_address_returns_remote():
+    assert _returns(lambda: _pl().launch_mode(_env("remote", REMOTE_ADDRESS))) == "remote"
+
+
+def test_mode_remote_with_no_address_stops_with_its_exact_message():
+    assert _exits(lambda: _pl().launch_mode(_env("remote"))) == "bambu-mcp: Mode is remote but no Server address is set. Set the plugin's Server address."
+
+
+def test_blank_mode_with_an_address_returns_remote():
+    assert _returns(lambda: _pl().launch_mode(_env("", REMOTE_ADDRESS))) == "remote"
+    assert _returns(lambda: _pl().launch_mode(_env(None, REMOTE_ADDRESS))) == "remote"
+
+
+def test_blank_mode_with_no_address_stops_with_its_exact_message():
+    assert _exits(lambda: _pl().launch_mode(_env(""))) == NO_MODE_MSG
+    assert _exits(lambda: _pl().launch_mode(_env())) == NO_MODE_MSG
+
+
+def test_an_unfilled_mode_counts_as_blank_with_and_without_an_address():
+    assert _returns(lambda: _pl().launch_mode(_env(UNFILLED, REMOTE_ADDRESS))) == "remote"
+    assert _exits(lambda: _pl().launch_mode(_env(UNFILLED))) == NO_MODE_MSG
+
+
+def test_mode_is_read_without_case_or_surrounding_spaces():
+    assert _returns(lambda: _pl().launch_mode(_env("Local"))) == "local"
+    assert _returns(lambda: _pl().launch_mode(_env(" REMOTE ", REMOTE_ADDRESS))) == "remote"
+
+
+def test_any_other_mode_text_stops_with_and_without_an_address():
+    assert _exits(lambda: _pl().launch_mode(_env("both"))) == "bambu-mcp: Mode must be local or remote."
+    assert _exits(lambda: _pl().launch_mode(_env("both", REMOTE_ADDRESS))) == "bambu-mcp: Mode must be local or remote."
+
+
+def test_every_stop_calls_nothing_and_writes_nothing_to_stdout():
+    pl = _pl()
+    for env in (_env("remote"), _env(""), _env("both"), _env(UNFILLED)):
+        out = io.StringIO()
+        with mock.patch.object(pl, "find_python") as finder, mock.patch.object(pl, "ensure_venv") as venv, \
+                mock.patch.object(pl, "data_dir") as data, mock.patch.object(pl.os, "execv") as execv, \
+                mock.patch("remote_bridge.main") as bridge, contextlib.redirect_stdout(out):
+            _exits(lambda: pl.main([], environ=env, execv=execv))
+        for spy in (finder, venv, data, execv, bridge):
+            spy.assert_not_called()
+        assert out.getvalue() == "", out.getvalue()
+
+
+def test_mode_local_with_an_address_runs_the_local_branch_and_never_calls_the_bridge():
+    pl = _pl()
+    calls = []
+    env = _env("local", REMOTE_ADDRESS)
+    with tempfile.TemporaryDirectory() as tmp:
+        data = Path(tmp)
+        _seed(data, pl.read_version(ROOT))
+        with _as(NEW_PYTHON), mock.patch("remote_bridge.main") as bridge:
+            rc = _returns(lambda: pl.main(["--data", str(data)], environ=env, execv=lambda p, a: calls.append(p)))
+    assert rc == 0
+    bridge.assert_not_called()
+    assert calls == [str(data / "venv" / "bin" / "python3")]
+
+
+def test_setup_with_blank_mode_and_no_address_stops_the_same_way():
+    pl = _pl()
+    calls = []
+    with mock.patch.object(pl, "ensure_venv") as venv, mock.patch.object(pl, "find_python") as finder, \
+            mock.patch("remote_bridge.main") as bridge:
+        msg = _exits(lambda: pl.main(["--setup", "--data", "/unused"], environ={}, execv=lambda p, a: calls.append(p)))
+    venv.assert_not_called()
+    finder.assert_not_called()
+    bridge.assert_not_called()
+    assert msg == NO_MODE_MSG
+    assert calls == []
 
 
 if __name__ == "__main__":
@@ -461,7 +582,7 @@ if __name__ == "__main__":
             try:
                 fn()
                 print(f"ok   {tname}")
-            except Exception:
+            except (Exception, SystemExit):
                 failed += 1
                 print(f"FAIL {tname}")
                 traceback.print_exc()

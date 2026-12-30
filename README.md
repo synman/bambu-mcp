@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 1.22.0** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 1.23.0** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
@@ -78,7 +78,7 @@ Run it again after any upstream dependency change.
 
 ```bash
 claude plugin marketplace add synman/bambu-mcp
-claude plugin install bambu-mcp@bambu-mcp
+claude plugin install bambu-mcp@bambu-mcp --config mode=local
 ```
 
 - Needs Python 3.12 or later and `git` on PATH (the printer library installs from GitHub).
@@ -90,9 +90,14 @@ claude plugin install bambu-mcp@bambu-mcp
 
 ### Use a server that already runs
 
-By default the plugin runs the printer server on this computer. If a bambu-mcp server already runs
-elsewhere, set the plugin's `Server address` to its MCP address and `Server token` to its admin token.
-Use `claude plugin configure bambu-mcp@bambu-mcp` or the `/plugin` screen.
+The plugin has a `Mode` setting. `local` runs the printer server on this computer. `remote`, or a
+`Server address` with no mode, uses a server that already runs. With neither set the plugin stops
+with a message and starts nothing, so a lost setting can never start a second server on the same
+printers.
+
+To use a server that already runs elsewhere, set `Mode` to `remote`, set the plugin's `Server address`
+to its MCP address and `Server token` to its admin token. Use `claude plugin configure bambu-mcp@bambu-mcp`
+or the `/plugin` screen.
 
 Then the plugin starts nothing local, holds no printer session, and passes tool calls to that server.
 Never run both against the same printers, since each server holds its own session to every printer.

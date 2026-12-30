@@ -16,10 +16,16 @@
     "cad"
   ],
   "userConfig": {
+    "mode": {
+      "type": "string",
+      "title": "Mode",
+      "description": "local runs the printer server on this computer. remote uses the server at Server address. Leave empty only when a Server address is set.",
+      "default": ""
+    },
     "server_url": {
       "type": "string",
       "title": "Server address",
-      "description": "Leave empty to run the printer server on this computer. To use a bambu-mcp server that already runs elsewhere, give its MCP address, such as https://printers.example.com/mcp.",
+      "description": "The MCP address of a bambu-mcp server that already runs, such as https://printers.example.com/mcp. Not used in local mode.",
       "default": ""
     },
     "server_token": {
@@ -41,7 +47,8 @@
         "BAMBU_MCP_LOG_FILE": "${CLAUDE_PLUGIN_DATA}/bambu-mcp.log",
         "BAMBU_MCP_UPLOADS_DIR": "${CLAUDE_PLUGIN_DATA}/uploads",
         "BAMBU_MCP_REMOTE_URL": "${user_config.server_url}",
-        "BAMBU_MCP_REMOTE_TOKEN": "${user_config.server_token}"
+        "BAMBU_MCP_REMOTE_TOKEN": "${user_config.server_token}",
+        "BAMBU_MCP_MODE": "${user_config.mode}"
       }
     }
   }
