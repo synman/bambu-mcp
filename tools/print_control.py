@@ -11,6 +11,7 @@ import logging
 log = logging.getLogger("bambu_mcp." + __name__)
 
 from session_manager import session_manager
+from tools._guards import confirmed_words
 
 
 def _no_printer(name: str) -> str:
@@ -41,7 +42,7 @@ def pause_print(name: str, user_permission: bool = False) -> str:
         user_permission: Set to True after the operator approves pausing the print.
 
     Returns:
-        Success is a string: ``"Pause command sent to '<name>'."``. Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must be True to perform this
+        Success is a string: ``"Pause command sent to '<name>'. Confirmed: it reports <state>."``, or ``NOT confirmed`` when the printer did not report the change in time. Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must be True to perform this
         action. <consequence>"}``, ``{"error": "Printer '<name>' not connected."}``, or
         ``{"error": "Error pausing '<name>': <exception>"}``.
     """
@@ -60,7 +61,7 @@ def pause_print(name: str, user_permission: bool = False) -> str:
         log.debug("pause_print: calling printer.pause_printing() for %s", name)
         printer.pause_printing()
         log.debug("pause_print: command sent to %s", name)
-        return f"Pause command sent to '{name}'."
+        return f"Pause command sent to '{name}'. {confirmed_words(printer, ("PAUSE",))}"
     except Exception as e:
         log.error("pause_print: error for %s: %s", name, e, exc_info=True)
         return f"Error pausing '{name}': {e}"
@@ -88,7 +89,7 @@ def resume_print(name: str, user_permission: bool = False) -> str:
         user_permission: Set to True after the operator approves resuming the print.
 
     Returns:
-        Success is a string: ``"Resume command sent to '<name>'."``. Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must be True to perform this
+        Success is a string: ``"Resume command sent to '<name>'. Confirmed: it reports <state>."``, or ``NOT confirmed`` when the printer did not report the change in time. Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must be True to perform this
         action. <consequence>"}``, ``{"error": "Printer '<name>' not connected."}``, or
         ``{"error": "Error resuming '<name>': <exception>"}``.
 
@@ -107,7 +108,7 @@ def resume_print(name: str, user_permission: bool = False) -> str:
         log.debug("resume_print: calling printer.resume_printing() for %s", name)
         printer.resume_printing()
         log.debug("resume_print: command sent to %s", name)
-        return f"Resume command sent to '{name}'."
+        return f"Resume command sent to '{name}'. {confirmed_words(printer, ("RUNNING", "PREPARE"))}"
     except Exception as e:
         log.error("resume_print: error for %s: %s", name, e, exc_info=True)
         return f"Error resuming '{name}': {e}"
@@ -133,7 +134,7 @@ def stop_print(name: str, user_permission: bool = False) -> str:
         user_permission: Set to True after the operator approves cancelling the print.
 
     Returns:
-        Success is a string: ``"Stop command sent to '<name>'."``. Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must be True to perform this
+        Success is a string: ``"Stop command sent to '<name>'. Confirmed: it reports <state>."``, or ``NOT confirmed`` when the printer did not report the change in time. Errors are ``{"error": str}``: the refusal ``{"error": "user_permission must be True to perform this
         action. <consequence>"}``, ``{"error": "Printer '<name>' not connected."}``, or
         ``{"error": "Error stopping '<name>': <exception>"}``.
     """
@@ -151,7 +152,7 @@ def stop_print(name: str, user_permission: bool = False) -> str:
         log.debug("stop_print: calling printer.stop_printing() for %s", name)
         printer.stop_printing()
         log.debug("stop_print: command sent to %s", name)
-        return f"Stop command sent to '{name}'."
+        return f"Stop command sent to '{name}'. {confirmed_words(printer, ("FAILED", "IDLE", "FINISH"))}"
     except Exception as e:
         log.error("stop_print: error for %s: %s", name, e, exc_info=True)
         return f"Error stopping '{name}': {e}"

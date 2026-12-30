@@ -1302,6 +1302,7 @@ def print_file(
     flow_calibration: bool | str = False,
     user_permission: bool = False,
     nozzle_offset_calibration: bool | str = "auto",
+    plate_clear: str = "",
 ) -> dict:
     """
     Send the command to start printing a .3mf file already stored on the printer's SD card.
@@ -1381,11 +1382,16 @@ def print_file(
             slicer does, or to keep the values of a high-precision calibration run from the
             printer's screen.
 
+        plate_clear: Who says the build plate is clear, and nothing starts without it. ``"camera"``: you called
+            ``check_plate`` since the last job and looked at the picture. The server refuses when no such
+            check counts, or when the camera could not see the part of the plate this job uses. ``"user"``:
+            the user told you in their own words that the plate is clear. Never pass it on a guess.
+
     Returns:
-        ``{"success": True, ...}`` means the print command was PUBLISHED; the printer's
-        acceptance and the job's start are not confirmed. Follow up with ``get_print_progress``
-        or ``get_job_info``, and ``get_hms_errors`` if nothing starts. The full success shape
-        is ``{"success": True, "file_path": <file_path>, "plate_num": <plate_num>,
+        ``success`` means the print command was PUBLISHED. ``started`` is True only when the printer itself
+        then reported RUNNING or PREPARE, and ``printer_reports`` is its last state. With ``started`` False
+        do not say the print began: read ``get_print_progress`` and ``get_hms_errors``. The full success shape
+        is ``{"success": True, "started": <bool>, "printer_reports": <state>, "file_path": <file_path>, "plate_num": <plate_num>,
         "bed_type": <resolved bed type name>, "use_ams": <bool>, "ams_mapping": <JSON string
         sent, empty when none>, "matches": <list of per-filament match dicts from the
         live-spool resolution, empty when ``ams_mapping`` was provided or ``use_ams`` is
@@ -1430,6 +1436,9 @@ def print_file(
         STEP 0, active-print guard: this tool is BLOCKED when the last reported gcode_state is
         RUNNING or PREPARE (defense-in-depth, read from cached telemetry). Check
         ``get_print_progress`` first if unsure.
+
+        The plate: call ``check_plate``, look at the picture yourself, and do it before STEP 2. Say in the summary
+        what you saw and any part you did not see. Do not ask the user to look.
 
         STEP 1, gather everything first (no user interaction yet): call ``get_project_info``,
         ``preview_ams_mapping``, ``get_ams_units`` and ``get_spool_info`` to collect all data
@@ -1478,10 +1487,16 @@ def print_file(
     if printer is None:
         log.warning("print_file: printer not connected: %s", name)
         return _no_printer(name)
-    from tools._guards import check_active_print_guard
+    from tools._guards import check_active_print_guard, confirm_state
     blocked = check_active_print_guard(printer, name, "print_file")
     if blocked:
         return blocked
+    from tools import plate_check
+    refused = plate_check._refusal(printer, name, plate_clear,
+                                  lambda: plate_check._job_box(printer, name, file_path, plate_num))
+    if refused:
+        log.warning("print_file: refused for %s: the plate was not checked", name)
+        return {"error": refused}
     try:
         from bpm.bambutools import PlateType
         bed_enum = (
@@ -1524,10 +1539,14 @@ def print_file(
             timelapse=timelapse,
             nozzle_offset=nozzle_offset_calibration,
         )
-        log.debug("print_file: print started for %s", name)
+        plate_check._forget(name)
+        started, state = confirm_state(printer, ("RUNNING", "PREPARE"))
+        log.info("print_file: sent to %s, started=%s state=%s", name, started, state)
         log.debug("print_file: → file=%s plate=%s bed_type=%s use_ams=%s ams_mapping=%s", file_path, plate_num, bed_enum.name, use_ams, resolved_ams_mapping)
         return {
             "success": True,
+            "started": started,
+            "printer_reports": state,
             "file_path": file_path,
             "plate_num": plate_num,
             "bed_type": bed_enum.name,

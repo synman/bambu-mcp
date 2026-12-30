@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 
 log = logging.getLogger("bambu_mcp." + __name__)
 
@@ -53,3 +54,24 @@ def check_active_print_guard(printer, name: str, operation: str) -> dict | None:
             ),
         }
     return None
+
+
+CONFIRM_S = 15.0    # how long a tool watches the printer's own reports for the change it asked for
+
+
+def confirm_state(printer, wanted: tuple[str, ...], timeout: float | None = None) -> tuple[bool, str]:
+    """Watch the printer's reports until it is in one of the wanted states: (True, state), else (False, last state)."""
+    stop = time.monotonic() + (CONFIRM_S if timeout is None else timeout)
+    while True:
+        state = (getattr(getattr(printer, "printer_state", None), "gcode_state", None) or "").upper()
+        if state in wanted or time.monotonic() >= stop:
+            return state in wanted, state or "unknown"
+        time.sleep(0.5)
+
+
+def confirmed_words(printer, wanted: tuple[str, ...]) -> str:
+    """The sentence a control tool adds to its reply: what the printer itself reported after the command."""
+    ok, state = confirm_state(printer, wanted)
+    if ok:
+        return f"Confirmed: it reports {state}."
+    return f"NOT confirmed: after {CONFIRM_S:g} s it still reports {state}. Read get_print_progress before you call it done."

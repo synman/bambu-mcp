@@ -29,7 +29,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from tools import files as files_mod  # noqa: E402
+from tools import _guards, files as files_mod  # noqa: E402
+
+_guards.CONFIRM_S = 0.0     # the fake printer never reports a start, so do not wait for one
 
 resolve = files_mod._resolve_ams_mapping_from_spools
 tray_id = files_mod._protocol_tray_id
@@ -210,7 +212,7 @@ def _stubbed(spools, filaments, gpi=None):
 def _run(spools, filaments, gpi=None, **kw):
     printer, restore = _stubbed(spools, filaments, gpi)
     try:
-        result = files_mod.print_file("h2d", "/x.gcode.3mf", plate_num=1, user_permission=True, **kw)
+        result = files_mod.print_file("h2d", "/x.gcode.3mf", plate_num=1, user_permission=True, plate_clear="user", **kw)
     finally:
         restore()
     return printer, result
@@ -326,7 +328,7 @@ def test_print_file_reports_the_wrong_holder():
     printer.print_3mf_file = refuse
     try:
         result = files_mod.print_file(
-            "h2d", "/x.gcode.3mf", ams_mapping=[254, -1, 255], user_permission=True)
+            "h2d", "/x.gcode.3mf", ams_mapping=[254, -1, 255], user_permission=True, plate_clear="user")
     finally:
         restore()
     assert "error" in result and "filament 1" in result["error"], result
@@ -394,7 +396,7 @@ def test_print_file_reads_the_nozzles_from_the_plate_and_the_printer():
         metadata={"filament": filaments, "external_spool_trays": [254, -1, 255]}))
     printer.printer_state.ams_units = units
     try:
-        files_mod.print_file("h2d", "/x.gcode.3mf", user_permission=True)
+        files_mod.print_file("h2d", "/x.gcode.3mf", user_permission=True, plate_clear="user")
     finally:
         restore()
     assert printer.calls[0]["ams_mapping"] == "[128, -1, 1]", printer.calls[0]
@@ -416,7 +418,7 @@ def test_print_file_reports_a_calibration_typo_bpm_refuses():
     printer.print_3mf_file = lambda **kw: parse_calibration_mode(kw["nozzle_offset"])
     try:
         result = files_mod.print_file(
-            "h2d", "/x.gcode.3mf", use_ams=False, nozzle_offset_calibration="autp", user_permission=True)
+            "h2d", "/x.gcode.3mf", use_ams=False, nozzle_offset_calibration="autp", user_permission=True, plate_clear="user")
     finally:
         restore()
     assert "off, on or auto" in result["error"], result

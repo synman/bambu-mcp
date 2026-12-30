@@ -80,7 +80,7 @@ def _post_print_3mf(error=None, query="", calls=None):
     original = api_server._get_printer
     api_server._get_printer = lambda args=None: (_Printer(), "H2D")
     try:
-        resp = app.test_client().post("/api/print_3mf?filename=a.3mf&plate=AUTO&use_ams=false" + query)
+        resp = app.test_client().post("/api/print_3mf?filename=a.3mf&plate=AUTO&use_ams=false&plate_clear=user" + query)
         return resp.status_code, resp.get_json()
     finally:
         api_server._get_printer = original

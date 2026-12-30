@@ -1,10 +1,16 @@
 {
-  "description": "Points Claude at the cad-design skill when a prompt asks for a part to be designed.",
+  "description": "Points Claude at the cad-design skill when a prompt asks for a part to be designed, and stops Claude from handing the user a look at the plate that a tool can take.",
   "hooks": {
     "UserPromptSubmit": [
       {"hooks": [
         {"type": "command", "command": "python3",
          "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/design_trigger.py"], "timeout": 5}
+      ]}
+    ],
+    "Stop": [
+      {"hooks": [
+        {"type": "command", "command": "python3",
+         "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/closing_check.py"], "timeout": 5}
       ]}
     ]
   }

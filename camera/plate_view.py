@@ -16,7 +16,17 @@ import numpy as np
 EDGE_MM = 5.0               # a tile keeps this far inside the area it is placed in
 GAP_MM = 2.0                # two placed tiles keep this far apart
 STEP_MM = 2.0               # the grid the placement searches
+FRAME_PX = 10.0             # a plate point this near the picture edge does not count as shown
 RESOLVES_PX = 2.0           # with fewer pixels than this per printed line, the picture cannot show the lines at all
+
+
+def _inside(u: float, v: float, outline) -> bool:
+    """True when the pixel lies inside the outline (even-odd rule)."""
+    hit = False
+    for (u0, v0), (u1, v1) in zip(outline, (*outline[1:], outline[0])):
+        if (v0 > v) != (v1 > v) and u < u0 + (v - v0) * (u1 - u0) / (v1 - v0):
+            hit = not hit
+    return hit
 
 
 def _rot(rv: tuple[float, float, float]) -> np.ndarray:
@@ -46,6 +56,7 @@ class View:
     near_mm: float                      # nothing nearer than this to the lens is proven sharp
     margin_px: float                    # a tile's corners keep this far from the picture edge
     avoid: tuple[tuple[float, float, float, float], ...] = ()   # plate rectangles (x0, y0, x1, y1) to keep clear of
+    hides: tuple[tuple[tuple[float, float], ...], ...] = ()     # picture outlines of things fixed before the lens
     end_base: float = 98.0              # the stock end g-code leaves the bed at end_base + height / 2
 
     @functools.cached_property
@@ -103,6 +114,13 @@ class View:
                 return False
         return True
 
+    def shows(self, x: float, y: float, gap: float | None = None) -> bool:
+        """True when a plate point lands in the picture and nothing fixed before the lens covers it."""
+        u, v = self.project(x, y, 0.0, gap)
+        width, height = self.picture
+        return (FRAME_PX <= u <= width - FRAME_PX and FRAME_PX <= v <= height - FRAME_PX
+                and not any(_inside(u, v, outline) for outline in self.hides))
+
     def box(self, corners, up: float = 0.0, gap: float | None = None) -> list[list[float]]:
         """The picture pixel [u, v] of each plate corner, in order, to one decimal."""
         return [[round(u, 1), round(v, 1)] for u, v in (self.project(x, y, up, gap) for x, y in corners)]
@@ -159,6 +177,9 @@ VIEWS: dict[str, View] = {
         gap0=99.05,
         near_mm=180.0,
         margin_px=24,
+        # A blurred thing close to the lens, outlined on a still of 2026-12-29 and grown by about 14 px.
+        hides=(((0, 516), (33, 546), (92, 648), (138, 713), (157, 781), (172, 847), (189, 901), (214, 962), (236, 1025),
+                (252, 1080), (0, 1080)),),
         avoid=(),                       # no glare band measured yet
         end_base=98.0,
     ),

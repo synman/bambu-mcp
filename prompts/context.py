@@ -28,7 +28,9 @@ Never call `print_file` without explicit user confirmation in the current turn. 
 summary — parts/filaments, `bed_type`, `ams_mapping`, `flow_calibration`, `timelapse`,
 `bed_leveling`, and `nozzle_offset_calibration` on a printer that has it — and wait for
 go-ahead AFTER the full summary. Confirming parameters across
-separate turns does NOT satisfy the gate.
+separate turns does NOT satisfy the gate. Before the summary, call `check_plate` and look at the
+picture yourself. Never ask the user to look at what the camera can show, and never call a part
+of the plate hidden without the bed move that shows it. `print_file` refuses without this.
 
 ### Credentials
 Never reference real printer names, IPs, serials, or access codes in code, docs, or responses
@@ -231,6 +233,8 @@ Manage files on the printer's SD card and prepare print jobs. Upload .3mf files 
   Always call get_project_info() first to understand what filaments the file requires.
   bed_leveling, flow_calibration and nozzle_offset_calibration each take "off", "on" or "auto"
   (check first, skip when not needed).
+  plate_clear: "camera" after a check_plate look, "user" on the user's own word. Refused when empty.
+- check_plate(name, bed_z=0) — one lit picture of the plate, and which part of it no look has shown yet
 - preview_ams_mapping(name, file_path, plate_num) — read-only: the exact mapping print_file would send,
   with a match label per filament. Call it in the pre-print gathering step and show the labels.
 - open_plate_viewer(name, file_path) — HTML page with all plate thumbnails; opens in browser

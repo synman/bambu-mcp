@@ -39,6 +39,7 @@ import tools.files
 import tools.management
 import tools.notifications
 import tools.nozzle
+import tools.plate_check
 import tools.print_control
 import tools.print_tuning
 import tools.skills
@@ -63,6 +64,7 @@ TOOL_MODULES = [
     tools.url_factory,
     tools.charts,
     tools.calibration_photos,
+    tools.plate_check,
     tools.print_tuning,
     tools.skills,
 ]
@@ -80,6 +82,7 @@ ANNOTATIONS: dict[str, tuple[str, bool, bool, bool, bool]] = {
     "analyze_active_job": ("Bambu: Analyze Active Print Job", True, False, False, True),
     "calibrate_ams_remaining": ("Bambu: Rescan AMS Spool RFID", False, False, True, True),
     "capture_photo": ("Bambu: Capture Low Noise Photo", False, False, False, True),
+    "check_plate": ("Bambu: Check The Plate Is Clear", False, False, False, True),
     "clear_print_error": ("Bambu: Clear Print Error", False, False, True, True),
     "create_folder": ("Bambu: Create SD Card Folder", False, False, True, True),
     "delete_file": ("Bambu: Delete SD Card File", False, True, True, True),

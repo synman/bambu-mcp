@@ -22,12 +22,17 @@ Siblings: `printer-state` (job state, stages, HMS, pause causes and recovery), `
 
 ## Is the plate clear?
 
-Check it yourself before you ask for the go-ahead. Do not ask the user to look when the printer has a camera.
+`print_file` refuses until someone has said so. Check it yourself before you ask for the go-ahead. Do not ask the user to look when the printer has a camera.
 
-1. `get_chamber_light`. If it is off, turn it on with `set_chamber_light`, wait at least 6 seconds, then look. A dark frame proves nothing.
-2. `get_snapshot`, and look at the picture, or have a helper that can see images do it. Look for a finished part, a brim, strings and tools.
-3. If something hides part of the plate, a second frame with the bed in another place shows it. No tool here moves the bed except `send_gcode`, and that is motion, so ask the user for that one small move. On a printer whose bed goes up and down, keep the bed well below the nozzle: a part you cannot see yet can be standing there.
-4. Say what you saw. Name any area you still have not seen, and the move that would show it. Never call the plate clear on a part you did not see.
+1. `check_plate(name, user_permission=True)`. It turns the chamber light on when it is off, takes one picture and says which part of the plate that picture cannot show. The light needs the user's go-ahead like any write.
+2. Look at the picture, or have a helper that can see images do it. Look for a finished part, a brim, strings and tools. The tool does not say the plate is clear. Only your look does.
+3. `not_seen` names a part? Then `next` gives the bed height that shows it. Ask the user for that one move in a line, send it with `send_gcode`, and call `check_plate` again with that `bed_z`. The looks add up. First look for anything tall: a part you cannot see yet can be standing there.
+4. `not_seen` null means this camera was never measured. Say yourself which part the picture leaves out.
+5. Pass `plate_clear="camera"` to `print_file`. It refuses when no look counts, or when this job prints where no look could see. A look counts for 30 minutes and until the next job.
+
+No camera, or no bed height that shows it: say so, and let the user look. Pass `plate_clear="user"` only for their own words, never on a guess.
+
+Never call a part of the plate clear, or hidden for good, without the bed height tried or offered.
 
 ## Find or upload the file
 
@@ -145,7 +150,7 @@ Vibration compensation and first layer inspection are not options. The library s
 
 ## Start, then check
 
-`print_file` success means the command was **published**, not accepted. Do not send it again to "retry".
+`success` means the command was **published**. `started` true means the printer itself then reported that it runs. With `started` false, do not say the print began, and do not send it again to "retry": read on.
 
 1. `get_print_progress`: `gcode_state` should reach PREPARE then RUNNING, and `subtask_name` should be your file.
 2. `get_hms_errors`: a non-zero `print_error` or a `command_error` entry explains a refusal (for example `07FF_8012`, the printer could not use the AMS mapping).
@@ -168,7 +173,7 @@ A file still on the printer is printed again the same way: `print_file`, with a 
 | Drop some parts | `skip_objects(name, [ids], user_permission=True)` | cannot be undone |
 | Speed | `set_print_speed` | `quiet` 1, `standard` 2, `sport` 3, `ludicrous` 4; preference key `speed_level` |
 
-These return "sent" strings, not proof. Confirm pause and stop with `get_print_progress`. `stop_print` and `pause_print` do not queue behind other writes.
+Pause, resume and stop watch the printer for up to 15 s and end in `Confirmed` or `NOT confirmed`. Only the first is proof. The other two return "sent" strings. `stop_print` and `pause_print` do not queue behind other writes.
 
 Skip objects: only while RUNNING (the tool does not check). Ids are `metadata.map.bbox_objects[].id` for **the plate now printing**; they differ per plate and file, and a wrong id is not rejected. If `get_job_info` shows `plate_num_assumed` true, the loaded plate may not be the printing one: confirm with the user first. Verify with `skipped_objects` in `get_print_progress`.
 

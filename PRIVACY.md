@@ -135,6 +135,11 @@ shipped Python files found no analytics, telemetry or reporting code.
   by Claude Code. It looks for a few design phrases in the first 20,000
   characters and may add two lines of context that point at the `cad-design`
   skill. It stores nothing, writes no file and contacts no host.
+- The closing hook (`hooks/closing_check.py`) is handed the last message of each
+  turn and the path of the session's transcript. It reads the end of that file
+  only to see whether this plugin's printer tools were used. It may ask Claude
+  once to check the plate by camera instead of asking you to. It stores nothing,
+  writes no file and contacts no host.
 - The launcher (`plugin_launch.py`) builds a Python virtual environment in the
   plugin's data folder, with a lock file beside it. See Installing below for
   what it downloads.

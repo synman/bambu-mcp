@@ -155,6 +155,7 @@ _ROUTE_ENUM_VALUES: dict[tuple[str, str], list] = {
     ("print_3mf",                    "bl"):            ["off", "on", "auto"],
     ("print_3mf",                    "flow"):          ["off", "on", "auto"],
     ("print_3mf",                    "nozzle_offset"): ["off", "on", "auto"],
+    ("print_3mf",                    "plate_clear"):   ["camera", "user"],
     ("plate_thumbnail",              "quality"):       ["preview", "standard", "full"],
     ("plate_topview",                "quality"):       ["preview", "standard", "full"],
     # ── Climate ────────────────────────────────────────────────────────────────
@@ -254,6 +255,7 @@ _ROUTE_PARAM_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("print_3mf",                       "bl"):          "Bed leveling before printing. auto runs a quick check and skips it when it is not needed. true and false still work. Default off.",
     ("print_3mf",                       "flow"):        "Flow dynamics calibration before printing. auto skips it when the filament was calibrated recently. true and false still work. Default off.",
     ("print_3mf",                       "nozzle_offset"): "Nozzle offset calibration before printing, on printers with two nozzles. Others ignore it. Default auto.",
+    ("print_3mf",                       "plate_clear"): "Who says the build plate is clear. camera: check_plate was called since the last job and its picture was looked at. user: a person looked. Refused (409) when empty, or when camera has no look that counts.",
     ("print_3mf",                       "tl"):          "Record a timelapse of the print.",
     ("skip_objects",                    "objects"):     "Comma-separated list of object identify_id values to skip.",
     # ── Spool / AMS ────────────────────────────────────────────────────────────
@@ -550,6 +552,7 @@ _ROUTE_EXAMPLES: dict[str, dict] = {
             "flow": "off",
             "nozzle_offset": "auto",
             "tl": "false",
+            "plate_clear": "user",
         },
     },
     "skip_objects": {
@@ -1518,10 +1521,12 @@ def _build_app():
 
     @app.route("/api/print_3mf", methods=["POST"])
     def print_3mf():
-        """⚠️ Start printing a .3mf file from SD card. ?filename=&platenum=&plate=AUTO|COOL_PLATE|ENG_PLATE|HOT_PLATE|TEXTURED_PLATE&use_ams=true|false&ams_mapping=&bl=off|on|auto&flow=off|on|auto&nozzle_offset=off|on|auto&tl=true|false
+        """⚠️ Start printing a .3mf file from SD card. ?filename=&platenum=&plate=AUTO|COOL_PLATE|ENG_PLATE|HOT_PLATE|TEXTURED_PLATE&use_ams=true|false&ams_mapping=&bl=off|on|auto&flow=off|on|auto&nozzle_offset=off|on|auto&tl=true|false&plate_clear=camera|user
 
         ⚠️ WRITE OPERATION — requires explicit user confirmation before calling.
         ⛔ BLOCKED during active prints (gcode_state RUNNING or PREPARE) — returns 409.
+        ⛔ Returns 409 unless plate_clear says who found the plate clear: camera after a check_plate look
+        that saw where the job prints, or user when a person looked.
         Returns 400 when bpm refuses the plate, for example use_ams=false on a dual-nozzle plate
         that carries no extruder map, and for a calibration value other than off, on or auto.
         """
@@ -1533,6 +1538,7 @@ def _build_app():
         blocked = check_active_print_guard(p, pname or "unknown", "print_3mf")
         if blocked:
             return _err(blocked["error"], code=HTTPStatus.CONFLICT)
+        from tools import plate_check
         try:
             from bpm.bambutools import PlateType, parse_calibration_mode
             filename = _rargs().get("filename", "")
@@ -1545,6 +1551,11 @@ def _build_app():
             flow = parse_calibration_mode(_rargs().get("flow") or "off")
             nozzle_offset = parse_calibration_mode(_rargs().get("nozzle_offset") or "auto")
             tl = _rargs().get("tl") == "true"
+            refused = plate_check._refusal(p, pname or "unknown", _rargs().get("plate_clear", ""),
+                                          lambda: plate_check._job_box(p, pname or "unknown", filename, platenum))
+            if refused:
+                log.warning("print_3mf: refused: the plate was not checked")
+                return _err(refused, code=HTTPStatus.CONFLICT)
             if ams_mapping:
                 from tools.files import _ams_mapping_refusal
                 refusal = _ams_mapping_refusal(ams_mapping)
@@ -1562,6 +1573,7 @@ def _build_app():
                 ams_mapping = res["ams_mapping_json"]
             log.debug("print_3mf: filename=%s platenum=%s plate=%s use_ams=%s ams_mapping=%s", filename, platenum, platetype, use_ams, ams_mapping)
             p.print_3mf_file(filename, platenum, platetype, use_ams, ams_mapping=ams_mapping, bedlevel=bl, flow=flow, timelapse=tl, nozzle_offset=nozzle_offset)
+            plate_check._forget(pname or "unknown")
             log.debug("print_3mf: → ok")
             return _ok()
         except ValueError as e:

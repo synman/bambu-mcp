@@ -200,7 +200,7 @@ def test_child_bad_input_is_silent_and_exits_zero():
 
 def test_hooks_json_wires_one_python_command_hook():
     data = json.loads(HOOKS_JSON.read_text())
-    assert list(data["hooks"]) == ["UserPromptSubmit"]
+    assert list(data["hooks"]) == ["UserPromptSubmit", "Stop"]
     groups = data["hooks"]["UserPromptSubmit"]
     assert len(groups) == 1 and "matcher" not in groups[0], groups
     hooks = groups[0]["hooks"]

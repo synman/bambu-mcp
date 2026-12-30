@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from bpm import bambucommands, bambuconfig, bambuproject, bambutools  # noqa: E402
 
-from tools import _guards, files  # noqa: E402
+from tools import _guards, files, plate_check  # noqa: E402
 
 SKILL_DIR = ROOT / "skills" / "printing"
 
@@ -158,24 +158,23 @@ def test_plate_check_comes_before_the_go_ahead():
              for w in ("Plate clear", "One summary", "`print_file`", "Check the start")]
     assert order == sorted(order), steps
     part = _skill().split("## Is the plate clear?")[1].split("\n## ")[0]
-    spots = [part.index(w) for w in ("`get_chamber_light`", "`set_chamber_light`", "`get_snapshot`", "`send_gcode`")]
+    spots = [part.index(w) for w in ("`check_plate(", "`send_gcode`", '`plate_clear="camera"`', '`plate_clear="user"`')]
     assert spots == sorted(spots), spots
     assert "Do not ask the user to look when the printer has a camera." in part
+    assert int(re.search(r"counts for (\d+) minutes", part)[1]) * 60 == plate_check.GOOD_FOR_S
+    for key in ("not_seen", "next"):
+        assert f"`{key}`" in part and f"``{key}``" in plate_check.check_plate.__doc__, key
 
 
-def test_plate_check_only_gcode_moves_the_bed():
-    from tools._registry import ANNOTATIONS
-
-    movers = {n for n in ANNOTATIONS if re.search(r"(^|_)(move|jog|home)(_|$)", n)}
-    assert "No tool here moves the bed except `send_gcode`" in _skill()
-    assert "send_gcode" in ANNOTATIONS and not movers, movers
+def test_confirm_wait_matches_the_code():
+    assert float(re.search(r"watch the printer for up to (\d+) s", _skill())[1]) == _guards.CONFIRM_S
 
 
 def test_named_tools_exist():
     from tools._registry import ANNOTATIONS
 
     names = set(re.findall(r"`((?:get|list|open|set|print|upload|download|delete|rename|create|refresh|preview|"
-                           r"pause|resume|stop|skip|clear)_[a-z0-9_]+)(?:\(|`)", _skill() + _ref()))
+                           r"pause|resume|stop|skip|clear|check)_[a-z0-9_]+)(?:\(|`)", _skill() + _ref()))
     not_tools = {"print_error"}
     missing = names - not_tools - ANNOTATIONS.keys()
     assert not missing, missing
