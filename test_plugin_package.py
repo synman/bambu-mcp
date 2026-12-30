@@ -435,7 +435,8 @@ def test_a_stop_comes_before_the_bridge_is_imported():
     pl = _pl()
     for env in ({}, {"BAMBU_MCP_MODE": "remote"}, {"BAMBU_MCP_MODE": "both"}):
         sys.modules.pop("remote_bridge", None)
-        _exits(lambda: pl.main(["--data", "/unused"], environ=env, execv=lambda p, a: None))
+        with mock.patch.object(sys, "stdin", io.StringIO("")):  # a wrong branch must end, not wait
+            _exits(lambda: pl.main(["--data", "/unused"], environ=env, execv=lambda p, a: None))
         assert "remote_bridge" not in sys.modules, env
 
 
@@ -445,6 +446,7 @@ def test_the_documents_name_the_mode_for_each_way_to_start():
     assert "--config mode=remote --config server_url=" in readme
     assert "BAMBU_MCP_MODE=local python3 plugin_launch.py --setup" in readme
     assert "from before 1.23.0" in readme
+    assert "In remote mode the plugin starts nothing local" in readme
     privacy = " ".join((ROOT / "PRIVACY.md").read_text(encoding="utf-8").split())
     assert "In local mode the address and the token are not used" in privacy
 

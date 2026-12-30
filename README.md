@@ -113,7 +113,7 @@ Then set `Server token` to that server's admin token, with `claude plugin config
 or the `/plugin` screen. The same two ways change `Mode` and `Server address` later. In `local` mode
 the address and the token are not used.
 
-Then the plugin starts nothing local, holds no printer session, and passes tool calls to that server.
+In remote mode the plugin starts nothing local, holds no printer session, and passes tool calls to that server.
 Never run both against the same printers, since each server holds its own session to every printer.
 
 ## Client Configuration
