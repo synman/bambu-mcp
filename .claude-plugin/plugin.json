@@ -31,7 +31,7 @@
     "server_token": {
       "type": "string",
       "title": "Server token",
-      "description": "The admin token of that server. Only used with a server address.",
+      "description": "The admin token of that server. Not used in local mode.",
       "sensitive": true,
       "default": ""
     }

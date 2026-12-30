@@ -76,15 +76,22 @@ Run it again after any upstream dependency change.
 
 ## Install as a Claude Code plugin
 
+To run the printer server on this computer:
+
 ```bash
 claude plugin marketplace add synman/bambu-mcp
 claude plugin install bambu-mcp@bambu-mcp --config mode=local
 ```
 
+If a bambu-mcp server already runs elsewhere, do not install with `mode=local`. Install in remote
+mode as shown under "Use a server that already runs" below.
+
 - Needs Python 3.12 or later and `git` on PATH (the printer library installs from GitHub).
 - The first start builds a virtual environment in the plugin's data folder and installs the
   server's dependencies from `pyproject.toml`, which can take minutes. If the server does not come up, start Claude Code with `MCP_TIMEOUT=300000`, or build
-  the environment first with `python3 plugin_launch.py --setup --data <the plugin's data folder>`.
+  the environment first with `BAMBU_MCP_MODE=local python3 plugin_launch.py --setup --data <the plugin's data folder>`.
+- An install from before 1.23.0 that has no `Server address` stops after the update until its `Mode`
+  is set to `local`, with `claude plugin configure bambu-mcp@bambu-mcp` or the `/plugin` screen.
 - Printers are added in chat with `add_printer`.
 - Printer state stays in `~/.bambu-mcp`. The log and uploaded files move to the plugin's data folder.
 
@@ -95,9 +102,16 @@ The plugin has a `Mode` setting. `local` runs the printer server on this compute
 with a message and starts nothing, so a lost setting can never start a second server on the same
 printers.
 
-To use a server that already runs elsewhere, set `Mode` to `remote`, set the plugin's `Server address`
-to its MCP address and `Server token` to its admin token. Use `claude plugin configure bambu-mcp@bambu-mcp`
-or the `/plugin` screen.
+To use a server that already runs elsewhere, install with its MCP address:
+
+```bash
+claude plugin marketplace add synman/bambu-mcp
+claude plugin install bambu-mcp@bambu-mcp --config mode=remote --config server_url=https://printers.example.com/mcp
+```
+
+Then set `Server token` to that server's admin token, with `claude plugin configure bambu-mcp@bambu-mcp`
+or the `/plugin` screen. The same two ways change `Mode` and `Server address` later. In `local` mode
+the address and the token are not used.
 
 Then the plugin starts nothing local, holds no printer session, and passes tool calls to that server.
 Never run both against the same printers, since each server holds its own session to every printer.

@@ -431,6 +431,24 @@ def test_setup_child_process_with_blank_mode_stops_before_any_install():
     assert NO_MODE_MSG in done.stderr, done.stderr
 
 
+def test_a_stop_comes_before_the_bridge_is_imported():
+    pl = _pl()
+    for env in ({}, {"BAMBU_MCP_MODE": "remote"}, {"BAMBU_MCP_MODE": "both"}):
+        sys.modules.pop("remote_bridge", None)
+        _exits(lambda: pl.main(["--data", "/unused"], environ=env, execv=lambda p, a: None))
+        assert "remote_bridge" not in sys.modules, env
+
+
+def test_the_documents_name_the_mode_for_each_way_to_start():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "claude plugin install bambu-mcp@bambu-mcp --config mode=local" in readme
+    assert "--config mode=remote --config server_url=" in readme
+    assert "BAMBU_MCP_MODE=local python3 plugin_launch.py --setup" in readme
+    assert "from before 1.23.0" in readme
+    privacy = " ".join((ROOT / "PRIVACY.md").read_text(encoding="utf-8").split())
+    assert "In local mode the address and the token are not used" in privacy
+
+
 def test_launcher_source_never_writes_to_stdout():
     text = LAUNCH_PY.read_text(encoding="utf-8")
     for line in text.splitlines():
@@ -454,6 +472,10 @@ def test_the_manifest_user_config_has_exactly_three_options_and_only_the_allowed
     for option in config.values():
         assert set(option) <= allowed, option
     assert config["mode"]["default"] == ""
+    assert "local runs the printer server on this computer" in config["mode"]["description"]
+    assert "Leave empty only when a Server address is set" in config["mode"]["description"]
+    assert config["server_url"]["description"].endswith("Not used in local mode.")
+    assert config["server_token"]["description"].endswith("Not used in local mode.")
     assert not config["mode"].get("sensitive", False)
     assert config["server_token"]["sensitive"] is True
     assert not config["server_url"].get("sensitive", False)
