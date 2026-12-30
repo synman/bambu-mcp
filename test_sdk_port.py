@@ -412,6 +412,21 @@ def test_a_pid_file_naming_this_process_does_not_block_a_start():
             daemon_port._PID_FILE, daemon_port._PORT_FILE = saved
 
 
+def test_a_pid_file_naming_a_thread_of_this_process_does_not_block_a_start():
+    saved = daemon_port._PID_FILE, daemon_port._PORT_FILE, daemon_port._OWN_TASKS
+    with tempfile.TemporaryDirectory() as tmp:
+        daemon_port._PID_FILE, daemon_port._PORT_FILE = Path(tmp, "pid"), Path(tmp, "port")
+        daemon_port._OWN_TASKS = Path(tmp, "task")
+        try:
+            # The parent is alive and is not this process. Listed as a thread of ours, it must not block.
+            Path(tmp, "task", str(os.getppid())).mkdir(parents=True)
+            daemon_port._PID_FILE.write_text(str(os.getppid()))
+            daemon_port.ensure_singleton()
+            assert not daemon_port._PID_FILE.exists()
+        finally:
+            daemon_port._PID_FILE, daemon_port._PORT_FILE, daemon_port._OWN_TASKS = saved
+
+
 def test_two_first_callers_at_once_get_one_master_key_and_no_error():
     import threading
     import time

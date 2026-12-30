@@ -46,6 +46,7 @@ def daemon_host() -> str:
 _BAMBU_MCP_DIR = Path.home() / ".bambu-mcp"
 _PORT_FILE = _BAMBU_MCP_DIR / "daemon.port"
 _PID_FILE = _BAMBU_MCP_DIR / "daemon.pid"
+_OWN_TASKS = Path("/proc/self/task")  # Linux: one entry per thread of this process, the main one included
 
 
 def assert_registered_port(port: int) -> None:
@@ -80,8 +81,10 @@ def ensure_singleton() -> None:
         RuntimeError: If a live daemon process is already running.
     """
     pid = read_pid_file()
-    # A container restarts with the same PID, so a file left by a killed run can name this process.
-    if pid is not None and pid != os.getpid() and check_pid_alive(pid):
+    # A new container reuses low numbers, so a file left by a killed run can name this process or one of its
+    # threads. Linux answers a liveness check for a thread number too.
+    own = pid == os.getpid() or (_OWN_TASKS / str(pid)).exists()
+    if pid is not None and not own and check_pid_alive(pid):
         port = read_port_file()
         raise RuntimeError(
             f"bambu-mcp daemon already running (PID {pid}, port {port}). "
