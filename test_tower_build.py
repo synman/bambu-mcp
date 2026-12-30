@@ -85,10 +85,10 @@ def test_the_temperature_plan():
     assert got["settings"] == {"nozzle_temperature": "195", "nozzle_temperature_initial_layer": "195",
                                "enable_wrapping_detection": "0", "enable_prime_tower": "0", "timelapse_type": "0",
                                "brim_type": "outer_only", "brim_width": "5"}, got
-    assert got["layer_change_gcode"] == "M104 S{195 + 5*int((layer_z-0.01)/10)}"
+    assert got["layer_change_gcode"] == "M104 S{min(210, 195 + 5*int((layer_z-0.01)/10))}"
     assert (got["steps"], got["height_mm"], got["bottom_c"], got["top_c"], got["order"]) == (4, 40, 195, 210, "warmer up")
     down = tb.plan("temperature", 0.6, 230, 200, 10)
-    assert down["layer_change_gcode"] == "M104 S{230 - 10*int((layer_z-0.01)/10)}"
+    assert down["layer_change_gcode"] == "M104 S{max(200, 230 - 10*int((layer_z-0.01)/10))}"
     assert (down["steps"], down["order"]) == (4, "cooler up")
 
 

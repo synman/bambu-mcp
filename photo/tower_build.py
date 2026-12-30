@@ -126,11 +126,13 @@ def _plan_temperature(start: float, end: float, step: float) -> dict:
     if steps < 2:
         raise ValueError("a tower has two or more steps")
     sign = "+" if end > start else "-"
+    # The last layer can end just over the top step, where the height alone would start one more step.
+    cap = "min" if end > start else "max"
     return {
         "kind": "temperature",
         "settings": {"nozzle_temperature": f"{start:g}", "nozzle_temperature_initial_layer": f"{start:g}"}
         | TEMPERATURE_SETTINGS,
-        "layer_change_gcode": f"M104 S{{{start:g} {sign} {step:g}*int((layer_z-0.01)/{STEP_MM})}}",
+        "layer_change_gcode": f"M104 S{{{cap}({end:g}, {start:g} {sign} {step:g}*int((layer_z-0.01)/{STEP_MM}))}}",
         "steps": steps,
         "height_mm": steps * STEP_MM,
         "bottom_c": start,

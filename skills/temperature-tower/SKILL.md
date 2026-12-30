@@ -35,7 +35,9 @@ Either way works:
   takes a start and an end temperature and writes the temperature change itself. Its hottest step is at the bottom.
 - **Any step order.** The calibration model is a stack of equal steps, each with its number molded in. Cut the model into its
   10 mm steps, restack them in the order you want, and add one line to `layer_change_gcode` that sets the temperature from
-  the height. For 195 C at the bottom, 5 C warmer every 10 mm: `M104 S{195 + 5*int((layer_z-0.01)/10)}`. Set
+  the height. For 195 C at the bottom, 5 C warmer every 10 mm, 210 C at the top:
+  `M104 S{min(210, 195 + 5*int((layer_z-0.01)/10))}`. The `min` holds the last layer at the top step when it ends just over
+  it. A tower that gets cooler going up needs `max` there. Set
   `nozzle_temperature` and `nozzle_temperature_initial_layer` to the bottom step.
 
 The molded number on each step must be the temperature that step prints at. A tower that reads backwards will be misjudged.
