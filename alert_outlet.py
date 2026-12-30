@@ -185,7 +185,6 @@ class Runner:
                 self.queue.popleft()
                 self.dropped += 1
             self.queue.append(alert)
-            self._shown()
             self.cond.notify_all()
 
     def halt(self) -> None:

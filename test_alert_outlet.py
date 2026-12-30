@@ -521,6 +521,46 @@ def test_a_load_that_fails_or_is_refused_is_logged_as_an_error_and_a_failed_call
         assert grab.levels[2:] == ["WARNING"]
 
 
+def test_a_call_inside_the_limit_is_not_stuck():
+    with _env() as root:
+        clock = FakeClock()
+        runner = _loaded(root, "quick", clock)
+        seen = []
+
+        def hook(what: str) -> None:
+            if what == "on_alert":
+                clock.t += AO.STUCK_S
+                seen.append(runner.row()["state"])
+
+        REC.hook = hook
+        runner.offer(_alert(1))
+        runner.step(0.0)
+        assert seen == ["running"] and runner.row()["name"] == "quick"
+
+
+def test_an_idle_step_neither_ticks_nor_spins():
+    with _env() as root:
+        clock = FakeClock()
+        runner = _loaded(root, "idle", clock)
+        assert runner.step(1.0) == AO.TICK_S - 1.0 and not REC.calls
+        runner.offer(_alert(1))
+        runner.offer(_alert(2))
+        assert runner.step(1.0) == 0.0
+
+
+def test_an_idle_thread_waits_between_ticks():
+    with _env() as root:
+        os.environ[AO.ENV] = str(_plugin(root, "calm"))
+        AO.start()
+        assert _wait_for(lambda: _count("tick") == 1)
+        steps = []
+        runner = AO._runners[0]
+        real = runner.step
+        runner.step = lambda now: steps.append(now) or real(now)
+        time.sleep(0.3)
+        assert len(steps) <= 2 and _count("tick") == 1
+
+
 def test_a_stuck_call_is_shown_stuck_then_the_result_decides():
     with _env() as root:
         clock = FakeClock()
@@ -793,6 +833,35 @@ def test_look_and_frame_answer_none_when_the_source_raises_and_age_comes_from_th
             assert host.look("ag1") is None
         finally:
             del SM.session_manager.get_state
+
+
+def test_host_passes_the_frame_and_the_printer_names_through_and_logs_a_failed_read():
+    import auth
+
+    lines = _Grab()
+    host = AO.Host("pass", Path("/nowhere"))
+    host.log.addHandler(lines)
+    real = auth.get_configured_printer_names
+    auth.get_configured_printer_names = lambda: ["one", "two"]
+
+    def boom(*_args):
+        raise RuntimeError("source down")
+
+    try:
+        assert host.printers() == ["one", "two"]
+        with _camera({}, lambda printer: b"jpg " + printer.encode()):
+            assert host.frame("one") == b"jpg one"
+        with _camera({}, boom):
+            assert host.frame("one") is None
+        SM.session_manager.get_state = boom
+        try:
+            assert host.look("one") is None
+        finally:
+            del SM.session_manager.get_state
+    finally:
+        auth.get_configured_printer_names = real
+        host.log.removeHandler(lines)
+    assert lines.lines == ["frame failed for one: RuntimeError", "look failed for one: RuntimeError"]
 
 
 def test_look_leaves_out_a_historical_fault_and_keeps_the_active_one():
