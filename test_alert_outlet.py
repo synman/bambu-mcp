@@ -548,6 +548,22 @@ def test_an_idle_step_neither_ticks_nor_spins():
         assert runner.step(1.0) == 0.0
 
 
+def test_an_alert_waiting_for_a_plug_in_that_cannot_load_does_not_spin_the_thread():
+    with _env() as root:
+        os.environ[AO.ENV] = str(root / "absent")
+        AO.start()
+        runner = AO._runners[0]
+        end = time.monotonic() + 5
+        while runner.last_error is None and time.monotonic() < end:
+            time.sleep(0.01)
+        steps = []
+        real = runner.step
+        runner.step = lambda now: steps.append(now) or real(now)
+        runner.offer(_alert(1))
+        time.sleep(0.3)
+        assert len(steps) <= 2 and runner.row()["queued"] == 1
+
+
 def test_an_idle_thread_waits_between_ticks():
     with _env() as root:
         os.environ[AO.ENV] = str(_plugin(root, "calm"))
