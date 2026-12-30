@@ -19,12 +19,13 @@ import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-import numpy as np
-
 _HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("part_check", _HERE / "part_check.py")
 _part_check = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_part_check)
+
+import numpy as np  # noqa: E402  part_check says so plainly when numpy is missing
+
 read_stl = _part_check.read_stl
 
 PROJECT = "Metadata/project_settings.config"
@@ -56,17 +57,38 @@ def _open(data, wrong):
         raise ValueError(wrong) from None
 
 
+def _box(points, key):
+    """The (min_x, min_y, size_x, size_y) around a list of "XxY" points."""
+    try:
+        pts = [tuple(float(v) for v in point.split("x")) for point in points]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    except (ValueError, TypeError, AttributeError, IndexError):
+        raise ValueError(f"{PROJECT} has no readable {key}") from None
+    if len(pts) < 3:
+        raise ValueError(f"{PROJECT} has no readable {key}")
+    return min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)
+
+
 def _bed(settings_bytes):
-    """The bed's (min_x, min_y, size_x, size_y) from printable_area in the project settings."""
+    """The bed's box from printable_area in the project settings."""
     try:
         areas = json.loads(settings_bytes.decode("utf-8"))["printable_area"]
-        pts = [tuple(float(v) for v in point.split("x")) for point in areas]
-    except (ValueError, TypeError, KeyError, AttributeError):
+    except (ValueError, TypeError, KeyError):
         raise ValueError(f"{PROJECT} has no readable printable_area") from None
-    if len(pts) < 3:
-        raise ValueError(f"{PROJECT} has no readable printable_area")
-    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-    return min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)
+    return _box(areas, "printable_area")
+
+
+def _reach(settings_bytes, plate, extruder):
+    """The box the part's nozzle reaches, or None when the plate leaves the nozzle to the slicer."""
+    areas = json.loads(settings_bytes.decode("utf-8")).get("extruder_printable_area")
+    if not areas or len(areas) < 2 or plate.get("filament_map_mode") != "Manual":
+        return None
+    nozzles = plate.get("filament_maps", "").split()
+    slot = int(extruder)
+    nozzle = nozzles[slot - 1] if 1 <= slot <= len(nozzles) else ""
+    if not nozzle.isdigit() or not 1 <= int(nozzle) <= len(areas):
+        raise ValueError(f"the plate names no nozzle for filament {extruder}")
+    return _box(areas[int(nozzle) - 1].split(","), "extruder_printable_area")
 
 
 def _weld(tris):
@@ -98,8 +120,9 @@ def _wrapper_xml(application, tx, ty):
             ' </build>\n</model>\n').encode("utf-8")
 
 
-def _settings_xml(name, extruder, faces):
+def _settings_xml(name, extruder, faces, plate):
     safe = html.escape(name, quote=True)
+    nozzle_choice = "".join(f'    <metadata key="{key}" value="{value}"/>\n' for key, value in plate.items())
     return (f'{_HEAD}<config>\n  <object id="2">\n'
             f'    <metadata key="name" value="{safe}"/>\n    <metadata key="extruder" value="{extruder}"/>\n'
             f'    <metadata face_count="{faces}"/>\n    <part id="1" subtype="normal_part">\n'
@@ -108,7 +131,7 @@ def _settings_xml(name, extruder, faces):
             f'      <mesh_stat face_count="{faces}" edges_fixed="0" degenerate_facets="0" facets_removed="0" '
             'facets_reversed="0" backwards_edges="0"/>\n    </part>\n  </object>\n'
             '  <plate>\n    <metadata key="plater_id" value="1"/>\n    <metadata key="plater_name" value=""/>\n'
-            '    <metadata key="locked" value="false"/>\n    <model_instance>\n'
+            f'    <metadata key="locked" value="false"/>\n{nozzle_choice}    <model_instance>\n'
             '      <metadata key="object_id" value="2"/>\n      <metadata key="instance_id" value="0"/>\n'
             '      <metadata key="identify_id" value="1"/>\n    </model_instance>\n  </plate>\n</config>\n')
 
@@ -125,12 +148,17 @@ def swap_mesh(project_bytes, tris, name="part"):
         kept = {n: z.read(n) for n in KEPT if n in names}
         old_model = z.read(SAVED_MODEL).decode("utf-8")
         old_settings = z.read(SAVED_SETTINGS).decode("utf-8")
-        bed_x0, bed_y0, bed_x, bed_y = _bed(z.read(PROJECT))
+        project_settings = z.read(PROJECT)
+        bed_x0, bed_y0, bed_x, bed_y = _bed(project_settings)
     if old_settings.count("<object ") != 1:
         raise ValueError("the project must hold one object")
     block = re.search(r"<object .*?</object>", old_settings, re.S).group(0)
     found = re.search(r'<metadata key="extruder" value="(\d+)"', block)
     extruder = found.group(1) if found else "1"
+    plate_block = re.search(r"<plate>.*?</plate>", old_settings, re.S)
+    plate = dict(re.findall(r'<metadata key="(filament_\w*map\w*)" value="([^"]*)"',
+                            plate_block.group(0) if plate_block else ""))
+    reach = _reach(project_settings, plate, extruder)
 
     points, index = _weld(tris)
     lo, hi = points.min(axis=0), points.max(axis=0)
@@ -140,7 +168,14 @@ def swap_mesh(project_bytes, tris, name="part"):
                          f"{bed_x:g} x {bed_y:g} mm")
     mid = (lo + hi) / 2
     local = points - np.array([mid[0], mid[1], lo[2]])
-    centre = (bed_x0 + bed_x / 2, bed_y0 + bed_y / 2)
+    centre = [bed_x0 + bed_x / 2, bed_y0 + bed_y / 2]
+    if reach:
+        if size[0] > reach[2] or size[1] > reach[3]:
+            raise ValueError(f"the part is {size[0]:g} x {size[1]:g} mm, larger than the {reach[2]:g} x {reach[3]:g} mm "
+                             "its nozzle reaches")
+        for i in (0, 1):
+            low, high = reach[i] + size[i] / 2, reach[i] + reach[i + 2] - size[i] / 2
+            centre[i] = centre[i] if low <= centre[i] <= high else (low + high) / 2
     faces = index.reshape(-1, 3)
     application = re.search(r'<metadata name="Application">[^<]*</metadata>', old_model)
 
@@ -150,7 +185,7 @@ def swap_mesh(project_bytes, tris, name="part"):
     entries[MESH_RELS] = (f'{_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
                           f' <Relationship Target="/{MESH}" Id="rel-1" Type="{_REL_TYPE}"/>\n'
                           "</Relationships>\n").encode("utf-8")
-    entries[SAVED_SETTINGS] = _settings_xml(name, extruder, len(faces)).encode("utf-8")
+    entries[SAVED_SETTINGS] = _settings_xml(name, extruder, len(faces), plate).encode("utf-8")
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for entry, data in entries.items():
@@ -159,6 +194,7 @@ def swap_mesh(project_bytes, tris, name="part"):
         "triangles": int(len(faces)), "points": int(len(points)), "size_mm": [round(float(v), 3) for v in size],
         "placed_at_mm": [round(centre[0], 3), round(centre[1], 3), round(float(size[2]) / 2, 3)],
         "extruder": extruder, "bed_mm": [bed_x, bed_y],
+        "reach_mm": [round(v, 3) for v in (reach or (bed_x0, bed_y0, bed_x, bed_y))],
     }
 
 

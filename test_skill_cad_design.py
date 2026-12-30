@@ -281,7 +281,28 @@ def test_engine_lookup_order_and_error():
     assert code == 0 and json.loads(out) == {"engine": str(on_path)}, (code, out)
     code, out = run_cli(["engine"], env={"HOME": str(TMP / "nohome"), "PATH": ""})
     assert code == 1 and len(out.splitlines()) == 1, (code, out)
-    assert json.loads(out) == {"error": "no PythonSCAD engine found. Set BAMBU_CAD_ENGINE to its path."}, out
+    error = json.loads(out)["error"]
+    for part in ("no PythonSCAD engine found", "BAMBU_CAD_ENGINE", pc.DEFAULT_ENGINE, "PATH", "scripts/install_pythonscad.sh"):
+        assert part in error, (part, error)
+
+
+def test_a_python_without_numpy_gives_one_plain_json_error():
+    no_numpy = TMP / "no_numpy"
+    no_numpy.mkdir(exist_ok=True)
+    write(no_numpy / "numpy.py", "raise ImportError('No module named numpy')")
+    for script in (SCRIPT, SLICE_SCRIPT):
+        run = subprocess.run([sys.executable, str(script), "engine"], capture_output=True, text=True,
+                             env={**os.environ, "PYTHONPATH": str(no_numpy)})
+        assert run.returncode == 1 and "SKILL.md" in json.loads(run.stdout)["error"], (script, run.stdout, run.stderr)
+        assert "Traceback" not in run.stderr, run.stderr
+
+
+def test_the_skill_gives_a_python_for_remote_mode_that_the_launcher_does_not_remove():
+    remote = next(line for line in SKILL_MD.split("  - ") if line.startswith("Installed plugin, `remote` mode"))
+    assert "python3 -m venv ${CLAUDE_PLUGIN_DATA}/cad " in remote and "pip install numpy matplotlib" in remote, remote
+    assert "${CLAUDE_PLUGIN_DATA}/cad/bin/python3" in remote, remote
+    launcher = (Path(__file__).parent / "plugin_launch.py").read_text(encoding="utf-8")
+    assert launcher.count("rmtree(") == 1 and "shutil.rmtree(venv)" in launcher and 'data / "venv"' in launcher
 
 
 def test_render_runs_the_engine_with_a_timeout_and_no_shell():
@@ -956,6 +977,46 @@ def test_swap_centres_the_part_on_the_bed_and_rests_it_on_z_zero():
     assert min(v[2] for v in verts) == 0.0 and max(v[2] for v in verts) == 5.0
     assert info["placed_at_mm"] == [175, 160, 2.5], info
     assert info["bed_mm"] == [350, 320], info
+
+
+def _two_nozzle_project(maps="1 1 1 1 1 2", mode="Manual"):
+    """A saved project whose plate gives filament 6 a nozzle, on a bed where each nozzle misses 25 mm of one side."""
+    entries = _unzip(_saved())
+    settings = json.loads(entries[PROJ])
+    settings["extruder_printable_area"] = ["0x0,325x0,325x320,0x320", "25x0,350x0,350x320,25x320"]
+    entries[PROJ] = json.dumps(settings).encode()
+    choice = (f'    <metadata key="filament_map_mode" value="{mode}"/>\n    <metadata key="filament_maps" value="{maps}"/>\n'
+              '    <metadata key="filament_volume_maps" value="0 0 0 0 0 1"/>\n    <model_instance>').encode()
+    name = "Metadata/model_settings.config"
+    entries[name] = entries[name].replace(b"    <model_instance>", choice)
+    return _zipped(entries)
+
+
+def test_swap_keeps_a_wide_part_inside_the_reach_of_the_nozzle_the_plate_names():
+    wide = box_tris(324, 319, 20)
+    for maps, x, reach in (("1 1 1 1 1 2", 187.5, [25, 0, 325, 320]), ("1 1 1 1 1 1", 162.5, [0, 0, 325, 320])):
+        _, info = _sp().swap_mesh(_two_nozzle_project(maps), wide)
+        assert info["placed_at_mm"][:2] == [x, 160] and info["reach_mm"] == reach, (maps, info)
+    _, info = _sp().swap_mesh(_two_nozzle_project(), box_tris(40, 20, 5))
+    assert info["placed_at_mm"][:2] == [175, 160], info
+
+
+def test_swap_refuses_a_part_the_named_nozzle_cannot_reach():
+    _raises(lambda: _sp().swap_mesh(_two_nozzle_project(), box_tris(330, 100, 5)), "its nozzle reaches")
+    _raises(lambda: _sp().swap_mesh(_two_nozzle_project("1 1"), box_tris(40, 20, 5)), "names no nozzle for filament 6")
+
+
+def test_swap_uses_the_whole_bed_when_the_slicer_picks_the_nozzle():
+    _, info = _sp().swap_mesh(_two_nozzle_project(mode="Auto For Flush"), box_tris(330, 100, 5))
+    assert info["placed_at_mm"][:2] == [175, 160] and info["reach_mm"] == [0, 0, 350, 320], info
+
+
+def test_swap_keeps_the_plates_nozzle_choice():
+    out, _ = _sp().swap_mesh(_two_nozzle_project(), box_tris(40, 20, 5))
+    config = _unzip(out)["Metadata/model_settings.config"].decode("utf-8")
+    for line in ('key="filament_map_mode" value="Manual"', 'key="filament_maps" value="1 1 1 1 1 2"',
+                 'key="filament_volume_maps" value="0 0 0 0 0 1"'):
+        assert config.count(line) == 1, (line, config)
 
 
 def test_swap_carries_the_saved_extruder_value_into_the_settings_and_the_report():

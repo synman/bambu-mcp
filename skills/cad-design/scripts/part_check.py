@@ -14,7 +14,11 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError as exc:
+    print(json.dumps({"error": f"this Python cannot load numpy: {exc}. Use the Python that SKILL.md names as PY."}))
+    raise SystemExit(1) from exc
 
 DEFAULT_ENGINE = "~/.bambu-mcp/pythonscad/build/PythonSCAD.app/Contents/MacOS/PythonSCAD"
 RENDER_TIMEOUT_S = 300
@@ -136,7 +140,9 @@ def find_engine():
         found = shutil.which(name)
         if found:
             return found
-    raise ValueError("no PythonSCAD engine found. Set BAMBU_CAD_ENGINE to its path.")
+    raise ValueError(f"no PythonSCAD engine found. Looked at BAMBU_CAD_ENGINE, {DEFAULT_ENGINE}, and pythonscad and "
+                     "openscad on the PATH. Build one with scripts/install_pythonscad.sh, or set BAMBU_CAD_ENGINE to "
+                     "a program you have.")
 
 
 def _stderr_tail(text):

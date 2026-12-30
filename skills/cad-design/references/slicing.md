@@ -16,7 +16,13 @@ plate. Then File, Save Project As. The object is replaced, so it does not matter
 `swap` keeps the project settings, the slice info, the filament sequence, the content types and the package
 relationships byte for byte. It drops the saved object, the thumbnails, the pictures and every other entry. It writes
 one object holding the part's mesh, centred on the bed in x and y, resting on z = 0. It keeps the saved object's
-extruder number. A part wider or deeper than the bed is refused, and the error names both sizes.
+extruder number and the plate's choice of nozzle for each filament. A part wider or deeper than the bed is refused, and
+the error names both sizes.
+
+On a two-nozzle printer each nozzle reaches only part of the bed. When the plate says which nozzle prints the part, a
+part that would stick out of that nozzle's reach at the bed's centre is put at the middle of the reach instead, and a
+part too big for it is refused. `reach_mm` in the answer is the area used. When the plate leaves the nozzle to the slicer, `reach_mm` is the
+whole bed: check the sliced file yourself.
 
 ## The two slicers
 

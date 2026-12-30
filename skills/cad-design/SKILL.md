@@ -11,9 +11,12 @@ Pictures judge shape and placement only.
 
 ## What you need
 
-- `PY`: the Python that runs the script. In an installed plugin it is `${CLAUDE_PLUGIN_DATA}/venv/bin/python3`, the
-  venv the plugin's launcher built. When this skill is read through `get_skill` with no plugin, use any Python that
-  has numpy and matplotlib. A system `python3` often lacks numpy.
+- `PY`: a Python that has numpy and matplotlib. A system `python3` often lacks numpy.
+  - Installed plugin, `local` mode: `${CLAUDE_PLUGIN_DATA}/venv/bin/python3`, the venv the plugin's launcher built.
+  - Installed plugin, `remote` mode: the launcher builds no venv, so the file above is missing. Make one once with
+    `python3 -m venv ${CLAUDE_PLUGIN_DATA}/cad && ${CLAUDE_PLUGIN_DATA}/cad/bin/python3 -m pip install numpy matplotlib`,
+    then use `${CLAUDE_PLUGIN_DATA}/cad/bin/python3`.
+  - Read through `get_skill` with no plugin: any Python that has both.
 - `SCRIPT`: the script file. In an installed plugin it is `${CLAUDE_PLUGIN_ROOT}/skills/cad-design/scripts/part_check.py`.
   When this skill is read through `get_skill` with no plugin, use the `skills/cad-design/scripts/part_check.py` file in
   the server folder.
