@@ -15,9 +15,19 @@ Siblings: `printer-state` (job state, stages, HMS, pause causes and recovery), `
 2. Printer free and healthy: `get_print_progress`, `get_hms_errors`. After a server restart, state can read IDLE or empty until telemetry arrives (allow about a minute).
 3. File on the printer: find it, or upload it (below).
 4. Plates and facts: `get_project_info` / `get_all_project_info`, `preview_ams_mapping`, `get_ams_units`, `get_spool_info`, `get_nozzle_info`.
-5. One summary, then the user's go-ahead.
-6. `print_file`.
-7. Check the start.
+5. Plate clear: look for yourself (below).
+6. One summary, then the user's go-ahead.
+7. `print_file`.
+8. Check the start.
+
+## Is the plate clear?
+
+Check it yourself before you ask for the go-ahead. Do not ask the user to look when the printer has a camera.
+
+1. `get_chamber_light`. If it is off, turn it on with `set_chamber_light`, wait at least 6 seconds, then look. A dark frame proves nothing.
+2. `get_snapshot`, and look at the picture, or have a helper that can see images do it. Look for a finished part, a brim, strings and tools.
+3. If something hides part of the plate, a second frame with the bed in another place shows it. No tool here moves the bed except `send_gcode`, and that is motion, so ask the user for that one small move. On a printer whose bed goes up and down, keep the bed well below the nozzle: a part you cannot see yet can be standing there.
+4. Say what you saw. Name any area you still have not seen, and the move that would show it. Never call the plate clear on a part you did not see.
 
 ## Find or upload the file
 

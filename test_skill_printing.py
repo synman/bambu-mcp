@@ -152,6 +152,25 @@ def test_ftps_timeout():
     assert stated == bambuconfig.BambuConfig.__dataclass_fields__["ftps_connection_timeout"].default
 
 
+def test_plate_check_comes_before_the_go_ahead():
+    steps = re.findall(r"^\d\. (.+)$", _skill().split("## Order of work")[1].split("\n## ")[0], re.M)
+    order = [next(i for i, s in enumerate(steps) if s.startswith(w))
+             for w in ("Plate clear", "One summary", "`print_file`", "Check the start")]
+    assert order == sorted(order), steps
+    part = _skill().split("## Is the plate clear?")[1].split("\n## ")[0]
+    spots = [part.index(w) for w in ("`get_chamber_light`", "`set_chamber_light`", "`get_snapshot`", "`send_gcode`")]
+    assert spots == sorted(spots), spots
+    assert "Do not ask the user to look when the printer has a camera." in part
+
+
+def test_plate_check_only_gcode_moves_the_bed():
+    from tools._registry import ANNOTATIONS
+
+    movers = {n for n in ANNOTATIONS if re.search(r"(^|_)(move|jog|home)(_|$)", n)}
+    assert "No tool here moves the bed except `send_gcode`" in _skill()
+    assert "send_gcode" in ANNOTATIONS and not movers, movers
+
+
 def test_named_tools_exist():
     from tools._registry import ANNOTATIONS
 
