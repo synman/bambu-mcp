@@ -363,8 +363,8 @@ and `stop()`. `host` has `log`, `data_dir` (`~/.bambu-mcp/plugins/<name>`, mode 
 to a printer.
 
 Each plug-in runs on its own thread. A raising call is logged and counted. Five in a row make it `failing`.
-A call that runs past 120 s makes it `stuck`. A missing or broken plug-in is `not_loaded` and is tried
-again every 60 s. `get_server_info` shows the states in `alert_plugins`: `not_loaded`, `running`, `failing`,
+A call that runs past 120 s makes it `stuck`, logged once per call. A missing or broken plug-in is `not_loaded`,
+logged as an error, and is tried again every 60 s. `get_server_info` shows the states in `alert_plugins`: `not_loaded`, `running`, `failing`,
 `stuck`, and an empty list when the setting is off.
 
 A plug-in runs code. Only a trusted folder belongs in this setting.

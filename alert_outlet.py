@@ -175,6 +175,7 @@ class Runner:
         with self.cond:
             self.next_load = float("inf")
             self.last_error = _error("start", ValueError(error))
+        log.error("alert plugin %s: not loaded: %s", self.name, error)
 
     def offer(self, alert: dict) -> None:
         with self.cond:
@@ -256,7 +257,8 @@ class Runner:
         try:
             fn()
         except BaseException as exc:  # any exit from plug-in code, cancellation included, is one failed call
-            log.warning("alert plugin %s: %s raised %s", self.name, what, type(exc).__name__)
+            level = logging.ERROR if what == "load" else logging.WARNING
+            log.log(level, "alert plugin %s: %s raised %s", self.name, what, type(exc).__name__)
             err = _error(what, exc)  # runs without the condition held: str(exc) is plug-in code
             with self.cond:
                 self.call_started = None
@@ -345,6 +347,14 @@ class Runner:
 
 _lock = threading.Lock()
 _runners: list[Runner] = []
+_watch_end = threading.Event()
+
+
+def _watch(runners: list[Runner], end: threading.Event) -> None:
+    """Read each state once per tick, so a stuck call is logged even when no alert comes and nobody asks."""
+    while not end.wait(TICK_S):
+        for runner in runners:
+            runner.row()
 
 
 def _offer_all(alert: dict) -> None:
@@ -356,6 +366,7 @@ def _offer_all(alert: dict) -> None:
 
 def start() -> None:
     """Load the plug-ins named in the setting. Read once; a second call does nothing."""
+    global _watch_end
     with _lock:
         if _runners:
             return
@@ -372,6 +383,8 @@ def start() -> None:
         for runner in _runners:
             runner.thread = threading.Thread(target=runner.run, name="alert-plugin-" + runner.name, daemon=True)
             runner.thread.start()
+        _watch_end = threading.Event()
+        threading.Thread(target=_watch, args=(list(_runners), _watch_end), name="alert-plugin-watch", daemon=True).start()
     from notifications import notifications
     notifications.wire_tap(_offer_all)
 
@@ -381,6 +394,7 @@ def stop() -> None:
     with _lock:
         runners = list(_runners)
         _runners.clear()
+        _watch_end.set()
     if runners:
         from notifications import notifications
         notifications.wire_tap(None)

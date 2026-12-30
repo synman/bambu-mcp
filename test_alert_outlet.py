@@ -124,9 +124,11 @@ class _Grab(logging.Handler):
     def __init__(self) -> None:
         super().__init__()
         self.lines: list[str] = []
+        self.levels: list[str] = []
 
     def emit(self, record: logging.LogRecord) -> None:
         self.lines.append(record.getMessage())
+        self.levels.append(record.levelname)
 
 
 @contextmanager
@@ -482,6 +484,41 @@ def test_one_stuck_call_logs_once_however_many_reads():
             runner.step(0.0)
         assert seen == ["stuck"] * 10
         assert len([line for line in grab.lines if "past" in line]) == 2
+
+
+def test_a_stuck_call_is_logged_with_no_alert_and_no_reader_and_the_watch_ends_at_stop():
+    saved = AO.TICK_S, AO.STUCK_S
+    with _env() as root, _logs() as grab:
+        release = threading.Event()
+        REC.hook = lambda what: release.wait(10) if what == "tick" else None
+        AO.TICK_S, AO.STUCK_S = 0.02, 0.05
+        try:
+            os.environ[AO.ENV] = str(_plugin(root, "hung"))
+            AO.start()
+            watch = next(t for t in threading.enumerate() if t.name == "alert-plugin-watch")
+            end = time.monotonic() + 5
+            while not any("past" in line for line in grab.lines) and time.monotonic() < end:
+                time.sleep(0.01)
+            time.sleep(0.1)
+            assert len([line for line in grab.lines if "past" in line]) == 1
+        finally:
+            release.set()
+            AO.stop()
+            AO.TICK_S, AO.STUCK_S = saved
+        watch.join(5)
+        assert not watch.is_alive()
+
+
+def test_a_load_that_fails_or_is_refused_is_logged_as_an_error_and_a_failed_call_as_a_warning():
+    with _env() as root, _logs() as grab:
+        AO.Runner(root / "absent", clock=FakeClock()).step(0.0)
+        AO.Runner(root / "taken", clock=FakeClock()).reject("name is taken")
+        assert grab.levels == ["ERROR", "ERROR"] and "absent" in grab.lines[0] and "taken" in grab.lines[1]
+        runner = _loaded(root, "warns")
+        REC.raises["on_alert"] = ValueError("x")
+        runner.offer(_alert(1))
+        runner.step(0.0)
+        assert grab.levels[2:] == ["WARNING"]
 
 
 def test_a_stuck_call_is_shown_stuck_then_the_result_decides():
