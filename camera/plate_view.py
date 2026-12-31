@@ -186,6 +186,14 @@ VIEWS: dict[str, View] = {
 }
 
 
+# Which way the picture faces, for a camera that does not look in from the front door and has no fit. On the A1 the
+# bed slides across the picture: pushed to the back of the printer it stands on the right.
+FACING = {
+    "Bambu Lab A1": "The camera looks across the printer from the side: the left of the picture is the front of the "
+                    "bed and the right is the back.",
+}
+
+
 def view(model: str | None) -> View | None:
     """The lens fit for a printer model name, or None when there is none."""
     return VIEWS.get(model) if model else None

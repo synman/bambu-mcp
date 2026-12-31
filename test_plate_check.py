@@ -168,6 +168,16 @@ def test_a_camera_that_was_never_measured_says_so():
             assert w.start()["started"] is True
 
 
+def test_an_a1_look_says_which_way_the_picture_faces():
+    with World(Printer("a1"), (1680, 1080)):
+        assert "the left of the picture is the front of the bed" in pc.check_plate("P")["next"]
+    with World(Printer("a1_mini"), (1680, 1080)):
+        got = pc.check_plate("P")["next"]
+        assert "is the front of the bed" not in got and "until you have checked" in got, got
+    with World(Printer()):
+        assert "of the picture is" not in pc.check_plate("P")["next"]
+
+
 # the gate
 
 def test_print_file_refuses_until_somebody_said_the_plate_is_clear():

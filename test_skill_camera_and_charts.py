@@ -23,7 +23,7 @@ import admin_gate  # noqa: E402
 import api_server  # noqa: E402
 import data_collector  # noqa: E402
 import port_pool  # noqa: E402
-from camera import job_monitor, mjpeg_server, mse_relay, protocol, rtsps_stream, tcp_stream  # noqa: E402
+from camera import job_monitor, mjpeg_server, mse_relay, plate_view, protocol, rtsps_stream, tcp_stream  # noqa: E402
 from tools import _registry, _response, camera, charts, url_factory  # noqa: E402
 
 SKILL = Path(os.environ.get("BAMBU_SKILL_DIR", ROOT / "skills" / "camera-and-charts"))
@@ -112,6 +112,12 @@ def test_models_by_protocol():
     assert set(rows["tcp_tls"].strip().split(", ")) == {m.name for m in protocol.TCP_TLS_MODELS}
     assert f":{322}/" in inspect.getsource(protocol.get_rtsps_url) and "(port 322)" in _text("references/camera.md")
     assert "6000" in inspect.getsource(tcp_stream.capture_frame) and "(port 6000)" in _text("references/camera.md")
+
+
+def test_a1_picture_direction():
+    said = "left of the picture is the front of the bed and the right is the back"
+    assert said in plate_view.FACING["Bambu Lab A1"]
+    _says(said, "references/camera.md")
 
 
 def test_stream_lifetime_and_routes():

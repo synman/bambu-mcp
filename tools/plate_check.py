@@ -51,6 +51,14 @@ def _fit(printer):
     return plate_view.view("Bambu Lab " + model.upper().replace("_", " ")), wide, deep
 
 
+def _facing(printer) -> str:
+    """Which way this printer's picture faces, in words, or that nobody has written it down."""
+    model = getattr(getattr(printer, "config", None), "printer_model", None)
+    model = str(getattr(model, "value", model) or "")
+    return plate_view.FACING.get("Bambu Lab " + model.upper().replace("_", " "),
+                                 "Do not take the left of the picture for the left of the plate until you have checked.")
+
+
 def _cells(box, wide: float, deep: float) -> set[tuple[int, int]]:
     """The plate squares a rectangle (x0, y0, x1, y1) touches."""
     x0, y0, x1, y1 = max(box[0], 0), max(box[1], 0), min(box[2], wide), min(box[3], deep)
@@ -161,7 +169,7 @@ def check_plate(name: str, bed_z: float = 0.0, user_permission: bool = False) ->
     out = {"photo": shot["photo"], "url": shot.get("url"), "width": shot["width"], "height": shot["height"],
            "light_turned_on": turned_on, "seen_percent": None, "not_seen": None,
            "next": "Look at the picture for a part, a brim, strings or a tool. This camera was never measured, so say "
-                   "yourself which part of the plate the picture does not show."}
+                   "yourself which part of the plate the picture does not show. " + _facing(printer)}
     if fit:
         missing = every - set().union(*(k["seen"] for k in looks if k["seen"]))
         out |= {"seen_percent": round(100 * (1 - len(missing) / len(every))), "not_seen": _where(missing, wide, deep),

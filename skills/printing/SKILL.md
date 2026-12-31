@@ -27,7 +27,7 @@ Siblings: `printer-state` (job state, stages, HMS, pause causes and recovery), `
 1. `check_plate(name, user_permission=True)`. It turns the chamber light on when it is off, takes one picture and says which part of the plate that picture cannot show. The light needs the user's go-ahead like any write.
 2. Look at the picture, or have a helper that can see images do it. Look for a finished part, a brim, strings and tools. The tool does not say the plate is clear. Only your look does.
 3. `not_seen` names a part? Then `next` gives the bed height that shows it. Ask the user for that one move in a line, send it with `send_gcode`, and call `check_plate` again with that `bed_z`. The looks add up. First look for anything tall: a part you cannot see yet can be standing there.
-4. `not_seen` null means this camera was never measured. Say yourself which part the picture leaves out.
+4. `not_seen` null means this camera was never measured. Say yourself which part the picture leaves out. `next` says which way the picture faces when the server knows. On an A1 the left of the picture is the front of the bed.
 5. Pass `plate_clear="camera"` to `print_file`. It refuses when no look counts, or when this job prints where no look could see. A look counts for 30 minutes and until the next job.
 
 No camera, or no bed height that shows it: say so, and let the user look. Pass `plate_clear="user"` only for their own words, never on a guess.

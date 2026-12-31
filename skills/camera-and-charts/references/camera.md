@@ -32,6 +32,15 @@ H2D_PRO, H2C, X2D, H3C and A2L are assigned by the slicer's model data and are n
 - A parked bed (far from the nozzle) shifts the whole plate in the picture, so pixel positions from one bed height do
   not carry to another. During a print the bed moves one layer at a time, so the view changes very little.
 
+## A1 view
+
+- The camera looks across the printer from the side. The left of the picture is the front of the bed and the right is
+  the back. Turn it before you tell the user where something is.
+- The bed slides, so the plate moves across the picture: to the right as the bed goes back, to the left as it comes
+  forward.
+- A smudge on the front edge near the middle can be the printer's own. The A1 start code heats the nozzle there and
+  lays a short purge line along that edge before each print.
+
 ## Limits on judging a picture
 
 - About 3 to 4 camera pixels per mm of plate. Single extrusion lines (about 0.4 mm) are not resolved, so a smooth
