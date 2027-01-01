@@ -428,6 +428,95 @@ def test_a_404_with_no_session_held_is_answered_as_http_404_with_no_replay():
     assert [req["body"]["method"] for req in fake.seen] == ["tools/list"]
 
 
+def test_main_leaves_a_call_that_never_answers_after_the_exit_wait_on_a_daemon_thread():
+    assert remote_bridge.SHUTDOWN_WAIT_S == 5
+    release, posted, workers = threading.Event(), threading.Event(), []
+
+    def opener(req, timeout):
+        if json.loads(req.data)["method"] == "initialize":
+            raise OSError("no server")
+        workers.append(threading.current_thread())
+        posted.set()
+        release.wait(10)
+        raise OSError("late")
+
+    class Stdin:
+        """Ends only once the slow call is in flight."""
+
+        def __iter__(self):
+            yield json.dumps(request(1, "initialize")) + "\n"
+            yield json.dumps(request(2, "slow")) + "\n"
+            posted.wait(5)
+
+    real_bridge, done = remote_bridge.Bridge, []
+    remote_bridge.Bridge = lambda url, token, out, err: real_bridge(url, token, out, err, opener=opener)
+    remote_bridge.SHUTDOWN_WAIT_S = 0.2
+    try:
+        caller = threading.Thread(daemon=True, target=lambda: done.append(remote_bridge.main(
+            environ={"BAMBU_MCP_REMOTE_URL": "http://127.0.0.1:9/mcp"},
+            stdin=Stdin(), stdout=io.StringIO(), stderr=io.StringIO(),
+        )))
+        caller.start()
+        caller.join(4)
+        assert done == [0], "main waited past the exit wait"
+        assert len(workers) == 1 and workers[0].is_alive() and workers[0].daemon
+    finally:
+        release.set()
+        remote_bridge.Bridge = real_bridge
+        remote_bridge.SHUTDOWN_WAIT_S = 5
+
+
+def test_each_line_is_written_whole_then_flushed_before_the_next_write_starts():
+    class SlowOut:
+        def __init__(self):
+            self.steps = []
+
+        def write(self, text):
+            self.steps.append(("start", text))
+            time.sleep(0.02)
+            self.steps.append(("end", text))
+
+        def flush(self):
+            self.steps.append(("flush", None))
+
+    out = SlowOut()
+    bridge = Bridge("http://127.0.0.1:9/mcp", "", out, io.StringIO())
+    writers = [threading.Thread(target=bridge._write, args=({"id": n},)) for n in range(5)]
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join()
+    assert [kind for kind, _ in out.steps] == ["start", "end", "flush"] * 5, out.steps
+    whole = [text for kind, text in out.steps if kind == "start"]
+    assert sorted(json.loads(text)["id"] for text in whole) == list(range(5))
+    assert all(text.endswith("\n") and text.count("\n") == 1 for text in whole)
+
+
+def test_no_later_line_is_sent_before_the_initialize_is_answered():
+    order = []
+
+    def reply(req):
+        if req["method"] == "DELETE":
+            return 200, {}, b""
+        method = req["body"]["method"]
+        order.append("got " + method)
+        if method == "initialize":
+            time.sleep(0.3)
+            order.append("answered initialize")
+        return _json({"jsonrpc": "2.0", "id": req["body"]["id"], "result": {}})
+
+    lines = [request(1, "initialize"), request(2, "tools/list")]
+    with remote_server() as fake:
+        fake.reply = reply
+        rc = remote_bridge.main(
+            environ={"BAMBU_MCP_REMOTE_URL": fake.url},
+            stdin=io.StringIO("".join(json.dumps(m) + "\n" for m in lines)),
+            stdout=io.StringIO(), stderr=io.StringIO(),
+        )
+    assert rc == 0
+    assert order == ["got initialize", "answered initialize", "got tools/list"], order
+
+
 def test_remote_bridge_imports_only_the_standard_library():
     tree = ast.parse((ROOT / "remote_bridge.py").read_text(encoding="utf-8"))
     names = set()
