@@ -485,7 +485,7 @@ def _row_ams(printer_name: str) -> str:
         return _svg(fig)
 
     labels  = [s.get("display_name") or f"Slot {i}" for i, s in enumerate(spools)]
-    # remaining_percent is -1 when the tray reports no 'remain' value (always for an external holder).
+    # remaining_percent is -1 when the tray reports no 'remain' value (always for an external holder or an AMS Lite slot).
     remains = [s.get("remaining_percent") for s in spools]
     values  = [r if isinstance(r, (int, float)) and r >= 0 else 0 for r in remains]
     colors  = [_spool_rgb(s.get("color")) for s in spools]

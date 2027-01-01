@@ -69,6 +69,11 @@ def _cases():
         "single_unit0_slot2": (_state(0, 2, ams0), (2, 2, 0)),
         "single_second_unit_by_absolute_id": (_state(1, 6, ams0 + ams1), (6, 2, 1)),
         "single_third_unit_by_absolute_id": (_state(2, 9, ams0 + ams1 + ams2), (9, 1, 2)),
+        # an AMS HT: tray_now is the unit's own id, the spool's id is 16 and up
+        "single_ht_by_unit_id": (_state(128, 128, ams0 + ht[:1]), (16, 0, 128)),
+        "single_second_ht_by_unit_id": (
+            _state(129, 129, ams0 + ht[:1] + [BambuSpool(id=17, slot_id=0, ams_id=129, type="ABS")]), (17, 0, 129)),
+        "single_ht_no_ht_spool_listed": (_state(128, 128, ams0), None),
         # dual extruder: active_tray_id is the slot inside the unit assigned to the extruder
         "h2d_ams2pro_slot1": (_state(0, 1, ams0 + ht), (1, 1, 0)),
         "h2d_ht_slot0_present": (_state(128, 0, ams0 + ht), (16, 0, 128)),
@@ -105,6 +110,12 @@ def test_single_second_unit_by_absolute_id():
 
 def test_single_third_unit_by_absolute_id():
     _check("single_third_unit_by_absolute_id")
+
+
+def test_single_ams_ht_by_its_unit_id():
+    _check("single_ht_by_unit_id")
+    _check("single_second_ht_by_unit_id")
+    _check("single_ht_no_ht_spool_listed")
 
 
 def test_h2d_ams2pro_slot1():

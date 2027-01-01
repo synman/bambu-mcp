@@ -89,11 +89,12 @@ def get_nozzle_info(name: str) -> dict:
           'UNKNOWN'). Single-extruder printers always report 'STANDARD' (fixed by bpm).
         - active_tray_id: the tray currently selected for that extruder, and what it counts
           differs by printer. Single-extruder printer: the printer's raw tray_now value, an
-          absolute tray id (AMS unit n slot s reads 4n+s, so it can exceed 3). Dual-extruder
-          printer: the slot INSIDE the unit assigned to that extruder (the low byte of the
-          extruder's report: the AMS HT's slot 0 reads 0, not 128), which is not an absolute
-          id. That unit is the one bpm has assigned to the extruder; for the active extruder it
-          is the printer state's active_ams_id, and this tool does not return it. Either way
+          absolute tray id (AMS unit n slot s reads 4n+s, and an AMS HT its own unit id, 128 and
+          up). Dual-extruder printer: the slot INSIDE the unit the tray is in (the low byte of
+          the extruder's report: the AMS HT's slot 0 reads 0, not 128), which is not an absolute
+          id. Two units can feed one extruder, so that unit is the one the extruder reports, not
+          always the one assigned to it; for the active extruder it is the printer state's
+          active_ams_id, and this tool does not return it. Either way
           254 = the external spool holder (the only one on a single-nozzle printer, the LEFT
           holder on a dual-nozzle one), 255 = the RIGHT holder (dual-nozzle only), and -1 = no
           tray active.

@@ -110,12 +110,13 @@ def test_tray_numbering():
     assert "ams_id - 128 + 16" in source, "AMS HT spool id rule changed"
 
 
-def test_ams_ht_commands_carry_ams_id_32():
+def test_ams_ht_commands_carry_the_units_own_id():
     fake, sent = _publisher()
     BambuPrinter.set_spool_details(fake, 128, "GFA00")
     BambuPrinter.select_extrusion_calibration_profile(fake, 128, 1)
-    assert [(m["print"]["ams_id"], m["print"]["tray_id"]) for m in sent] == [(32, 128), (32, 128)]
-    _has(_skill(), "`ams_id` 32, `tray_id` 128", "the command carries `ams_id` 32")
+    ids = [tuple(m["print"][k] for k in ("ams_id", "slot_id", "tray_id")) for m in sent]
+    assert ids == [(128, 0, 0), (128, 0, 128)]
+    _has(_skill(), "`ams_id` 128, `slot_id` 0, `tray_id` 0", "`ams_id` 128, `slot_id` 0 and `tray_id` 128")
 
 
 def test_clearing_and_default_color():

@@ -359,10 +359,9 @@ def set_ams_filament_setting(
 
         The tool computes the absolute tray id as ams_id + slot_id when the resolved ams_id is
         128 or higher (AMS HT), otherwise ams_id * 4 + slot_id. The printer library then
-        re-derives the command's ams_id as tray_id // 4 and slot_id as tray_id % 4 (only
-        254/255 are special-cased), so on AMS HT tray_id 128 goes out as ams_id 32, slot_id 0,
-        tray_id 128. Whether that reaches an AMS HT slot is unverified against printer
-        firmware; do not rely on it.
+        re-derives the command's ams_id as tray_id // 4 and slot_id as tray_id % 4. On an AMS HT
+        it sends the unit's own ams_id with slot_id 0 and tray_id 0, the form Bambu Studio uses.
+        That is not tried on a printer: read the slot back with ``get_spool_info``.
     """
     log.debug("set_ams_filament_setting: called for name=%s unit_id=%s slot_id=%s", name, unit_id, slot_id)
     if not user_permission:

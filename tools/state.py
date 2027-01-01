@@ -399,7 +399,8 @@ def get_spool_info(name: str) -> dict:
         ``{"active_spool": dict | None, "spools": [dict]}``. The active spool is the one in the
         active AMS unit (ams_id equal to the state's active_ams_id) whose slot_id or ``id`` equals
         the state's active_tray_id; the id is tried so a single-extruder printer's absolute tray
-        id reaches units after the first, and the external holders 254 and 255 are matched by
+        id reaches units after the first. An active_tray_id of 128 and up is an AMS HT's own unit id,
+        and that unit's one spool is the active one. The external holders 254 and 255 are matched by
         slot_id alone. It is None when nothing matches or no tray is active. The list has an
         entry for every AMS slot the printer reports, empty ones included, plus the external
         holder entries, so its length is not the number of physical spools; an entry with an empty ``type`` holds no filament. Per-spool keys:
@@ -421,18 +422,19 @@ def get_spool_info(name: str) -> dict:
           0-based unit_id used by get_ams_units() / load_filament().
         - active_tray_id: -1 when no tray is active. On a single-extruder printer it is the
           printer's raw tray_now value (255 mapped to -1), an absolute tray id: AMS unit n slot
-          s is 4n+s. On a dual-extruder printer it is the low byte of the active extruder's
+          s is 4n+s, and an AMS HT is its own unit id, 128 and up. On a dual-extruder printer it is the low byte of the active extruder's
           report, the slot inside the active unit: the debug log shows the H2D's AMS HT as
           32768 (unit 128, slot 0), which reads as active_ams_id 128 with active_tray_id 0.
           That is why a spool is chosen by unit first (see Returns). 254 and 255 are the
           external spool holders (254 = the only holder on a single-nozzle printer, the LEFT
           holder on a dual-nozzle one; 255 = the RIGHT holder).
         - Verification limit: the log shows tray_now only as 0, 1 and 255, so no absolute id
-          above 3 (a second AMS unit, or an AMS HT as spool id 16) has been observed on a
-          single-extruder printer; that path follows bpm's code and the spool numbering and
+          above 3 (a second AMS unit, or an AMS HT as 128) has been observed on a
+          single-extruder printer; that path follows bpm's code and Bambu Studio's and
           is UNVERIFIED on hardware (loading filament to see one would be a printer write).
         - Each spool dict: type (str), remaining_percent (0–100, or -1 when the tray reports
-          no 'remain' value; always -1 for a reported external holder, 0 on the placeholder
+          no 'remain' value or sits in an AMS Lite, which measures none; always -1 for an AMS Lite slot
+          and for a reported external holder, 0 on the placeholder
           for an absent one), nozzle_temp_min/max (°C), drying_temp (°C), drying_time (hours).
         - color: a CSS3 colour NAME when the spool's RGB matches one exactly (e.g. "red",
           "black", "white"), otherwise an 8-digit "#RRGGBBAA" string that includes alpha. It
@@ -465,13 +467,15 @@ def get_spool_info(name: str) -> dict:
     # report slot & 0xFF, so the H2D AMS HT reads ams 128 tray 0) or as the absolute tray id
     # (single-extruder printers report the raw tray_now, so unit n slot s reads 4n+s). Matching
     # the id on its own, or before the unit, would pick AMS unit 0 slot 0 (id 0) for the H2D AMS
-    # HT. 254/255 (external holders) keep the slot rule alone. Tray -1 means no tray is active, so
-    # nothing is searched: the empty external placeholder bpm appends (slot_id -1, ams_id -1)
+    # HT. A raw tray_now of 128 and up is an AMS HT's own unit id, and that unit has one tray, so
+    # the unit alone decides. 254/255 (external holders) keep the slot rule alone. Tray -1 means no
+    # tray is active, so nothing is searched: the empty external placeholder bpm appends (slot_id -1, ams_id -1)
     # would otherwise match a -1/-1 state and come back as the active spool.
     by_id = tray not in (-1, 254, 255)
     active = None if tray == -1 else next(
         (s for s in (state.spools or [])
-         if s.ams_id == state.active_ams_id and (s.slot_id == tray or (by_id and s.id == tray))),
+         if s.ams_id == state.active_ams_id and (
+             s.slot_id == tray or (by_id and (s.id == tray or tray >= 128)))),
         None,
     )
     if active is not None:

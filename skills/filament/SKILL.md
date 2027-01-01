@@ -73,11 +73,11 @@ Trap: an AMS HT spool shows `id` 16 but its `tray_id` is 128. The `id` is `ams_i
 ## Reading what is loaded
 
 1. `get_ams_units`: `tray_exists` gives one presence flag per slot. `humidity_index` runs 1 (wet) to 5 (dry), so HIGHER IS DRIER; only 1-2 is a problem; 0 is no reading.
-2. `get_spool_info`: type, colour, `tray_info_idx` (catalog material code), `cali_idx`, `k`, temperatures. Empty `type` means no filament there, so list length is not spool count. `color` is either a CSS name or `#RRGGBBAA`. `remaining_percent` -1 means no reading (always so for a real external spool). `name` is filled for recognized Bambu tags; identify a spool by colour plus `tray_info_idx`.
+2. `get_spool_info`: type, colour, `tray_info_idx` (catalog material code), `cali_idx`, `k`, temperatures. Empty `type` means no filament there, so list length is not spool count. `color` is either a CSS name or `#RRGGBBAA`. `remaining_percent` -1 means no reading (always so for a real external spool and for an AMS Lite slot). `name` is filled for recognized Bambu tags; identify a spool by colour plus `tray_info_idx`.
 3. `get_nozzle_info`: `tray_state` (`UNLOADED` 0, `LOADED` 1, `LOADING` 2, `UNLOADING` 3) per extruder. It is derived, not a sensor in the hotend; on a single-nozzle printer a print from the external spool reads `UNLOADED`.
 4. `get_external_spool`: `loaded: true` only means an entry exists. Check each entry's `type`.
 
-`active_tray_id` in `get_nozzle_info` differs by printer: single-nozzle gives the absolute tray; two-nozzle gives the slot inside the assigned unit (AMS HT reads 0). 254/255 are holders, -1 is none.
+`active_tray_id` in `get_nozzle_info` differs by printer: single-nozzle gives the absolute tray (an AMS HT: 128 and up); two-nozzle gives the slot inside the unit the nozzle draws from (AMS HT reads 0). 254/255 are holders, -1 is none.
 
 ## Setting a slot's filament
 
@@ -88,7 +88,7 @@ Trap: an AMS HT spool shows `id` 16 but its `tray_id` is 128. The `id` is `ams_i
 - Send every field every time. Omitted text goes out empty, omitted temperatures as -1, and an omitted `color` becomes opaque white.
 - `color`: a CSS name or `RRGGBB` without `#`.
 - `filament_id="no_filament"` clears the slot; other fields are ignored.
-- AMS HT: the command reaches the printer as `ams_id` 32, `tray_id` 128. Not verified on firmware; check the result.
+- AMS HT: the command reaches the printer as `ams_id` 128, `slot_id` 0, `tray_id` 0, the form Bambu Studio sends. Not tried on a printer; check the result.
 - External spool: the tool has no holder option. From its arithmetic, a `unit_id` whose `ams_id` is 0 with `slot_id=254` (or 255 for the right holder) produces that tray id. Inference from code, not a documented use; needs that unit to exist. Verify with `get_external_spool`: a printer can echo success and not apply a holder change (seen on an A1).
 
 ## RFID rescan and AMS settings
@@ -152,7 +152,7 @@ K (pressure advance, "flow dynamics") is not the flow ratio. The flow ratio is a
 
 - Each tray has `cali_idx`: the row of the printer's saved table it uses. -1 is the default profile, and then `k` is null: no reading, never zero. On an H2D the tray report carries no K, only `cali_idx`; a 0.0 shown by some client is a placeholder, not a measurement.
 - `get_extrusion_calibrations(name)`: read-only, safe during a print. `calibrations` rows: `cali_idx`, `extruder_id` (0 right, 1 left), `filament_id`, `k_value` (string), `name`, `nozzle_diameter`, `nozzle_id`. `trays`: which row each loaded tray uses. It errors rather than returning empty when the session is down, nozzle size is unknown or no reply comes in 5 s. An empty list means nothing is saved.
-- `select_extrusion_calibration(name, tray_id, cali_idx)`: choose a row matching the tray's material, extruder and nozzle diameter. Uses `tray_id`, not spool `id`. No active-print guard: call only when idle. Then confirm with `get_extrusion_calibrations`. For AMS HT the command carries `ams_id` 32; unverified on firmware.
+- `select_extrusion_calibration(name, tray_id, cali_idx)`: choose a row matching the tray's material, extruder and nozzle diameter. Uses `tray_id`, not spool `id`. No active-print guard: call only when idle. Then confirm with `get_extrusion_calibrations`. For AMS HT the command carries `ams_id` 128, `slot_id` 0 and `tray_id` 128, as Bambu Studio sends it; not tried on a printer.
 
 Vendor guidance for the H2D (not enforced here): a saved manual K is used only when the print's flow dynamics calibration option is Off. Auto is unreliable with damp filament, a worn or partly clogged nozzle, TPU, third-party hotends or a 0.2 mm nozzle. Recalibrate after changing filament brand, nozzle, temperature or max volumetric speed.
 Auto versus manual K, the reply shape of the table and the flow dynamics option are in [references/k-value.md](references/k-value.md); read it before you change K.

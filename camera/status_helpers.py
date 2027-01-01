@@ -24,7 +24,8 @@ def get_active_spool(state):
     slot inside the active unit (the H2D's AMS HT reads ``active_ams_id`` 128 with
     ``active_tray_id`` 0). So a spool is active only when it sits in the active unit
     (``ams_id == active_ams_id``) and the tray names it by ``slot_id`` or, for a real AMS tray
-    (not the external holders 254/255), by ``id``. The unit is always required: matching the id
+    (not the external holders 254/255), by ``id``. A single-extruder printer names an AMS HT, a
+    unit of one tray, by the unit's own id, 128 and up, so there the unit alone decides. The unit is always required: matching the id
     on its own would name AMS unit 0 slot 0 (id 0) as the active spool while the AMS HT feeds.
     External holders match by ``slot_id`` alone, so bpm's empty placeholder (slot_id -1) is
     never returned. ``active_tray_id`` -1 means no tray is active and nothing is searched.
@@ -44,6 +45,7 @@ def get_active_spool(state):
             and (
                 getattr(spool, "slot_id", None) == active_tray_id
                 or (match_by_id and getattr(spool, "id", None) == active_tray_id)
+                or (match_by_id and active_tray_id >= 128)
             )
         ),
         None,

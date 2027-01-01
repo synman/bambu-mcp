@@ -558,9 +558,9 @@ def select_extrusion_calibration(
               - AMS HT (ams_id >= 128): tray_id = ams_id + slot_id. ams_id=128, slot 0 → 128.
               - External spool holder → 254 (the only holder on a single-nozzle printer, the LEFT
                 holder on a dual-nozzle printer); the RIGHT holder is 255.
-            ``unit_index * 4 + slot_id`` is wrong for AMS HT. For an AMS HT tray_id the printer
-            library derives the command's ams_id as floor(tray_id / 4) (32 for 128); this is not
-            verified against firmware.
+            ``unit_index * 4 + slot_id`` is wrong for AMS HT. For an AMS HT the printer
+            library sends ams_id and tray_id as given here with slot_id 0, the form Bambu Studio
+            uses; this is not tried on a printer.
         cali_idx: The index of the saved calibration profile to activate. -1 (default) selects
             the default profile (bpm: "defaults to -1 (the default profile)"); whether the printer
             instead auto-selects a best match for the loaded filament is not established by this
