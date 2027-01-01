@@ -45,20 +45,28 @@ def mesh(label, place=0):
     zs = [0.0, CUT, HEIGHT]
     shift = (place % ACROSS * PITCH[0], place // ACROSS * PITCH[1], 0.0)
 
-    def solid(cell):
-        i, j, k = cell
-        if not (0 <= i < len(xs) - 1 and 0 <= j < len(ys) - 1 and 0 <= k < 2):
-            return False
-        x, y = (xs[i] + xs[i + 1]) / 2, (ys[j] + ys[j + 1]) / 2
+    def filled(x, y, z):
         if y > FACE_D and not TAB_X[0] < x < TAB_X[1]:
             return False
-        return not (k == 0 and any(a < x < c and b < y < d for a, b, c, d in cuts))
+        return not (z < CUT and any(a < x < c and b < y < d for a, b, c, d in cuts))
+
+    return grid_mesh(xs, ys, zs, filled, shift)
+
+
+def grid_mesh(xs, ys, zs, filled, shift=(0.0, 0.0, 0.0)):
+    """(the <mesh> text, its points) of the cells between the lines xs, ys, zs whose middle filled(x, y, z) says is solid."""
+    axes = (xs, ys, zs)
+
+    def solid(cell):
+        if not all(0 <= n < len(axis) - 1 for n, axis in zip(cell, axes)):
+            return False
+        return filled(*((axis[n] + axis[n + 1]) / 2 for n, axis in zip(cell, axes)))
 
     ids, faces = {}, []
-    for cell in itertools.product(range(len(xs) - 1), range(len(ys) - 1), range(2)):
+    for cell in itertools.product(*(range(len(axis) - 1) for axis in axes)):
         if not solid(cell):
             continue
-        ends = [(axis[n], axis[n + 1]) for axis, n in zip((xs, ys, zs), cell)]
+        ends = [(axis[n], axis[n + 1]) for axis, n in zip(axes, cell)]
         for axis, side in itertools.product(range(3), (0, 1)):
             if solid(tuple(n + (2 * side - 1) * (a == axis) for a, n in enumerate(cell))):
                 continue

@@ -14,7 +14,8 @@ open_charts, open_job_state, open_plate_layout, open_plate_viewer, judge_flow_ti
 compare_flow_tile_photos, rank_flow_tiles, judge_flow_tower), as is analyze_active_job,
 compare_gcode_stops and read_temperature_tower only read an uploaded file and rank_temperature_tower only does
 arithmetic, so all three are idempotent; so are plan_calibration_tower (arithmetic) and read_flow_tower (reads an
-uploaded file), while apply_slice_settings, ramp_flow_tower, build_flow_rate_tiles and build_flow_speed_tiles write a new file in the uploads
+uploaded file), and read_purge and judge_purge_strips (the same), while apply_slice_settings, ramp_flow_tower,
+set_purge_volumes, build_purge_strips, build_flow_rate_tiles and build_flow_speed_tiles write a new file in the uploads
 folder and refuse to write it twice, so they are neither read-only nor idempotent;
 whose store_as_reference option is an opt-in mode; they are not idempotent because each repeat
 opens another window. get_pending_alerts is read-only because its purpose is to read, with the
@@ -138,6 +139,10 @@ ANNOTATIONS: dict[str, tuple[str, bool, bool, bool, bool]] = {
     "apply_slice_settings": ("Bambu: Apply Slice Settings", False, False, False, False),
     "ramp_flow_tower": ("Bambu: Ramp Flow Tower", False, False, False, False),
     "read_flow_tower": ("Bambu: Read Flow Tower", True, False, True, False),
+    "read_purge": ("Bambu: Read Color Change Purge", True, False, True, False),
+    "set_purge_volumes": ("Bambu: Set Purge Volumes", False, False, False, False),
+    "build_purge_strips": ("Bambu: Build Purge Test Strips", False, False, False, False),
+    "judge_purge_strips": ("Bambu: Judge Purge Test Strips", True, False, True, False),
     "build_flow_rate_tiles": ("Bambu: Build Flow Rate Tiles", False, False, False, False),
     "build_flow_speed_tiles": ("Bambu: Build Flow Speed Tiles", False, False, False, False),
     "rank_flow_tiles": ("Bambu: Rank Flow Tiles", True, False, False, False),

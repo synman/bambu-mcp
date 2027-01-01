@@ -25,7 +25,7 @@ MCP tool reference and REST API reference.
   the browser as fragmented MP4 (Media Source Extensions).
 - Printer credentials encrypted at rest with AES-256-GCM, keychain-backed master key.
 - Ten skills that teach an agent to use the tools and read the results: `printing`, `print-watch`,
-  `printer-state`, `filament`, `camera-and-charts`, `raw-commands`, `flow-tile-judge`, `print-flaw-tune`, `temperature-tower` and `cad-design` (design a part, check its model and slice it). A client that
+  `printer-state`, `filament`, `camera-and-charts`, `raw-commands`, `flow-tile-judge`, `print-flaw-tune`, `temperature-tower`, `purge-tune` and `cad-design` (design a part, check its model and slice it). A client that
   supports the MCP Skills extension loads them itself (mcp 2.4 or later). `get_skill` reads them on any client.
   Set `BAMBU_MCP_SERVE_SKILLS=0` when a plugin delivers the skills, so the server serves none of them. The
   default serves them, and `get_skill` works either way.
@@ -138,7 +138,7 @@ Run `.venv/bin/python3 server.py --transport streamable-http` and point the clie
 ## Tools
 
 <!-- gen_docs:tools:begin -->
-121 tools (62 read-only, 59 write) and 89 REST routes. Full reference: [bambu-mcp docs](https://synman.github.io/bambu-printer-manager/bambu-mcp/).
+125 tools (64 read-only, 61 write) and 89 REST routes. Full reference: [bambu-mcp docs](https://synman.github.io/bambu-printer-manager/bambu-mcp/).
 
 | Category | Tools |
 |---|---|
@@ -159,7 +159,7 @@ Run `.venv/bin/python3 server.py --transport streamable-http` and point the clie
 | [Charts](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/charts/) | `open_charts`, `render_charts_html`, `render_charts_panels` |
 | [Calibration Photos](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/calibration-photos/) | `capture_photo`, `compare_flow_tile_photos`, `judge_flow_tiles`, `judge_flow_tower`, `rank_flow_tiles` |
 | [Plate Check](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/plate-check/) | `check_plate` |
-| [Print Tuning](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/print-tuning/) | `apply_slice_settings`, `build_flow_rate_tiles`, `build_flow_speed_tiles`, `compare_gcode_stops`, `plan_calibration_tower`, `ramp_flow_tower`, `rank_temperature_tower`, `read_flow_tower`, `read_temperature_tower` |
+| [Print Tuning](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/print-tuning/) | `apply_slice_settings`, `build_flow_rate_tiles`, `build_flow_speed_tiles`, `build_purge_strips`, `compare_gcode_stops`, `judge_purge_strips`, `plan_calibration_tower`, `ramp_flow_tower`, `rank_temperature_tower`, `read_flow_tower`, `read_purge`, `read_temperature_tower`, `set_purge_volumes` |
 | [Skills](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/skills/) | `get_skill` |
 <!-- gen_docs:tools:end -->
 

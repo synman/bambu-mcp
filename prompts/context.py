@@ -334,6 +334,10 @@ Find why one spot of a finished print came out worse than the rest, pick a nozzl
 - read_flow_tower(gcode_file, plate): the flow a sliced max flow tower really asks for, by height
 - build_flow_rate_tiles(project_file, model_file, ...): the project file of the flow rate test tiles and a tile plan, placed for the printer's camera
 - build_flow_speed_tiles(project_file, speeds, ...): the same for a plate of tiles that differ only in volumetric speed
+- read_purge(gcode_file, plate): what the color changes of a sliced file throw away, and what other multipliers would save
+- set_purge_volumes(project_file, scale, pairs): writes a purge volume for every pair of filaments into a copy of a project
+- build_purge_strips(project_file, filaments, ...): a test plate with one strip right after every change
+- judge_purge_strips(gcode_file, clean_mm, ...): turns where each strip came clean into the volume that pair needs
 
 ### Skills
 Load a skill by name, or read it with get_skill(name) when your client does not load served skills.
@@ -343,6 +347,7 @@ Load a skill by name, or read it with get_skill(name) when your client does not 
 - print-watch: health score, verdicts, false alarms, the printer's own detectors, alerts
 - camera-and-charts: snapshots, live view, light, dashboards, compressed replies
 - flow-tile-judge: flow calibration tiles and the max flow tower
+- purge-tune: how much filament a multicolor print wastes at each change, and how to cut it with no color bleed
 - print-flaw-tune: why one spot of a finished print is rough or stringy, and which slicer settings to change
 - temperature-tower: build, check, rate and rank a temperature tower to pick a nozzle temperature
 - raw-commands: G-code, MQTT, protocol, enums, ports, internal storage

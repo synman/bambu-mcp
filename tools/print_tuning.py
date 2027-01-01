@@ -1,5 +1,5 @@
 """tools/print_tuning.py: read a sliced file for a bad spot or a tower, rank a tower's steps, and build the file of a
-tower or of the flow rate test tiles."""
+tower or of the flow rate test tiles. Read, set and test the purge of color changes."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 import logging
 
 from camera import plate_view
-from photo import source, stops, temp_tower, tower_build
+from photo import purge, source, stops, temp_tower, tower_build
 
 log = logging.getLogger("bambu_mcp." + __name__)
 
@@ -381,3 +381,127 @@ def _camera_view(view, info: dict) -> dict:
     worst = min(line_px.values())
     return {"bed_z": round(gap, 2), "picture": list(view.picture), "boxes": boxes, "line_px": line_px, "min_line_px": worst,
             "resolved": worst >= plate_view.RESOLVES_PX, "out_of_view": out_of_view}
+
+
+def read_purge(gcode_file: str, plate: int = 1) -> dict:
+    """
+    Read what the color changes of a sliced file throw away, pair by pair, and what other multipliers would save.
+
+    WHEN to use: before you ask for the go-ahead on any print with two or more filaments, and before you change
+    a purge setting. Load the ``purge-tune`` skill first. This tool reads a file. It sends nothing to a printer.
+
+    Args:
+        gcode_file: File name of the sliced file, a ``.gcode`` or a sliced ``.3mf``, uploaded to
+            ``/api/upload_file_to_host``.
+        plate: Plate number inside a sliced 3MF. Default 1. Not used for a ``.gcode`` file.
+
+    Returns:
+        ``swaps``, ``purge_g``, ``print_g`` (the whole print, purge included), ``purge_share``, ``tower_g``,
+        ``multiplier``, ``prime_tower`` (true only when one is really printed), ``by_object``, ``estimates`` (purge
+        and print grams at 1, 0.8, 0.65 and 0.5 of the slicer's own volumes) and ``notes``. ``pairs``, most grams
+        first, each ``{"pair": "1>2", "colors", "swaps", "set_mm3", "auto_mm3", "purged_mm3", "purge_g", "minimum_mm3",
+        "under_minimum", "other_material"}``. ``purged_mm3`` is what goes to waste per change: less than
+        ``set_mm3``, since the change itself pushes some. It counts plastic. It cannot tell if a color will bleed.
+        ``{"error": ...}`` for a missing file, no such plate, no color change, or no purge volumes.
+    """
+    try:
+        if isinstance(plate, bool) or not isinstance(plate, int) or plate < 1:
+            raise ValueError("plate is a whole number from 1")
+        result = purge.read(stops.gcode_text(source.find(gcode_file).read_bytes(), plate))
+    except (ValueError, TypeError, OSError) as exc:
+        return {"error": str(exc)}
+    log.info("read_purge: swaps=%d purge_g=%s multiplier=%s", result["swaps"], result["purge_g"], result["multiplier"])
+    return result
+
+
+def set_purge_volumes(project_file: str, scale: float, pairs: dict | None = None) -> dict:
+    """
+    Write a purge volume for every pair of filaments into a copy of a project, and set its multiplier to 1.
+
+    WHEN to use: after ``read_purge`` showed waste worth cutting, or ``judge_purge_strips`` gave measured volumes.
+    Load the ``purge-tune`` skill first. It makes a new file on this server and sends nothing to a printer.
+
+    Args:
+        project_file: File name of an unsliced ``.3mf`` project, uploaded to ``/api/upload_file_to_host``.
+        scale: 0.1 to 3. Every pair you do not name gets the project's own volume times this. A pair of two
+            materials keeps its full volume.
+        pairs: Volumes in mm3 for single pairs, such as ``{"3>2": 420}`` for a change from filament 3 to 2. They
+            are written as given. Default none.
+
+    Returns:
+        ``file``, the new ``<name>.purge.3mf``, ``scale``, ``multiplier_was`` and ``pairs``, each ``{"pair", "auto_mm3",
+        "set_mm3", "from", "under_minimum"}``, where ``from`` is "given", "scaled" or "kept". Slice it, then run
+        ``read_purge`` on the slice. The slicer's window can recount these volumes when a color changes.
+        ``{"error": ...}`` for a missing or sliced file, a bad scale or pair, a pair of two materials set lower than
+        the project's volume, or a ``.purge.3mf`` that already exists.
+    """
+    try:
+        path = source.find(project_file)
+        data, result = purge.set_volumes(path.read_bytes(), scale, pairs)
+        name = _write_new(f"{_stem(path.name)}.purge.3mf", data)
+    except (ValueError, TypeError, OSError) as exc:
+        return {"error": str(exc)}
+    log.info("set_purge_volumes: pairs=%d scale=%s", len(result["pairs"]), result["scale"])
+    return {"file": name, **result}
+
+
+def build_purge_strips(project_file: str, filaments: list[int], start_mm3: float = 100, span_mm3: float = 400) -> dict:
+    """
+    Build a test plate that shows how much purge each pair of filaments needs: one flat strip right after every change.
+
+    WHEN to use: the waste is worth a test print, or a guess at the multiplier let color bleed. Load the
+    ``purge-tune`` skill first. It makes a new file on this server and sends nothing to a printer.
+
+    Args:
+        project_file: File name of an unsliced ``.3mf`` project with the right printer, nozzle and filaments,
+            uploaded to ``/api/upload_file_to_host``. Its objects are replaced.
+        filaments: 2 to 5 filament numbers of the project, such as ``[1, 2, 3]``, all on one nozzle.
+        start_mm3: Purged before each strip, 50 to 300. Default 100.
+        span_mm3: Laid in each strip, 100 to 1000. Default 400, so a strip shows volumes from 100 to 500.
+
+    Returns:
+        ``file``, the new ``<name>.purge_strips.3mf``. ``strips`` lists them left to right, seen from the front of the
+        printer: "start" holds no test, then one per ordered pair. Each is laid from the front to the back, so its
+        dirty end is at the front. A notch is every 10 mm, a deep one every 50 mm. Also ``swaps``, ``length_mm``,
+        ``width_mm``, ``height_mm``, ``mm3_per_mm``, ``start_mm3``, ``span_mm3``, ``printer_model``. ``{"error": ...}`` for a bad or sliced file, filaments on two nozzles,
+        strips that do not fit the bed, or a ``.purge_strips.3mf`` that already exists.
+    """
+    try:
+        path = source.find(project_file)
+        data, result = purge.build_strips(path.read_bytes(), filaments, start_mm3, span_mm3)
+        name = _write_new(f"{_stem(path.name)}.purge_strips.3mf", data)
+    except (ValueError, TypeError, OSError) as exc:
+        return {"error": str(exc)}
+    log.info("build_purge_strips: swaps=%d length_mm=%s", result["swaps"], result["length_mm"])
+    return {"file": name, **result}
+
+
+def judge_purge_strips(gcode_file: str, clean_mm: dict, margin_mm3: float = purge.MARGIN_MM3, plate: int = 1) -> dict:
+    """
+    Turn the place where each printed purge strip came clean into the purge volume that pair needs.
+
+    WHEN to use: the plate from ``build_purge_strips`` is printed and someone read each strip. Load the
+    ``purge-tune`` skill first: it says how to read one. This tool reads a file. It sends nothing to a printer.
+
+    Args:
+        gcode_file: File name of the sliced strips that were printed, uploaded to ``/api/upload_file_to_host``.
+        clean_mm: For each pair, the mm from the dirty end to where the color stops changing, such as
+            ``{"1>2": 85, "2>1": 30}``. null when it never came clean.
+        margin_mm3: Added to each volume. Default 30, this server's own choice: no source gives one.
+        plate: Plate number inside a sliced 3MF. Default 1.
+
+    Returns:
+        ``pairs``, ready for ``set_purge_volumes``. ``strips``, each ``{"pair", "clean_mm", "start_mm3", "read_mm3",
+        "needs_mm3", "other_material"}``: needs is start plus read plus margin, and read is summed from the sliced
+        file. ``not_clean`` lists pairs to keep at the slicer's volume or test with a higher start, ``not_read`` the strips
+        you gave no value for. A pair of two materials is left out of ``pairs``. ``{"error": ...}`` for a missing file, a file that is no
+        strip plate, a pair with no strip, or a distance past the strip's end.
+    """
+    try:
+        if isinstance(plate, bool) or not isinstance(plate, int) or plate < 1:
+            raise ValueError("plate is a whole number from 1")
+        result = purge.judge(stops.gcode_text(source.find(gcode_file).read_bytes(), plate), clean_mm, margin_mm3)
+    except (ValueError, TypeError, OSError) as exc:
+        return {"error": str(exc)}
+    log.info("judge_purge_strips: read=%d not_clean=%d", len(result["strips"]), len(result["not_clean"]))
+    return result

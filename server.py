@@ -62,7 +62,7 @@ def _cycle_bpm_log_level() -> None:
 # ── MCP server ─────────────────────────────────────────────────────────────
 # Version of record. Bumped by hand with every change to a serving file; hooks/version_bump_gate.py
 # blocks a commit that skips it, and pyproject.toml must read the same string (test_version.py).
-__version__ = "1.25.6"
+__version__ = "1.26.0"
 
 _SERVE_SKILLS_VAR = "BAMBU_MCP_SERVE_SKILLS"
 _INSTRUCTIONS_HEAD = (
@@ -74,7 +74,7 @@ _INSTRUCTIONS_HEAD = (
     "stages, faults, pauses, temperatures), filament (AMS, spools, drying, K values, nozzles), print-watch (is the "
     "print failing, detectors, alerts), camera-and-charts (snapshots, streams, dashboards), flow-tile-judge (flow "
     "calibration tiles and max flow tower from a photo), print-flaw-tune (one rough or stringy spot on a finished "
-    "print), temperature-tower (pick a nozzle temperature from a tower), cad-design (design a part to print, check the model and slice it), raw-commands (G-code, MQTT, protocol and enum facts).\n"
+    "print), temperature-tower (pick a nozzle temperature from a tower), purge-tune (waste and color bleed at filament changes), cad-design (design a part to print, check the model and slice it), raw-commands (G-code, MQTT, protocol and enum facts).\n"
 )
 _LAST_SERVED = "If a skill does not load, call get_skill(name), or read skill://<name>/SKILL.md as a resource."
 _LAST_PLUGIN = ("The plugin that started this server brings these skills, so load them by name. "

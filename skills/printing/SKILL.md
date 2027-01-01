@@ -7,7 +7,7 @@ description: Start and control a print on a Bambu Lab printer. Use to get a .3mf
 
 Every tool that changes something needs `user_permission=True` and the user's go-ahead. Without it the tool only returns a refusal that names the consequence.
 
-Siblings: `printer-state` (job state, stages, HMS, pause causes and recovery), `filament` (loading, drying, K values, nozzle setup), `print-watch` (health score and alerts during the print), `camera-and-charts`, `flow-tile-judge`, `raw-commands`.
+Siblings: `printer-state` (job state, stages, HMS, pause causes and recovery), `filament` (loading, drying, K values, nozzle setup), `print-watch` (health score and alerts during the print), `camera-and-charts`, `flow-tile-judge`, `purge-tune` (waste at color changes), `raw-commands`.
 
 ## Order of work
 
@@ -71,6 +71,7 @@ Gather everything first, then show it all at once and wait. Separate confirmatio
 | Bed type: is that plate on the bed? | `metadata.map.bed_type` |
 | Sliced nozzle size against the installed one (the server does not compare them) | `metadata.map.nozzle_diameter`, `get_nozzle_info` |
 | Each filament, its tray, spool, colour and match label | `preview_ams_mapping` |
+| Two or more filaments: grams purged of grams printed, changes, and what less purge would save | `read_purge` on the sliced file, then the `purge-tune` skill. Tune it before the go-ahead, not after |
 | Bed leveling, flow calibration, nozzle offset, timelapse | `get_user_pref(name, key)` |
 
 Stored preference keys and the value to use when nothing is stored:

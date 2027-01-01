@@ -589,12 +589,8 @@ def _mark_different(project: dict, at: int, keys: list[str]) -> None:
         differs[at] = ";".join(sorted(set(filter(None, differs[at].split(";"))) | set(keys)))
 
 
-def _tile_project(project_bytes: bytes, nozzle_mm: float, place, make: Callable[[], list[dict]],
-                  rates: Callable) -> tuple[bytes, dict]:
-    """The project of a plate of test tiles. rates gives each tile's own settings, its report entries and the plate's."""
-    nozzle_mm = float(nozzle_mm)
-    if not NOZZLE_MM[0] <= nozzle_mm <= NOZZLE_MM[1]:
-        raise ValueError(f"nozzle_mm is the nozzle diameter, {NOZZLE_MM[0]:g} to {NOZZLE_MM[1]:g}")
+def open_project(project_bytes: bytes) -> tuple[dict[str, bytes], str, str]:
+    """An unsliced project: the entries a rebuilt one keeps, its model text and its model settings text."""
     wrong = "not a 3MF project"
     with _open(project_bytes, wrong) as z:
         names = z.namelist()
@@ -605,6 +601,86 @@ def _tile_project(project_bytes: bytes, nozzle_mm: float, place, make: Callable[
         entries = {n: z.read(n) for n in _KEPT if n in names}
         old_model = z.read(_MODEL).decode("utf-8")
         old_settings = z.read(_MODEL_SETTINGS).decode("utf-8")
+    return entries, old_model, old_settings
+
+
+def new_parts() -> dict[str, list[str]]:
+    return {"resources": [], "items": [], "configs": [], "instances": [], "rels": []}
+
+
+def add_object(entries: dict, parts: dict, name: str, mesh: str, scale, at, settings: dict) -> None:
+    """Add one object: its mesh file to entries, and its lines of the joined files to parts."""
+    i = len(parts["items"])
+    mesh_id, object_id = 2 * i + 1, 2 * i + 2
+    path = f"3D/Objects/object_{mesh_id}.model"
+    entries[path] = (
+        f'{_HEAD}<model unit="millimeter" xml:lang="en-US" {_NS}>\n'
+        ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n <resources>\n'
+        f'  <object id="{mesh_id}" p:UUID="{mesh_id << 16:08x}-81cb-4c03-9d28-80fed5dfa1dc" type="model">\n'
+        f'   {mesh}\n  </object>\n </resources>\n <build/>\n</model>\n').encode("utf-8")
+    parts["resources"].append(
+        f'  <object id="{object_id}" p:UUID="{object_id:08x}-61cb-4c03-9d28-80fed5dfa1dc" type="model">\n'
+        f'   <components>\n    <component p:path="/{path}" objectid="{mesh_id}" '
+        f'p:UUID="{mesh_id << 16:08x}-b206-40ff-9872-83e8017abed1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>\n'
+        '   </components>\n  </object>\n')
+    parts["items"].append(
+        f'  <item objectid="{object_id}" p:UUID="{object_id:08x}-b1ec-4553-aec9-835e5b724bb4" '
+        f'transform="{scale[0]:.6g} 0 0 0 {scale[1]:.6g} 0 0 0 {scale[2]:.6g} '
+        f'{at[0]:.6f} {at[1]:.6f} {at[2]:.6f}" printable="1"/>\n')
+    parts["rels"].append(f' <Relationship Target="/{path}" Id="rel-{i + 1}" Type="{_REL_TYPE}"/>\n')
+    faces = mesh.count("<triangle ")
+    parts["configs"].append(
+        f'  <object id="{object_id}">\n'
+        + "".join(f'    <metadata key="{k}" value="{v}"/>\n' for k, v in settings.items())
+        + f'    <metadata face_count="{faces}"/>\n    <part id="{mesh_id}" subtype="normal_part">\n'
+        f'      <metadata key="name" value="{name}"/>\n'
+        '      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n'
+        f'      <mesh_stat face_count="{faces}" edges_fixed="0" degenerate_facets="0" facets_removed="0" '
+        'facets_reversed="0" backwards_edges="0"/>\n    </part>\n  </object>\n')
+    parts["instances"].append(
+        f'    <model_instance>\n      <metadata key="object_id" value="{object_id}"/>\n'
+        '      <metadata key="instance_id" value="0"/>\n'
+        f'      <metadata key="identify_id" value="{101 + i}"/>\n    </model_instance>\n')
+
+
+def join_objects(entries: dict, parts: dict, old_model: str, old_settings: str) -> None:
+    """Write the files that tie the added objects together, on the old project's one plate."""
+    # the slicer reads the project's settings only from a file that names it as the application
+    application = re.search(r'<metadata name="Application">[^<]*</metadata>', old_model)
+    entries[_MODEL] = (
+        f'{_HEAD}<model unit="millimeter" xml:lang="en-US" {_NS}>\n'
+        + (f" {application.group(0)}\n" if application else "")
+        + ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n <resources>\n' + "".join(parts["resources"])
+        + ' </resources>\n <build p:UUID="2c7c17d8-22b5-4d84-8835-1976022ea369">\n' + "".join(parts["items"])
+        + " </build>\n</model>\n").encode("utf-8")
+    plate = re.search(r"  <plate>.*?</plate>\n", old_settings, re.S)
+    plate = plate.group(0) if plate else '  <plate>\n    <metadata key="plater_id" value="1"/>\n  </plate>\n'
+    plate = re.sub(r'\s*<metadata key="(?:thumbnail[a-z_]*|top_file|pick_file)"[^>]*/>', "", plate)
+    plate = re.sub(r" *<model_instance>.*?</model_instance>\n", "", plate, flags=re.S)
+    plate = plate.replace("  </plate>", "".join(parts["instances"]) + "  </plate>")
+    entries[_MODEL_SETTINGS] = (f"{_HEAD}<config>\n" + "".join(parts["configs"]) + plate + "</config>\n").encode("utf-8")
+    relationships = f'{_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
+    entries["3D/_rels/3dmodel.model.rels"] = (relationships + "".join(parts["rels"]) + "</Relationships>\n").encode("utf-8")
+    entries["_rels/.rels"] = (
+        f'{relationships} <Relationship Target="/{_MODEL}" Id="rel-1" Type="{_REL_TYPE}"/>\n'
+        "</Relationships>\n").encode("utf-8")
+
+
+def packed(entries: dict[str, bytes]) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in entries.items():
+            z.writestr(name, data)
+    return out.getvalue()
+
+
+def _tile_project(project_bytes: bytes, nozzle_mm: float, place, make: Callable[[], list[dict]],
+                  rates: Callable) -> tuple[bytes, dict]:
+    """The project of a plate of test tiles. rates gives each tile's own settings, its report entries and the plate's."""
+    nozzle_mm = float(nozzle_mm)
+    if not NOZZLE_MM[0] <= nozzle_mm <= NOZZLE_MM[1]:
+        raise ValueError(f"nozzle_mm is the nozzle diameter, {NOZZLE_MM[0]:g} to {NOZZLE_MM[1]:g}")
+    entries, old_model, old_settings = open_project(project_bytes)
     try:
         project = json.loads(entries[PROJECT].decode("utf-8"))
         bed = [tuple(float(v) for v in point.split("x")) for point in project["printable_area"]]
@@ -654,9 +730,8 @@ def _tile_project(project_bytes: bytes, nozzle_mm: float, place, make: Callable[
         if found is not None:
             checked = _check_placement(found, ranked, bed_box)
             spots = {i: checked[k] for k, i in enumerate(by_priority)}
-    resources, items, configs, instances, rels, report, depths = [], [], [], [], [], [], []
+    parts, report, depths = new_parts(), [], []
     for i, tile in enumerate(tiles):
-        mesh_id, object_id = 2 * i + 1, 2 * i + 2
         (cx, cy, cz), size = boxes[i]
         moved = iter(tile["points"])
         mesh = _VERTEX.sub(lambda _: '<vertex x="%.6f" y="%.6f" z="%.6f"' % tuple(
@@ -668,59 +743,13 @@ def _tile_project(project_bytes: bytes, nozzle_mm: float, place, make: Callable[
         fx0, fy0, fx1, fy1 = _face_box(tile["points"])
         face = [[round(x + (px - cx) * xy_scale, 3), round(y + (py - cy) * xy_scale, 3)]
                 for px, py in ((fx0, fy0), (fx1, fy0), (fx1, fy1), (fx0, fy1))]
-        path = f"3D/Objects/object_{mesh_id}.model"
-        entries[path] = (
-            f'{_HEAD}<model unit="millimeter" xml:lang="en-US" {_NS}>\n'
-            ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n <resources>\n'
-            f'  <object id="{mesh_id}" p:UUID="{mesh_id << 16:08x}-81cb-4c03-9d28-80fed5dfa1dc" type="model">\n'
-            f'   {mesh}\n  </object>\n </resources>\n <build/>\n</model>\n').encode("utf-8")
-        resources.append(
-            f'  <object id="{object_id}" p:UUID="{object_id:08x}-61cb-4c03-9d28-80fed5dfa1dc" type="model">\n'
-            f'   <components>\n    <component p:path="/{path}" objectid="{mesh_id}" '
-            f'p:UUID="{mesh_id << 16:08x}-b206-40ff-9872-83e8017abed1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>\n'
-            '   </components>\n  </object>\n')
-        items.append(
-            f'  <item objectid="{object_id}" p:UUID="{object_id:08x}-b1ec-4553-aec9-835e5b724bb4" '
-            f'transform="{xy_scale:.6g} 0 0 0 {xy_scale:.6g} 0 0 0 {z_scale:.6g} '
-            f'{x:.6f} {y:.6f} {size[2] / 2 * z_scale:.6f}" printable="1"/>\n')
-        rels.append(f' <Relationship Target="/{path}" Id="rel-{i + 1}" Type="{_REL_TYPE}"/>\n')
-        settings = {"name": tile["name"], "extruder": used} | common | own[i]
-        faces = mesh.count("<triangle ")
-        configs.append(
-            f'  <object id="{object_id}">\n'
-            + "".join(f'    <metadata key="{k}" value="{v}"/>\n' for k, v in settings.items())
-            + f'    <metadata face_count="{faces}"/>\n    <part id="{mesh_id}" subtype="normal_part">\n'
-            f'      <metadata key="name" value="{tile["name"]}"/>\n'
-            '      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n'
-            f'      <mesh_stat face_count="{faces}" edges_fixed="0" degenerate_facets="0" facets_removed="0" '
-            'facets_reversed="0" backwards_edges="0"/>\n    </part>\n  </object>\n')
-        instances.append(
-            f'    <model_instance>\n      <metadata key="object_id" value="{object_id}"/>\n'
-            '      <metadata key="instance_id" value="0"/>\n'
-            f'      <metadata key="identify_id" value="{101 + i}"/>\n    </model_instance>\n')
+        add_object(entries, parts, tile["name"], mesh, (xy_scale, xy_scale, z_scale), (x, y, size[2] / 2 * z_scale),
+                   {"name": tile["name"], "extruder": used} | common | own[i])
         report.append({"label": tile["label"], **entry[i], "x": round(x, 3), "y": round(y, 3),
                        "size": [round(size[0] * xy_scale, 3), round(size[1] * xy_scale, 3)], "face": face})
         depths.append(size[1] * xy_scale)
 
-    # the slicer reads the project's settings only from a file that names it as the application
-    application = re.search(r'<metadata name="Application">[^<]*</metadata>', old_model)
-    entries[_MODEL] = (
-        f'{_HEAD}<model unit="millimeter" xml:lang="en-US" {_NS}>\n'
-        + (f" {application.group(0)}\n" if application else "")
-        + ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n <resources>\n' + "".join(resources)
-        + ' </resources>\n <build p:UUID="2c7c17d8-22b5-4d84-8835-1976022ea369">\n' + "".join(items)
-        + " </build>\n</model>\n").encode("utf-8")
-    plate = re.search(r"  <plate>.*?</plate>\n", old_settings, re.S)
-    plate = plate.group(0) if plate else '  <plate>\n    <metadata key="plater_id" value="1"/>\n  </plate>\n'
-    plate = re.sub(r'\s*<metadata key="(?:thumbnail[a-z_]*|top_file|pick_file)"[^>]*/>', "", plate)
-    plate = re.sub(r" *<model_instance>.*?</model_instance>\n", "", plate, flags=re.S)
-    plate = plate.replace("  </plate>", "".join(instances) + "  </plate>")
-    entries[_MODEL_SETTINGS] = (f"{_HEAD}<config>\n" + "".join(configs) + plate + "</config>\n").encode("utf-8")
-    relationships = f'{_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
-    entries["3D/_rels/3dmodel.model.rels"] = (relationships + "".join(rels) + "</Relationships>\n").encode("utf-8")
-    entries["_rels/.rels"] = (
-        f'{relationships} <Relationship Target="/{_MODEL}" Id="rel-1" Type="{_REL_TYPE}"/>\n'
-        "</Relationships>\n").encode("utf-8")
+    join_objects(entries, parts, old_model, old_settings)
 
     changes = {"layer_height": f"{layer:g}", "initial_layer_print_height": f"{first:g}",
                "reduce_crossing_wall": "1"} | QUIET
@@ -728,11 +757,7 @@ def _tile_project(project_bytes: bytes, nozzle_mm: float, place, make: Callable[
     _mark_different(project, 0, [k for k in (*changes, *FIRST_SPEEDS) if project.get(k) != before.get(k)])
     entries[PROJECT] = json.dumps(project, indent=4).encode("utf-8")
 
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for name, data in entries.items():
-            z.writestr(name, data)
-    return out.getvalue(), {
+    return packed(entries), {
         "tiles": report, "layer_height": layer, "first_layer": first, "z_scale": round(z_scale, 4),
         "xy_scale": round(xy_scale, 4), **facts,
         "layout": _rows(report, min(depths)),
