@@ -66,8 +66,9 @@ The long form of the failure watch in `SKILL.md`. Every number here is in the co
 
 ## The stale rule
 
-- While RUNNING, the watch is watching (or waiting for a job), and no picture has been judged for over 60 s
-  (`STALE_AFTER_S`): the answer reads `not_watching` with reason `stale`.
+- While RUNNING, the watch is watching, or resting (`waiting`, `no_job`, `paused` or `stage`), and for over 60 s
+  (`STALE_AFTER_S`) no picture was judged and no check renewed the rest: the answer reads `not_watching` with reason
+  `stale`. A working watch renews a rest about every 10 s, so a long stage is never stale.
 - The `watch_lost` alert with reason `stale` follows when the alert check runs.
 - `layer_stall_minutes` and `telemetry_age_s` are separate: with no telemetry for 300 s (`TELEMETRY_STALE_S`), the stall
   count reads null, not 0.

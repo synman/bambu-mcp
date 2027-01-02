@@ -85,6 +85,8 @@ def test_the_reading_numbers_stand_in_the_code():
     says(TEXT, "Six calm pictures in a row")
     says(TEXT, f"one picture about every {int(jm.WATCH_PERIOD_S)} s")
     says(TEXT, f"for over {jm.STALE_AFTER_S:.0f} s")
+    assert fw.RESTING == {"waiting", "no_job", "paused", "stage"}
+    says(SCORING_TEXT, "or resting (`waiting`, `no_job`, `paused` or `stage`)")
     says(TEXT, f"under {jm.DARK_FLOOR:.0f}")
     says(TEXT, f"less than {jm.LIGHT_SETTLE_S:.0f} s")
     says(SCORING_TEXT, f"{fw.RATIO:g}")

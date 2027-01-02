@@ -106,7 +106,7 @@ def get_pending_alerts(name: str, clear: bool = True) -> list[dict] | dict:
           failure_cleared [medium]: six judged pictures in a row read low again.
           watch_lost [high]: a running print is no longer watched. reason is one of no_picture,
                              too_dark, same_picture, detector_down, light_off or stale. stale means
-                             telemetry arrived and nothing was judged for over 60 s.
+                             telemetry arrived and the watch did nothing for over 60 s.
           watch_restored [medium]: six judged pictures in a row after a watch_lost.
           watch_off [low]: nothing watches this job; reason is no_detector or no_camera. Once per job.
           light_turned_on [low]: the monitor turned the chamber light on, by the watch_light

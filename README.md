@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 2.0.3** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 2.0.4** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
@@ -225,7 +225,7 @@ the AGPL-3.0 licence of that project. This server holds none of its code. The ex
   who can reach it.
 - It fetches each picture from this server itself, and gives up when the connection takes over
   0.1 seconds. So it must run close by: on the same machine or on the same wired network.
-- It needs about 1 GB of memory and 4 CPU cores at most. One picture takes about 2 seconds on a desktop CPU.
+- It needs about 1 GB of memory and 4 CPU cores at most. One picture takes about half a second on a desktop CPU.
 
 Two settings on this server turn the watch on:
 

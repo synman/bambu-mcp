@@ -1719,6 +1719,62 @@ def test_a_paused_print_is_never_taken_stale():
             assert _watch_lost(name) == [], "a paused print went stale"
 
 
+def test_a_watch_that_hangs_after_a_rest_goes_stale_a_minute_into_the_print():
+    mgr = notifications.notifications
+    for rest, row in (("no_job", 1), ("paused", 2), ("stage", 3)):
+        name = f"stale-rest-{rest}"
+        with world_env() as w:
+            mon = monitor(w, name)
+            with _registered(mon, name):
+                _start_job(w, mon)
+                _apply(w, row)
+                mon._watch_tick()
+                assert mon._watch.reading.reason == rest, mon._watch.reading
+                w.state, w.job.stage_id = _telemetry(), PRINTING  # it prints on, and no tick comes any more
+                mgr.check_and_emit(name)
+                mgr.clear(name)
+                w.clock.advance(60.0)
+                mgr.check_and_emit(name)
+                assert _watch_lost(name) == [] and mon.watch_view()["reason"] == rest, (rest, "stale at exactly 60 s")
+                w.clock.advance(0.5)
+                assert mon.watch_view()["reason"] == "stale", rest
+                mgr.check_and_emit(name)
+                mgr.check_and_emit(name)
+                assert [a["payload"]["reason"] for a in _watch_lost(name)] == ["stale"], rest
+
+
+def test_a_long_rest_that_each_tick_renews_is_never_stale():
+    name = "stale-long-stage"
+    mgr = notifications.notifications
+    with world_env() as w:
+        mon = monitor(w, name)
+        with _registered(mon, name):
+            _start_job(w, mon)
+            w.job.stage_id = GATED
+            mgr.clear(name)
+            for _ in range(60):
+                mon._watch_tick()
+                w.clock.advance(job_monitor.WATCH_PERIOD_S)
+                mgr.check_and_emit(name)
+                assert mon.watch_view()["reason"] == "stage" and _watch_lost(name) == []
+
+
+def test_a_watch_that_is_off_is_never_taken_stale():
+    mgr = notifications.notifications
+    for off, row in (("no_detector", 5), ("no_camera", 7)):
+        name = f"stale-{off}"
+        with world_env() as w:
+            mon = monitor(w, name)
+            with _registered(mon, name):
+                _start_job(w, mon)
+                _apply(w, row)
+                mon._watch_tick()
+                mgr.check_and_emit(name)
+                w.clock.advance(61.0)
+                mgr.check_and_emit(name)
+                assert mon.watch_view()["reason"] == off and _watch_lost(name) == [], off
+
+
 def test_a_watch_that_judges_frames_goes_stale_after_a_silent_minute():
     name = "stale-judged-printer"
     mgr = notifications.notifications

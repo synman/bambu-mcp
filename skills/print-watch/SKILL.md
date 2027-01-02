@@ -70,7 +70,7 @@ you have not seen. The tool does not check that the printer is printing. On an i
 | `same_picture` | The camera sent the same picture twice in a row. | The camera may be frozen. Check the stream. |
 | `light_off` | The chamber light is off, or came on less than 6 s ago. | Turn the light on, or set `watch_light` (see below). |
 | `detector_down` | The detector failed, or the REST server is not running. `detail` says which. | Check the server's port and the detector address. |
-| `stale` | Telemetry arrives, but no picture was judged for over 60 s while RUNNING. | Check the camera and the server. |
+| `stale` | Telemetry arrives, but the watch has done nothing for over 60 s while RUNNING: no picture judged, no stage or pause seen. | Check the camera and the server. |
 
 A miss shows its reason only after three misses in a row. Before that, the state stays as it was.
 

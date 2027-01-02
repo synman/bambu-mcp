@@ -181,7 +181,7 @@ def _model_name(printer) -> str:
 WATCH_PERIOD_S = 10.0
 LIGHT_SETTLE_S = 6.0     # a chamber light that came on this recently may still be settling the picture
 DARK_FLOOR = 16.0        # a picture whose mean grey is under this is too dark to judge
-STALE_AFTER_S = 60.0     # while RUNNING, a watch that has judged nothing for this long reads as stale
+STALE_AFTER_S = 60.0     # while RUNNING, a watch that has done nothing for this long reads as stale
 HEALTH_EVERY_S = 50.0
 MEMORY_EVERY_S = 60.0
 HISTORY_ROWS = 360
@@ -716,9 +716,11 @@ class _PrinterMonitor:
         }
 
     def _stale_locked(self, gcode: str, reading, now: float) -> bool:
-        """The stale rule: a RUNNING print whose watch is watching or waiting for a job, and has judged nothing
-        for STALE_AFTER_S. Lock held."""
-        return (gcode == "RUNNING" and (reading.state in failure_watch.WATCHING or reading.reason == "waiting")
+        """The stale rule: a RUNNING print whose watch is watching or only resting, and has neither judged a picture
+        nor been told to rest for STALE_AFTER_S. A healthy tick renews a rest, so a rest that grows old means the
+        ticks hang. Lock held."""
+        return (gcode == "RUNNING"
+                and (reading.state in failure_watch.WATCHING or reading.reason in failure_watch.RESTING)
                 and now - self._age_ref_locked() > STALE_AFTER_S)
 
     def take_stale(self) -> list[tuple[str, str, dict]]:

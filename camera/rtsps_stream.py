@@ -13,6 +13,7 @@ av.open() options:
   rtsp_transport: "tcp"
   tls_verify: "0"
   allowed_media_types: "video"
+  Time limits go in av.open(timeout=...) only: FFmpeg 5 dropped the "stimeout" option and ignores it without a word.
 
 Architecture: RTSPSFrameBuffer runs a single background thread that owns all PyAV
 calls (av.open, container.decode, _frame_to_jpeg). Multiple HTTP clients share the
@@ -185,14 +186,12 @@ def capture_frame(ip: str, access_code: str, timeout: float = 15.0) -> bytes:
     Open the RTSPS stream, decode the first video frame, convert to JPEG bytes,
     and close the container.
 
-    Returns raw JPEG bytes.
+    Returns raw JPEG bytes. Raises when the camera is silent for `timeout` seconds at any step.
     """
     log.debug("capture_frame: entry ip=%s timeout=%s", ip, timeout)
     log.info("capture_frame: connecting to %s:322 timeout=%.1fs", ip, timeout)
     url = _build_url(ip, access_code)
-    options = dict(_AV_OPTIONS)
-    options["stimeout"] = str(int(timeout * 1_000_000))  # microseconds
-    container = av.open(url, options=options)
+    container = av.open(url, options=dict(_AV_OPTIONS), timeout=timeout)
     log.info("capture_frame: connected, waiting for first frame")
     try:
         log.debug("capture_frame: decoding first frame")
@@ -257,7 +256,6 @@ class RTSPSFrameBuffer:
             try:
                 url = _build_url(self._ip, self._access_code)
                 options = dict(_AV_OPTIONS)
-                options["stimeout"] = str(int(self._timeout * 1_000_000))
                 options["rw_timeout"] = "3000000"
                 log.debug("_reader_loop: calling av.open url=rtsps://bblp:<redacted>@%s:322/...", self._ip)
                 container = av.open(url, options=options, timeout=(self._timeout, 2.0))

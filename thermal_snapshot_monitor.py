@@ -115,8 +115,7 @@ def _secret(key: str) -> str:
 
 def _rtsps_frame(ip: str, access_code: str, timeout_s: int = 15) -> Image.Image:
     url = f"rtsps://bblp:{access_code}@{ip}:322/streaming/live/1"
-    opts = {"rtsp_transport": "tcp", "stimeout": str(int(timeout_s * 1_000_000))}
-    container = av.open(url, options=opts)
+    container = av.open(url, options={"rtsp_transport": "tcp"}, timeout=timeout_s)
     frame = next(container.decode(video=0))
     container.close()
     return frame.to_image()

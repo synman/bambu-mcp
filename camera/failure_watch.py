@@ -16,6 +16,7 @@ log = logging.getLogger("bambu_mcp." + __name__)
 
 WATCHING = frozenset({"starting", "clear", "suspect", "failing"})
 IDLE_REASONS = frozenset({"no_job", "paused", "stage", "no_detector", "no_camera"})
+RESTING = frozenset({"waiting", "no_job", "paused", "stage"})  # not watching for now, and no word of a loss is due
 MISS_REASONS = frozenset({"no_picture", "too_dark", "same_picture", "detector_down", "light_off"})
 START_FRAMES = 30
 SHORT_SPAN = 12
