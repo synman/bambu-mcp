@@ -617,6 +617,28 @@ def test_a_print_counts_when_one_of_its_photos_is_caught_and_middle_scores() -> 
     assert _find(lines, "median score of failure: 0.200 of 5") and _find(lines, "median score of good: 0.100 of 1")
 
 
+def test_a_print_is_falsely_called_when_one_of_its_good_photos_is_and_its_failures_do_not_count() -> None:
+    rows = [_p("skz/p1a", "good", 0.1, print_id="p1"), _p("skz/p1b", "good", 0.38, print_id="p1"),
+            _p("skz/p2a", "good", 0.37, print_id="p2"), _p("skz/p2b", "failure", 0.9, print_id="p2"),
+            _p("skz/p3a", "good", 0.78, print_id="p3"), _p("javiai/p4", "good", 0.9, print_id="p4"),
+            _p("skz/p5", "failure", 0.1, print_id="p5")]
+    lines = report.render(rows, None)
+    want = "skz good photos, 3 prints, one lab camera, prints falsely called in at least one photo at "
+    assert _find(lines, want + "0.38").endswith(": 2 of 3 (66.7%)"), lines
+    assert _find(lines, want + "0.78").endswith(": 1 of 3 (33.3%)"), lines
+    assert _find(lines, "prints caught in at least one photo at 0.38").endswith(": 1 of 2 (50.0%)"), lines
+
+
+def test_the_middle_band_holds_its_low_edge_and_not_its_high_one() -> None:
+    rows = [_p(f"skz/f{i}", "failure", s) for i, s in enumerate((0.379, 0.38, 0.779, 0.78))]
+    rows += [_p("skz/g1", "good", 0.5), _p("skz/g2", "good", 0.9), _p("own/o", "good", 0.4, own=dict.fromkeys(
+        ("printer_model", "filament", "plate", "chamber_light"), "x"))]
+    lines = report.render(rows, None)
+    assert _find(lines, "one lab camera, score from 0.38 to under 0.78").endswith(
+        ": failure 2 of 4 (50.0%), good 1 of 2 (50.0%)"), lines
+    assert _find(lines, "own, score from 0.38 to under 0.78").endswith(": failure 0 of 0 (0.0%), good 1 of 1 (100.0%)")
+
+
 def test_our_frames_by_each_of_the_four_fields_and_the_four_views() -> None:
     own1 = {"printer_model": H2D, "filament": "PLA", "plate": "p1", "chamber_light": "on"}
     own2 = {"printer_model": "Other", "filament": "PETG", "plate": "p2", "chamber_light": "off"}

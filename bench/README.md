@@ -1,8 +1,8 @@
 # Bench: how often the detector catches a failed print, and cries wolf
 
-Anyone can repeat the measurement. It runs the code the server runs: `camera.detector.detect`, the one-use
-picture route, and the sum in `camera.failure_view.marked`. It measures single photos, not the trend over a print,
-and it has no photo of our own printers failing.
+Anyone can repeat the measurement. It runs the code the server runs, `camera.detector.detect` and the sum in
+`camera.failure_view.marked`, behind a picture route of its own that hands each picture out once, as the server's
+does. It measures single photos, not the trend over a print, and it has no photo of our own printers failing.
 
 ## Sources and licences
 
@@ -53,6 +53,7 @@ Run on 2027-01-02 against the detector image `ghcr.io/thespaghettidetective/obic
 | Javiai good photos called failing | 0 of 18 | 0 of 18 |
 | Good photos of our own two printers called failing | 0 of 120 | 0 of 120 |
 | SKZ failed prints caught in at least one photo | 35 of 41 (85.4%) | 30 of 41 (73.2%) |
+| SKZ prints with good photos, called failing in at least one of them | 1 of 48 (2.1%) | 1 of 48 (2.1%) |
 
 - The size of the tangle decides. At 0.38 it caught 67 of 181 failures (37.0%) where the tangle covers under 2% of
   the picture, 93 of 107 (86.9%) at 2 to 8%, and 17 of 20 (85.0%) over 8%.
@@ -62,5 +63,7 @@ Run on 2027-01-02 against the detector image `ghcr.io/thespaghettidetective/obic
 - Crops of the picture add catches and false calls. With the crops beside the full picture, SKZ goes to 213 of 308
   (69.2%) caught and 4 of 280 (1.4%) false. The server judges the full picture only.
 - Against an earlier run of the same detector, 7 SKZ failures changed side at 0.38.
+- Between the two limits, where the server also weighs the print's own average, sit 57 of 308 SKZ failures (18.5%)
+  and 5 of 48 Javiai failures (10.4%), and no good photo.
 - It says nothing about our own printers failing: no such photo was in the run.
 - No photo is labelled as showing tree supports, which can look like a tangle. A false call on them is not measured.

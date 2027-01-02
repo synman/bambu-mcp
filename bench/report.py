@@ -66,6 +66,9 @@ def render(rows: list[dict], changed) -> list[str]:
             continue
         tag = all_tag if name == "skz" else name
         out.append(f"{tag}: {both(group)}")
+        band = ((truth, *(rate(group, truth, t) for t in (LOW, HIGH))) for truth in ("failure", "good"))
+        out.append(f"{tag}, score from {LOW:.2f} to under {HIGH:.2f}: "
+                   + ", ".join(f"{truth} {fmt(low[0] - high[0], low[1])}" for truth, low, high in band))
         for truth in ("failure", "good", "other"):
             scores = [r["score"] for r in group if r["truth"] == truth]
             if scores:
@@ -83,12 +86,15 @@ def render(rows: list[dict], changed) -> list[str]:
                    f"{fmt(*rate(part, 'failure', LOW))}")
     if len(placed) < len(fails):
         out.append(f"{fail_tag}, left out of the thirds, no place in the run file: {len(fails) - len(placed)}")
-    by_print: dict[str, list[float]] = defaultdict(list)
-    for r in fails:
-        by_print[r["print_id"]].append(r["score"])
-    for t in (LOW, HIGH):
-        caught = sum(any(s >= t for s in scores) for scores in by_print.values())
-        out.append(f"{fail_tag}, prints caught in at least one photo at {t:.2f}: {fmt(caught, len(by_print))}")
+    goods = [r for r in skz if r["truth"] == "good"]
+    good_tag = f"skz good photos, {len({r['print_id'] for r in goods})} prints, one lab camera"
+    for tag, part, word in ((fail_tag, fails, "caught"), (good_tag, goods, "falsely called")):
+        by_print: dict[str, list[float]] = defaultdict(list)
+        for r in part:
+            by_print[r["print_id"]].append(r["score"])
+        for t in (LOW, HIGH):
+            n = sum(any(s >= t for s in scores) for scores in by_print.values())
+            out.append(f"{tag}, prints {word} in at least one photo at {t:.2f}: {fmt(n, len(by_print))}")
     for name in ("skz", "javiai", "own"):
         for truth in ("failure", "good"):
             part = [r for r in ok if r["set"] == name and r["truth"] == truth and "views" in r]
