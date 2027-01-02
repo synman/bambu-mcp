@@ -2765,7 +2765,8 @@ def _build_app():
         The watch's reading (state, reason, lift, the job) comes from the monitor; the picture is judged now and
         is never fed to the monitor. ``suspect`` is a look and not an alarm. ``frame_score`` is the detector's sum
         of confidences over the boxes on the bed, not a percent. A part hidden by the gantry or out of view is not
-        seen. The detector knows failure only, not surface quality. A base64 text is not a look at the picture.
+        seen. The detector knows only a tangle of loose filament: a part that came loose can still read clear. A base64 text
+        is not a look at the picture.
 
         Query parameters:
           printer     — printer name (required)

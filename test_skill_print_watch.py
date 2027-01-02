@@ -379,6 +379,30 @@ def test_the_stage_gate_is_the_activity_stage_set():
         frozenset(range(1, 59)) | frozenset(range(70, 78)) | frozenset(range(245, 248)))
 
 
+def test_both_pages_say_it_knows_only_a_tangle():
+    readme = (ROOT / "README.md").read_text()
+    for page, head in ((SKILL, "## Its limits"), (readme, "### What it cannot do")):
+        part = " ".join(page.split(head + "\n", 1)[1].split("\n## ")[0].split("\n### ")[0].split())
+        for phrase in ("a tangle of loose filament", "A part that came loose", "the state reads `clear`",
+                       "the printer's own detectors on"):
+            assert phrase in part, (head, phrase)
+    limits = " ".join(SKILL.split("## Its limits\n", 1)[1].split("\n## ")[0].split())
+    assert "never call a print failing from one picture" in limits
+
+
+def test_the_tool_the_route_and_the_chart_say_it_knows_only_a_tangle():
+    import api_server
+    from tools import camera, charts
+    tool = " ".join(camera.analyze_active_job.__doc__.split())
+    assert "knows only a tangle of loose filament. A part that came loose" in tool
+    assert "then the state reads ``clear``: look at the picture too" in tool
+    routes = " ".join(inspect.getsource(api_server).split())
+    assert "knows only a tangle of loose filament: a part that came loose can still read clear" in routes
+    assert "The detector knows a tangle, not its cause." in charts._DRIVER_CAPTION
+    for module in (camera, charts, api_server):
+        assert "knows failure" not in inspect.getsource(module), module.__name__
+
+
 def test_documented_errors_exist():
     from tools import camera, system
     src = inspect.getsource(camera) + inspect.getsource(system)

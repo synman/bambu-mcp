@@ -809,8 +809,9 @@ def analyze_active_job(name: str, categories: list | None = None) -> dict:
     ``on_bed``; a box off the bed is listed but is not in ``frame_score``.
 
     What is not seen. A part hidden by the gantry, or out of the camera's view, is not seen and is not
-    judged. The detector knows failure only: it does not judge surface quality, layer adhesion or
-    dimensions.
+    judged. The detector knows only a tangle of loose filament. A part that came loose, a layer shift, a clog or
+    printing in the air can give no box at all, and then the state reads ``clear``: look at the picture too. It
+    does not judge surface quality, layer adhesion or dimensions.
 
     Args:
         name: Printer name (as returned by ``get_configured_printers``).

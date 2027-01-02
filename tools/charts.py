@@ -311,7 +311,7 @@ _ARM_TEXT = {
     "SUREST BOX": "How sure the detector is of its best find",
     "LASTING": "How long it has gone on",
 }
-_DRIVER_CAPTION = "What pushes the reading toward failing. The detector knows failure, not its cause."
+_DRIVER_CAPTION = "What pushes the reading toward failing. The detector knows a tangle, not its cause."
 
 
 def _driver_arms(watch: dict | None, history: list) -> dict | None:
@@ -781,7 +781,7 @@ def open_charts(name: str) -> dict:
         Failure drivers: five arms from the watch's last judged picture (see ``_driver_arms``). With no
         shape, the panel says the state and the reason in words instead. A shape from an earlier job is
         captioned ``past: <job name>, <time>`` in the server's local time. Every shape carries the caption that
-        the detector knows failure, not its cause.
+        the detector knows a tangle, not its cause.
     """
     log.debug("open_charts: called for name=%s", name)
 

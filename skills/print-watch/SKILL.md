@@ -87,7 +87,11 @@ The long form, with every span and edge, is in [references/scoring.md](reference
 
 ## Its limits
 
-- It knows failure. It does not know the cause.
+- It knows one thing: a tangle of loose filament. A part that came loose, a layer shift, a clog or printing in the air
+  can give no box at all, and then the state reads `clear`. Keep the printer's own detectors on for those, and look.
+- It does not know the cause of a tangle.
+- Open infill can draw a weak box. On one good A1 print, 32 of 601 pictures scored over 0.38, never two in a row, and
+  the state stayed `clear`. So never call a print failing from one picture.
 - It does not judge surface quality, layer adhesion or dimensions.
 - No percent chance of success exists. Do not invent one.
 - A part hidden by the gantry, or out of the camera's view, is not seen.

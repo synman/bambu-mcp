@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 2.0.1** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 2.0.2** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
@@ -255,8 +255,10 @@ The alerts are `failure_suspected` (when the watch first reads `failing`), `fail
 
 ### What it cannot do
 
-- It knows no cause. A `failing` reading says the picture looks like a failure, not why.
-- It can miss a failure.
+- It knows only a tangle of loose filament. A part that came loose, a layer shift, a clog or printing in
+  the air can give no score at all, and then the state reads `clear`. Keep the printer's own detectors on.
+- It knows no cause. A `failing` reading says the picture looks like a tangle, not why.
+- It can miss a tangle, above all a small one: see `bench/README.md` for the counts.
 - On a printer with no lens fit, every box counts, because the server cannot tell which boxes are on the bed.
 - With no detector set, there is no failure watch at all.
 
