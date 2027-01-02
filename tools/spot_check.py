@@ -218,7 +218,11 @@ def _point(value, w: float, h: float) -> list[float] | None:
         return None
     if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in value):
         return None
-    x, y = float(value[0]), float(value[1])
+    try:
+        x, y = float(value[0]), float(value[1])
+    except OverflowError as exc:  # a whole number too large for a float
+        log.debug("spot check: a point is not a finite number: %s", type(exc).__name__)
+        return None
     if not (math.isfinite(x) and math.isfinite(y) and 0 <= x < w and 0 <= y < h):
         return None
     return [x, y]
