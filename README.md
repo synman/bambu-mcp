@@ -188,7 +188,7 @@ bambu-mcp/
 ├── make.py              ← Cross-platform venv installer
 ├── camera/              ← camera relay, stream page, RTSPS and TCP-TLS clients, job monitor and analyzer
 ├── bench/               ← Measures the failure detector on public photos of failed prints
-├── calibration/         ← Calibration scripts
+├── calibration/         ← Calibration scripts. `bed_fit.py` checks the lens fit on your pictures, and refits it
 ├── photo/               ← Calibration photo standard, tile and tower scoring, report pages
 ├── skills/              ← One folder per served skill, each with a SKILL.md
 ├── tools/               ← Tool modules, plus _registry.py (registration and annotations)
