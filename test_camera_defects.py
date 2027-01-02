@@ -1,12 +1,9 @@
 """Regression tests for the camera and charts defects in bambu-mcp.
 
 Stage gate. The background monitor read ``getattr(state, "stage", 255)``, an attribute BambuState
-does not have, so the stage was always 255 and the gate that holds camera analysis back during
-heating, leveling, filament changes and pauses never held anything back. The stage lives on the job
-record, ``ActiveJobInfo.stage_id`` (bpm copies the printer's ``stg_cur`` into it). The analyzer read
-two different context keys, ``stage_id`` in one place and ``stage`` (which nothing supplies) in
-another. The monitor also carried its own stage-name table numbered differently from bpm's
-``parseStage``, and its gated-result builder called a function that does not exist.
+does not have, so the stage was always 255 and the gate that holds camera work back during heating,
+leveling, filament changes and pauses never held anything back. The stage lives on the job record,
+``ActiveJobInfo.stage_id`` (bpm copies the printer's ``stg_cur`` into it), and the watch reads that.
 
 Same defect class, fixed here: a name that does not exist read through ``getattr(x, name, default)``
 or an ``import`` inside a ``try`` that swallows the failure. ``from bambu_printer_manager import
@@ -14,11 +11,7 @@ getPrinterSeriesByModel`` (the package is ``bpm``) left ``printer_series`` at "U
 printer, and ``nozzle_flow_type`` read ``flow_type`` where the nozzle record calls it ``flow``. The
 charts AMS panel imported ``get_spool_info`` from ``tools.filament``; it lives in ``tools.state``.
 
-analyze_active_job left ``_factors`` unassigned when the failure-probability computation raised and
-then read it, so the tool raised UnboundLocalError. open_job_state read ``score`` from a cached
-result that stores ``anomaly_score``.
-
-The tests drive the real monitor, analyzer, tools and charts with real bpm objects (BambuState,
+The tests drive the real monitor, tools and charts with real bpm objects (BambuState,
 ActiveJobInfo, BambuSpool, NozzleCharacteristics). Only the camera frame source, session_manager and
 the OS viewer launch are stubbed. Nothing here touches a printer, the network or the daemon.
 
@@ -32,10 +25,9 @@ URLs without escaping, so a name containing "&", "#", "+" or a space reached the
 altered, and view_stream never checked the resolution. The HUD tests run the real served script under
 node against a stub DOM (skipped with a printed SKIP line when node is not installed).
 
-Active HMS and job reset (second pass). The camera status and the job monitor's context send only the
-active HMS faults, by the one rule tools.state._active_hms applies (the first device_hms, beside a
-device_error). A gated result computed for a job that a reset has since replaced is dropped, and nothing
-is cached or saved for it.
+Active HMS and job reset (second pass). The camera status sends only the active HMS faults, by the one
+rule tools.state._active_hms applies (the first device_hms, beside a device_error). A picture judged for
+a job that a reset has since replaced is dropped.
 
 Run directly (no pytest needed):  .venv/bin/python3 test_camera_defects.py
 """
@@ -67,9 +59,11 @@ from PIL import Image  # noqa: E402
 import session_manager as sm_mod  # noqa: E402
 from bpm.bambuproject import ActiveJobInfo  # noqa: E402
 from bpm.bambuspool import BambuSpool  # noqa: E402
-from bpm.bambustate import BambuState, NozzleCharacteristics  # noqa: E402
-from bpm.bambutools import NozzleFlowType, PrinterModel, parseStage  # noqa: E402
-from camera import job_analyzer, job_monitor, mjpeg_server  # noqa: E402
+from bpm.bambustate import BambuState  # noqa: E402
+from bpm.bambutools import PrinterModel, parseStage  # noqa: E402
+import api_server  # noqa: E402
+import public_url  # noqa: E402
+from camera import detector, failure_view, job_monitor, mjpeg_server, protocol  # noqa: E402
 from tools import camera as camera_tool  # noqa: E402
 from tools import charts as charts_tool  # noqa: E402
 from tools import notifications as notifications_tool  # noqa: E402
@@ -149,13 +143,30 @@ def _env(state, job, printer=None, jpeg=None):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def _tick(stage_id, gcode_state="RUNNING", jpeg=None, name="camdef-tick"):
-    """One monitor loop tick against a printer whose job is at ``stage_id``."""
+@contextlib.contextmanager
+def _watch_env(state, job, printer=None, jpeg=None):
+    """_env with the detector, the protocol and the REST port answering, so one failure-watch tick can judge.
+    Yields the list of frame captures, as _env does."""
+    saved = (detector.configured, detector.detect, protocol.get_protocol, api_server.get_port, public_url.base)
+    detector.configured = lambda: True
+    detector.detect = lambda frame, base: []
+    protocol.get_protocol = lambda printer: "tcp_tls"
+    api_server.get_port = lambda: 8080
+    public_url.base = lambda port: "http://127.0.0.1:8080"
+    try:
+        with _env(state, job, printer=printer, jpeg=jpeg) as captures:
+            yield captures
+    finally:
+        detector.configured, detector.detect, protocol.get_protocol, api_server.get_port, public_url.base = saved
+
+
+def _watch_tick(stage_id, gcode_state="RUNNING", jpeg=None, name="camdef-tick"):
+    """One failure-watch tick against a named job at ``stage_id``. Returns the watch's view and the frames captured."""
     state = BambuState(gcode_state=gcode_state)
-    with _env(state, _job(stage_id), jpeg=jpeg) as captures:
+    with _watch_env(state, _job(stage_id, subtask_name="camdef-job"), jpeg=jpeg or _jpeg()) as captures:
         mon = job_monitor._PrinterMonitor(name)
-        mon._tick()
-        return mon.get_latest_result(), len(captures)
+        mon._watch_tick()
+        return mon.watch_view(), len(captures)
 
 
 # --------------------------------------------------------------------------- defect 2: stage gate
@@ -168,150 +179,78 @@ def _bpm_gated_codes():
 def test_gate_holds_back_camera_work_in_every_named_activity_stage():
     # One tick per stage code bpm names as an activity (bed leveling, preheat, filament change, pause,
     # calibration, ...). The expected set is read from bpm's own table, so a code bpm adds later fails
-    # here instead of being silently analyzed or silently gated.
+    # here instead of being silently judged or silently gated.
     gated = _bpm_gated_codes()
     assert len(gated) >= 60, len(gated)
     failures = []
     for code in gated:
-        result, captures = _tick(code)
-        ok = (captures == 0 and result is not None and result["stage_gated"] is True
-              and result["stage"] == code and result["stage_name"] == parseStage(code))
-        if not ok:
-            failures.append((code, captures, result and (result["stage"], result["stage_gated"])))
+        view, captures = _watch_tick(code)
+        if not (captures == 0 and view["reason"] == "stage" and view["stage"] == parseStage(code)):
+            failures.append((code, captures, view["reason"]))
     assert not failures, f"{len(failures)} of {len(gated)} stages not gated, e.g. {failures[:3]}"
 
 
 def test_normal_print_is_not_gated():
     # The control for the gate: quiet codes and codes bpm does not name must still reach the camera.
-    # Without this a gate keyed on the wrong value would hold analysis back for the whole print.
+    # Without this a gate keyed on the wrong value would hold the watch back for the whole print.
     for code in QUIET + (59, 60, 150, 200):
-        result, captures = _tick(code)
+        view, captures = _watch_tick(code)
         assert captures > 0, f"stage {code}: camera work was held back"
-        assert result is None, f"stage {code}: stored a gated result {result}"
+        assert view["reason"] != "stage", f"stage {code}: gated {view}"
 
 
-def test_gate_does_not_consume_the_analysis_interval():
-    # Leveling for 30 s, then the print starts: the first real analysis must run on the next tick,
-    # not up to ANALYZE_INTERVAL later because the gated result reset the timer. The result, not
-    # the frame capture, is the evidence: the 10 s pre-check also captures a frame.
+def test_a_stage_does_not_hold_back_the_first_picture_after_it():
+    # Leveling for 30 s, then the print starts: the first picture after the stage is judged on that tick,
+    # not a tick later.
     state = BambuState(gcode_state="RUNNING")
-    job = _job(1)
-    with _env(state, job, jpeg=_jpeg(top=60)):
+    job = _job(1, subtask_name="camdef-job")
+    with _watch_env(state, job, jpeg=_jpeg()) as captures:
         mon = job_monitor._PrinterMonitor("camdef-resume")
-        mon._tick()
-        first = mon.get_latest_result()
-        assert first is not None and first["stage_gated"] is True, f"no gated result stored: {first}"
+        mon._watch_tick()
+        assert mon.watch_view()["reason"] == "stage" and not captures, mon.watch_view()
         job.stage_id, job.stage_name = 0, parseStage(0)
-        mon._tick()
-        r = mon.get_latest_result()
-        job_analyzer._references.pop("camdef-resume", None)
-    assert r is not None and r["stage_gated"] is False and "job_state_composite_png" in r, \
-        f"first tick after the prep stage ran no analysis: {r}"
+        mon._watch_tick()
+        assert mon.watch_view()["judged"] == 1, mon.watch_view()
+
+
+def test_gated_picture_reports_the_activity_stage():
+    for code in (1, 5, 7, 16, 22):
+        view, _ = _watch_tick(code)
+        assert (view["reason"], view["stage"]) == ("stage", parseStage(code)), view
 
 
 def test_a_new_job_starts_from_clean_state():
-    # on_update read a nonexistent self._fp_history before it cleared the cached result, so the
-    # previous job's result, persisted copy and health records were never cleared at job start (a
-    # broad except hid the AttributeError), and the gated timer was never reset either.
+    # The watch's per-job state (the judged count, the run history and the frame score) starts over at a
+    # job start, and the last judged picture is kept only as the previous job's, marked past.
     state = BambuState(gcode_state="RUNNING")
-    with _env(state, _job(1)):
-        name = "camdef-newjob"
-        mon = job_monitor._PrinterMonitor(name)
-        mon._tick()                                            # leaves a gated result and a fresh gated timer
-        assert mon.get_latest_result() is not None, "no gated result stored"
-        mon._confidence_window.append("warning")
-        mon._health_history.append({"ts": 1.0, "success_pct": 0.5})
-        job_monitor._save_result(name, {"verdict": "warning", "stage_gated": False})
-        assert job_monitor._persist_path(name).exists()
+    with _watch_env(state, _job(0, subtask_name="camdef-job"), jpeg=_jpeg()):
+        mon = job_monitor._PrinterMonitor("camdef-newjob")
+        mon._watch_tick()
+        assert mon.watch_view()["judged"] == 1 and mon.watch_history(), "no picture judged"
         mon._last_gcode_state = "FINISH"
-        mon.on_update()                                        # FINISH -> RUNNING
-        assert mon.get_latest_result() is None, "previous job's result survived the job start"
-        assert not _old_result_on_disk(name), "persisted result survived the job start"
-        assert not mon._confidence_window and not mon.get_health_history()
-        mon._tick()
-        r = mon.get_latest_result()
-        assert r is not None and r["stage_gated"] is True, "gated timer was not reset at job start"
-
-
-def test_analysis_result_reports_stage_255_while_printing():
-    # The HUD (camera/mjpeg_server.py) shows STANDBY for any result whose stage is not 255, and
-    # api_server.py's no-result fallback uses 255 too. bpm reports a print in progress as 0 (or -1,
-    # 100), so the monitor must not pass the raw code through into a result it stores as "printing".
-    state = BambuState(gcode_state="RUNNING")
-    for stage_id in QUIET:
-        with _env(state, _job(stage_id), jpeg=_jpeg()):
-            mon = job_monitor._PrinterMonitor("camdef-stage")
-            mon._tick()
-            r = mon.get_latest_result()
-            ctx = job_monitor._build_context("camdef-stage", state)
-            job_analyzer._references.pop("camdef-stage", None)
-        assert r is not None and r["stage_gated"] is False, r
-        assert (r["stage"], r["stage_name"]) == (255, "printing"), (stage_id, r["stage"], r["stage_name"])
-        assert ctx["stage_id"] == stage_id, ctx["stage_id"]  # the analysis context keeps the raw code
-
-
-def test_gated_result_reports_the_activity_stage():
-    for code in (1, 5, 7, 16, 22):
-        result, _ = _tick(code)
-        assert result is not None, f"stage {code}: no gated result stored"
-        assert (result["stage"], result["stage_name"]) == (code, parseStage(code)), result
-
-
-def test_gated_result_scores_confidence_from_the_real_context():
-    # _store_gated_result built its context with a function that does not exist; the NameError was
-    # swallowed and confidence was computed from an empty context.
-    state = BambuState(gcode_state="RUNNING")
-    job = _job(1, print_percentage=60)
-    with _env(state, job):
-        mon = job_monitor._PrinterMonitor("camdef-conf")
-        mon._tick()
-        r = mon.get_latest_result()
-        ctx = job_monitor._build_context("camdef-conf", state)
-    assert r is not None and r["stage_gated"] is True, f"no gated result stored: {r}"
-    expected = job_analyzer.compute_decision_confidence(0, True, ctx)
-    assert ctx["progress_pct"] == 60
-    assert r["decision_confidence"] == expected, (r["decision_confidence"], expected)
+        mon.on_update()  # FINISH -> RUNNING
+        view = mon.watch_view()
+        assert view["judged"] == 0 and view["frame_score"] is None, view
+        assert view["last"]["past"] is True, view
+        assert mon.watch_history() == [], "previous job's history survived the job start"
 
 
 def test_yolo_is_gone_and_nothing_needs_onnxruntime():
     """The YOLO layer never ran: its model URL returned 404, so yolo_available was always False.
     It is removed together with the onnxruntime dependency it alone needed."""
-    import dataclasses
     import importlib.util
 
     here = Path(__file__).resolve().parent
     assert importlib.util.find_spec("camera.yolo_detector") is None
-    fields = {f.name for f in dataclasses.fields(job_analyzer.JobStateReport)}
-    assert not {n for n in fields if "yolo" in n}, fields
-    assert "yolo" not in (here / "camera" / "job_analyzer.py").read_text().lower()
+    assert "yolo" not in (here / "camera" / "job_monitor.py").read_text().lower()
     assert "onnxruntime" not in (here / "pyproject.toml").read_text().lower()
 
 
-def test_analyzer_gate_reads_stage_id():
-    # analyze() read printer_context["stage"], which no caller supplies, so stage_gated depended on
-    # gcode_state alone.
-    frame = _jpeg()
-    base = {"gcode_state": "RUNNING", "progress_pct": 50}
-    with _env(BambuState(), None):
-        for code in _bpm_gated_codes():
-            assert job_analyzer.analyze(frame, dict(base, stage_id=code)).stage_gated is True, code
-        for code in QUIET:
-            assert job_analyzer.analyze(frame, dict(base, stage_id=code)).stage_gated is False, code
-        assert job_analyzer.analyze(frame, dict(base, stage_id=0, gcode_state="IDLE")).stage_gated is True
-
-
-def test_diff_suppression_stages_are_the_stages_they_are_documented_as():
-    # The set was numbered one off from bpm's table for homing and nozzle cleaning (14 and 15).
-    assert {parseStage(c) for c in job_analyzer._DIFF_SUPPRESS_STAGES} == {
-        "Auto bed leveling", "Changing filament", "Heating hotend", "Homing toolhead",
-        "Cleaning nozzle tip", "Calibrating flow", "Filament unloading", "Filament loading",
-        "Absolute accuracy pre-check"}
-
-    def diff_weight(code):
-        return job_analyzer._spaghetti_weights({"stage_id": code, "progress_pct": 50})[0]["diff"]
-
-    assert diff_weight(13) == 0.0 and diff_weight(14) == 0.0
-    assert diff_weight(15) > 0.0 and diff_weight(0) > 0.0 and diff_weight(255) > 0.0
+def test_is_stage_gated_answers_every_code_from_minus_1_to_260_as_before():
+    activity = set(range(1, 59)) | set(range(70, 78)) | set(range(245, 248))
+    got = {c for c in range(-1, 261) if failure_view.is_stage_gated(c)}
+    assert got == activity, sorted(got ^ activity)
+    assert failure_view.is_stage_gated(None) is False and failure_view.is_stage_gated("x") is False
 
 
 # --------------------------------------------------------------------------- defect 4: bad lookups
@@ -412,20 +351,6 @@ def test_ams_panel_with_only_empty_slots_shows_the_placeholder():
 
 
 # ------------------------------------------ same class: a wrong name read through a silent default
-
-def test_the_monitor_context_carries_series_flow_and_stage_from_the_real_objects():
-    # Turned from the both-builders test: the report tool no longer builds an analysis context.
-    nozzle = NozzleCharacteristics(diameter_mm=0.4, flow=NozzleFlowType.TPU_HIGH_FLOW)
-    state = BambuState(gcode_state="RUNNING", active_nozzle=nozzle)
-    job = _job(0, print_percentage=10)
-    with _env(state, job):
-        from_monitor = job_monitor._build_context("camdef-ctx", state)
-    for ctx in (from_monitor,):
-        assert ctx["printer_series"] == "H2", ctx["printer_series"]
-        assert ctx["nozzle_flow_type"] == "TPU_HIGH_FLOW", ctx["nozzle_flow_type"]
-        assert ctx["stage_id"] == 0, ctx["stage_id"]
-        assert ctx["nozzle_diameter_mm"] == 0.4
-
 
 # --------------------------------------------------------------------------- defect 7: null score
 
@@ -1169,41 +1094,6 @@ def test_job_monitor_defines_its_idle_states_once():
     assert len(defs) == 1, f"_IDLE_STATES is defined {len(defs)} times, at lines {defs}"
 
 
-def _seed_job(mon, name):
-    """Leave the monitor and the analyzer holding a previous job's per-job state."""
-    mon._last_analyze_time = mon._last_gated_time = 12345.0
-    mon._confidence_window.append("warning")
-    mon._health_history.append({"ts": 1.0, "success_pct": 0.5})
-    with mon._lock:
-        mon._latest_result = {"verdict": "warning", "stage_gated": False}
-    job_monitor._save_result(name, mon._latest_result)
-    job_analyzer.store_reference(name, _jpeg())
-
-
-def _old_result_on_disk(name):
-    """The old engine's persisted result. The job start empties it, so the health file may stay with the
-    failure watch's part alone; only a verdict there is a survivor."""
-    path = job_monitor._persist_path(name)
-    return path.exists() and "verdict" in json.loads(path.read_text())
-
-
-def _survivors(mon, name):
-    """What of the previous job's monitor state is still there (the reference frame is reported apart)."""
-    left = []
-    if mon.get_latest_result() is not None:
-        left.append("cached result")
-    if _old_result_on_disk(name):
-        left.append("persisted result")
-    if mon._confidence_window:
-        left.append("confidence window")
-    if mon.get_health_history():
-        left.append("health history")
-    if mon._last_analyze_time or mon._last_gated_time:
-        left.append("timers")
-    return left
-
-
-_SEEDED = ["cached result", "persisted result", "confidence window", "health history", "timers"]
 _JOB_STARTS = [(prev, new) for prev in (None, "IDLE", "FINISH", "FAILED", "SLICING", "INIT", "", "PREPARE")
                for new in ("RUNNING", "PAUSE")]
 _NOT_JOB_STARTS = [("PAUSE", "RUNNING"), ("RUNNING", "PAUSE"), ("RUNNING", "FINISH"), ("RUNNING", "FAILED"),
@@ -1211,302 +1101,41 @@ _NOT_JOB_STARTS = [("PAUSE", "RUNNING"), ("RUNNING", "PAUSE"), ("RUNNING", "FINI
                    ("FINISH", "IDLE")]
 
 
-def _transition(prev, new, name="camdef-trans"):
-    """Seed a monitor with a finished job's state, then deliver gcode_state prev -> new. Returns the
-    monitor state that survived and whether the analyzer still holds the printer's reference frame."""
-    with _env(BambuState(gcode_state=new), _job(0)):
+def _watch_after(prev, new, name="camdef-trans"):
+    """Judge one picture, then deliver gcode_state prev -> new. Returns what of the watch's job is left:
+    the judged count, the history rows and the frame score."""
+    state = BambuState(gcode_state="RUNNING")
+    with _watch_env(state, _job(0, subtask_name="camdef-job"), jpeg=_jpeg()):
         mon = job_monitor._PrinterMonitor(name)
-        try:
-            _seed_job(mon, name)
-            mon._last_gcode_state = prev
-            mon.on_update()
-            return _survivors(mon, name), job_analyzer.get_reference(name)[0] is not None
-        finally:
-            job_analyzer._references.pop(name, None)
+        mon._watch_tick()
+        mon._last_gcode_state = prev
+        state.gcode_state = new
+        mon.on_update()
+        view = mon.watch_view()
+        return view["judged"], len(mon.watch_history()), view["frame_score"]
 
 
-def test_a_job_start_from_any_state_a_job_can_start_from_resets_the_per_job_state():
+def test_a_job_start_from_any_state_a_job_can_start_from_starts_the_watch_over():
     # bpm's gcode_state is a plain string ("IDLE", "PREPARE", "RUNNING", "PAUSE", "FINISH", "FAILED",
     # "SLICING", "INIT"; there is no GcodeState enum). A print normally goes PREPARE -> RUNNING, and
     # the reset never fired for that transition.
-    failures = [(prev, new, left) for prev, new in _JOB_STARTS
-                for left in [_transition(prev, new)[0]] if left]
-    assert not failures, f"{len(failures)} job starts left the previous job's state behind, e.g. {failures[:3]}"
+    failures = [(prev, new) for prev, new in _JOB_STARTS if _watch_after(prev, new) != (0, 0, None)]
+    assert not failures, f"{len(failures)} job starts left the previous job's watch state, e.g. {failures[:3]}"
 
 
-def test_a_job_start_drops_the_previous_jobs_reference_frame():
-    # The reference lives in the analyzer with a 10 minute TTL and on_update never cleared it.
-    failures = [(prev, new) for prev, new in _JOB_STARTS if _transition(prev, new)[1]]
-    assert not failures, f"{len(failures)} job starts kept the previous job's reference frame, e.g. {failures[:3]}"
-
-
-def test_pause_and_resume_within_a_job_do_not_reset_the_per_job_state():
-    # The controls for the two resets above: every transition inside a job, or into a state that is
-    # not a start, leaves the monitor state and the reference frame in place.
-    failures = []
-    for prev, new in _NOT_JOB_STARTS:
-        left, ref = _transition(prev, new)
-        if left != _SEEDED or not ref:
-            failures.append((prev, new, sorted(set(_SEEDED) - set(left)), "reference kept" if ref else "reference dropped"))
-    assert not failures, f"transitions that must not reset cleared state: {failures}"
-
-
-def test_a_new_job_does_not_diff_against_the_previous_jobs_reference_frame():
-    # Job 1's frame is still inside the 10 minute TTL when job 2 starts. The first analysis of job 2
-    # must take its own frame as the reference, not compare with job 1's.
-    name = "camdef-ref"
-    old, new = _jpeg(top=255), _jpeg(top=200)
-    assert old != new
-    with _env(BambuState(gcode_state="RUNNING"), _job(0), jpeg=new):
-        mon = job_monitor._PrinterMonitor(name)
-        try:
-            job_analyzer.store_reference(name, old)
-            mon._last_gcode_state = "PREPARE"
-            mon.on_update()
-            mon._tick()
-            ref, _age = job_analyzer.get_reference(name)
-            result = mon.get_latest_result()
-        finally:
-            job_analyzer._references.pop(name, None)
-    assert result is not None and result["stage_gated"] is False, result
-    assert ref == new, "the new job diffed against the previous job's reference frame"
-
-
-# --------------------------------------------------------------------------- analyze_active_job: monitor cache
-
-def test_analyze_active_job_never_calls_the_monitor_cache():
-    calls = []
-    with _env(BambuState(gcode_state="RUNNING"), _job(0), jpeg=_jpeg()):
-        with mock.patch.object(job_monitor, "get_latest_result", lambda n: calls.append(n) or {"verdict": "x"}):
-            r = camera_tool.analyze_active_job("camdef-nomon")
-        job_analyzer._references.pop("camdef-nomon", None)
-    assert "error" not in r, r
-    assert not calls, f"get_latest_result was called {len(calls)} time(s): {calls}"
-
-
-# --------------------------------------------------------------------------- job monitor: reset vs in-flight analysis
-
-def _run_analysis_across_a_job_start(name, block, reset):
-    """Start an analysis of the previous job on a thread, hold it inside its slow step (``block`` is
-    "capture", "analyze", "verdict" or "trend": the four points in _run_analyze where the monitor's
-    lock is not held and time passes; "verdict" is after the confidence sample is stored, "trend" after
-    the health record is), optionally deliver the next job's start (FINISH -> RUNNING) while it is
-    held, release it and let it finish. Returns what of the analysis is left in the monitor, on disk
-    and in the analyzer afterwards (measured before the temp environment goes away), the exceptions the
-    analysis thread raised, and whether the reference frame the analyzer holds is the previous job's."""
-    old, new = _jpeg(top=255), _jpeg(top=120)
-    assert old != new
-    state = BambuState(gcode_state="RUNNING")
-    entered, gate, seen = threading.Event(), threading.Event(), []
-
-    def held_capture(_name):
-        entered.set()
-        assert gate.wait(30), "the test never released the capture"
-        return old
-
-    def held(real):
-        def call(*a, **k):
-            # The monitor also asks for the verdict before the analysis, with its lock held and no sample in the
-            # window. Holding that call would keep the reset out until this wait gave up.
-            if block == "verdict" and not mon._confidence_window:
-                return real(*a, **k)
-            entered.set()
-            if not gate.wait(30):         # the monitor catches what the analysis raises, so say it here too
-                seen.append(AssertionError("the test never released the analysis"))
-            return real(*a, **k)
-        return call
-
-    with _env(state, _job(0), jpeg=old):
-        if block == "capture":
-            job_monitor._capture_one_frame = held_capture       # _env puts the original back
-        mon = job_monitor._PrinterMonitor(name)
-        mon._last_gcode_state = "RUNNING"
-        job_analyzer.store_reference(name, old)                  # the previous job's reference frame
-
-        def body():
-            try:
-                mon._run_analyze(state)
-            except BaseException as exc:                         # noqa: BLE001 - reported to the caller
-                seen.append(exc)
-
-        holds = {"analyze": (job_analyzer, "analyze"),
-                 "verdict": (job_monitor, "_stable_verdict"),
-                 "trend": (job_monitor, "_fp_trend")}
-        with contextlib.ExitStack() as stack:
-            if block in holds:
-                target, attr = holds[block]
-                stack.enter_context(mock.patch.object(target, attr, held(getattr(target, attr))))
-            th = threading.Thread(target=body, name="camdef-race")
-            th.start()
-            try:
-                assert entered.wait(30), "the analysis never reached its slow step"
-                if reset:
-                    mon._last_gcode_state = "FINISH"
-                    state.gcode_state = "RUNNING"
-                    mon.on_update()                              # the next job starts: the reset runs
-                    assert _survivors(mon, name) == [], _survivors(mon, name)
-                    assert job_analyzer.get_reference(name)[0] is None, "the reset left the reference"
-            finally:
-                gate.set()
-                th.join(60)
-        assert not th.is_alive(), "the analysis thread did not finish"
-        left = [x for x in _survivors(mon, name) if x != "timers"]
-        ref = job_analyzer.get_reference(name)[0]
-        if ref is not None:
-            left.append("reference frame" + (" (the previous job's)" if ref == old else ""))
-        job_analyzer._references.pop(name, None)
-        return left, seen, {"result": mon.get_latest_result(), "history": len(mon.get_health_history()),
-                            "window": len(mon._confidence_window), "ref_kept": ref == old}
-
-
-def test_an_analysis_with_no_job_start_still_stores_everything():
-    # The control for the two race tests below: with no reset in between, the same analysis stores its
-    # result, persisted copy, health record, confidence sample and reference, so the guard is not what
-    # makes them pass.
-    for block in ("capture", "analyze", "verdict", "trend"):
-        left, seen, kept = _run_analysis_across_a_job_start(f"camdef-race-control-{block}", block, reset=False)
-        assert not seen, seen
-        assert kept["result"] is not None and kept["result"]["stage_gated"] is False, (block, kept)
-        assert kept["history"] == 1 and kept["window"] == 1 and kept["ref_kept"], (block, kept)
-        assert "persisted result" in left and "cached result" in left, (block, left)
-
-
-def test_a_job_start_during_the_previous_jobs_capture_leaves_nothing_of_the_old_job():
-    left, seen, _kept = _run_analysis_across_a_job_start("camdef-race-capture", "capture", reset=True)
-    assert not seen, seen
-    assert not left, f"the previous job's analysis wrote into the new job: {left}"
-
-
-def test_a_job_start_during_the_previous_jobs_analysis_leaves_nothing_of_the_old_job():
-    left, seen, _kept = _run_analysis_across_a_job_start("camdef-race-analyze", "analyze", reset=True)
-    assert not seen, seen
-    assert not left, f"the previous job's analysis wrote into the new job: {left}"
-
-
-def test_a_job_start_after_the_confidence_sample_is_stored_leaves_nothing_of_the_old_job():
-    # The confidence sample is already in the window at this point; the health record is not yet.
-    left, seen, _kept = _run_analysis_across_a_job_start("camdef-race-verdict", "verdict", reset=True)
-    assert not seen, seen
-    assert not left, f"the previous job's analysis wrote into the new job: {left}"
-
-
-def test_a_job_start_just_before_the_result_is_stored_leaves_nothing_of_the_old_job():
-    # The window sample and the health record are in; only the cached and persisted result are still to come.
-    left, seen, _kept = _run_analysis_across_a_job_start("camdef-race-trend", "trend", reset=True)
-    assert not seen, seen
-    assert not left, f"the previous job's analysis wrote into the new job: {left}"
-
-
-def test_the_persisted_copy_cannot_land_after_the_reset_deleted_it():
-    # The reset deletes the persisted file under the monitor's lock, so the analysis must write that
-    # file under the same lock. Deliver the next job's start from inside the write: with the write
-    # inside the lock the reset waits and runs after it (nothing survives); with the write outside the
-    # lock the reset runs first and the stale file lands after it.
-    name = "camdef-race-persist"
-    state = BambuState(gcode_state="RUNNING")
-    real_save = job_monitor._save_result
-    resets = []
-
-    with _env(state, _job(0), jpeg=_jpeg()):
-        mon = job_monitor._PrinterMonitor(name)
-        mon._last_gcode_state = "RUNNING"
-        reset_done = threading.Event()
-
-        def reset():
-            mon._last_gcode_state = "FINISH"
-            mon.on_update()
-            reset_done.set()
-
-        def save_during_a_job_start(n, result):
-            th = threading.Thread(target=reset, name="camdef-reset")
-            resets.append(th)
-            th.start()
-            reset_done.wait(1.0)          # cannot complete while the analysis holds the lock; then it times out
-            real_save(n, result)
-
-        try:
-            with mock.patch.object(job_monitor, "_save_result", save_during_a_job_start):
-                mon._run_analyze(state)
-            for th in resets:
-                th.join(30)
-            assert reset_done.is_set(), "the job start never completed"
-            left = [x for x in _survivors(mon, name) if x != "timers"]
-        finally:
-            job_analyzer._references.pop(name, None)
-    assert not left, f"a stale persisted result landed after the job-start reset: {left}"
-
-
-def test_the_next_jobs_own_analysis_after_a_race_is_stored_normally():
-    # After the reset swallowed the stale analysis, the next tick (the new job's) must work: it takes its
-    # own frame as the reference and stores its own result.
-    name = "camdef-race-next"
-    new = _jpeg(top=120)
-    state = BambuState(gcode_state="RUNNING")
-    with _env(state, _job(0), jpeg=new):
-        mon = job_monitor._PrinterMonitor(name)
-        try:
-            mon._last_gcode_state = "FINISH"
-            mon.on_update()
-            mon._tick()
-            assert mon.get_latest_result() is not None, "the new job's analysis was discarded"
-            assert job_analyzer.get_reference(name)[0] == new
-            assert len(mon.get_health_history()) == 1
-        finally:
-            job_analyzer._references.pop(name, None)
-
-
-def test_the_picture_colours_match_the_per_pixel_formula_and_stay_fast():
-    """The colour maps work on whole pictures. Each pixel must equal the scalar formula written out here."""
-    import io
-    import time
-
-    import numpy as np
-    from PIL import Image
-
-    from camera import job_analyzer as ja
-
-    def lerp(a, b, t):
-        return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
-
-    def bright(v):
-        return lerp(ja.C_DIM, ja.C_HOT, v * 2) if v < 0.5 else lerp(ja.C_HOT, ja.C_CRIT, (v - 0.5) * 2)
-
-    def diff(v):
-        return lerp(ja.C_DIM, ja.C_INFO if v < 0 else ja.C_CRIT, min(1.0, abs(v)))
-
-    for v in (0.0, 0.2, 0.4999, 0.5, 0.77, 1.0):
-        assert tuple(ja._brightness_ramp(np.array([v]))[0]) == bright(v), v
-    for v in (-3.0, -1.0, -0.3, 0.0, 0.3, 1.0, 3.0):
-        assert tuple(ja._diff_ramp(np.array([v]))[0]) == diff(v), v
-
-    rng = np.random.default_rng(0)
-    now, ref = (rng.integers(0, 256, (120, 200, 3), dtype=np.uint8) for _ in range(2))
-    now[:40], ref[:40] = 250, 3    # a large rise, a large fall and no change
-    now[40:60], ref[40:60] = 3, 250
-    ref[60:70] = now[60:70]
-    delta = now.astype(np.int16) - ref.astype(np.int16)
-    mag, sign = np.abs(delta).mean(axis=2).astype(np.float32) / 255.0, delta.mean(axis=2)
-    want = np.zeros((120, 200, 3), np.uint8)
-    for y in range(120):
-        for x in range(200):
-            m, d = float(mag[y, x]), float(sign[y, x]) / 255.0
-            want[y, x] = [min(255, max(0, int(c * m * 3.0 + (1 - m * 3.0) * ja.C_DIM[i]))) for i, c in enumerate(diff(d * m * 3.0))]
-    got = np.array(Image.open(io.BytesIO(ja._build_diff_png(now, ref, 200, 120, 200, 120, None))))
-    assert (got[30:] == want[30:]).all(), "the change map moved"   # the text sits in the top rows
-
-    big, moved = (rng.integers(0, 256, (1080, 1680, 3), dtype=np.uint8) for _ in range(2))
-    start = time.process_time()
-    ja._build_diff_png(big, moved, 1680, 1080, 320, 180, None)
-    ja._build_heat_png(big, 1680, 1080, 320, 180, 0.1, "clean", 0.1)
-    assert time.process_time() - start < 3, "a picture is coloured one pixel at a time again"
+def test_pause_and_resume_within_a_job_do_not_reset_the_watch():
+    # The control for the reset above: a transition inside a job, or into a state that is not a start,
+    # leaves the picture judged and its history row in place.
+    failures = [(prev, new) for prev, new in _NOT_JOB_STARTS if _watch_after(prev, new)[:2] != (1, 1)]
+    assert not failures, f"transitions that must not reset the watch: {failures}"
 
 
 # --------------------------------------------------------------------------- layer stall count
 
 def _stall_monitor(name, gcode_state="RUNNING", layer=3):
     state = BambuState(gcode_state=gcode_state)
-    job = _job(0, current_layer=layer)
-    return state, job, job_monitor._PrinterMonitor(name)
+    job = _job(0, current_layer=layer, subtask_name="camdef-job")
+    return state, job, job_monitor._PrinterMonitor(name)  # the job is named, so a tick can judge
 
 
 def test_stall_count_is_unknown_before_any_telemetry_and_once_telemetry_is_old():
@@ -1551,35 +1180,16 @@ def test_stall_count_is_zero_when_not_running_and_restarts_on_resume():
         assert mon.layer_stall_minutes() == 0.0, "a long pause must not read as a stall on resume"
 
 
-def test_a_full_analysis_stores_the_stall_count_and_the_telemetry_age():
-    """The full path, run and read back: not the stage-gated one and not a look at the source text."""
-    name = "camdef-stall-full"
-    state, job, mon = _stall_monitor(name)
-    with _env(state, job, jpeg=_jpeg(top=120)):
-        try:
-            mon.on_update()
-            for stale, stall in ((0, 12.0), (job_monitor.TELEMETRY_STALE_S + 1, None)):
-                now = job_monitor.time.monotonic()
-                mon._layer_since, mon._last_update_time = now - 12 * 60, now - stale
-                mon._run_analyze(state)
-                stored = mon.get_latest_result()
-                assert stored is not None and not stored.get("stage_gated"), "the full analysis stored nothing"
-                assert stored["layer_stall_minutes"] == stall, (stale, stored["layer_stall_minutes"])
-                assert stale <= stored["telemetry_age_s"] < stale + 60, (stale, stored["telemetry_age_s"])
-        finally:
-            job_analyzer._references.pop(name, None)
-
-
 def test_stall_count_is_in_the_health_file_and_the_progress_tool():
     import tools.state as state_tool
     state, job, mon = _stall_monitor("camdef-stall-file")
     job.stage_id, job.stage_name = 1, parseStage(1)
     printer = _printer()
     printer._skipped_objects = []
-    with _env(state, job, printer=printer):
+    with _watch_env(state, job, printer=printer):
         mon.on_update()
         mon._layer_since -= 6 * 60
-        mon._tick()
+        mon._watch_tick()
         saved = json.loads(job_monitor._persist_path("camdef-stall-file").read_text())
         assert saved["layer_stall_minutes"] == 6.0, saved
         assert 0.0 <= saved["telemetry_age_s"] < 5.0, saved
@@ -1593,51 +1203,66 @@ def test_stall_count_is_in_the_health_file_and_the_progress_tool():
 def test_the_consumers_of_the_hms_list_use_the_active_rule():
     import inspect
     assert "_active_hms(" in inspect.getsource(camera_tool._build_status), "camera status counts every device_hms"
-    assert "_active_hms(" in inspect.getsource(job_monitor._build_context), "job context sends every device_hms"
 
 
-def test_a_gated_result_for_a_job_that_was_reset_is_neither_cached_nor_saved():
-    saved = []
-    real_save = job_monitor._save_result
-    job_monitor._save_result = lambda name, result: saved.append(name)
-    try:
-        mon = job_monitor._PrinterMonitor("camdef-gate-race")
-        mon._latest_result = None
-        stale = mon._job_generation
-        mon._job_generation += 1                 # a new job's reset lands between the read and the store
-        mon._store_gated_result(0, "Heating", stale)
-        assert mon._latest_result is None, mon._latest_result
-        assert saved == [], saved
-        mon._store_gated_result(0, "Heating", mon._job_generation)   # the current job still stores
-        assert mon._latest_result is not None and saved == ["camdef-gate-race"], saved
-    finally:
-        job_monitor._save_result = real_save
+def test_a_judged_picture_carries_the_stall_count_and_the_telemetry_age():
+    """The full path, run and read back: after each judged picture the watch's health part carries both."""
+    state, job, mon = _stall_monitor("camdef-stall-full")
+    with _watch_env(state, job):
+        mon.on_update()
+        for stale, stall in ((0, 12.0), (job_monitor.TELEMETRY_STALE_S + 1, None)):
+            now = job_monitor.time.monotonic()
+            mon._layer_since, mon._last_update_time = now - 12 * 60, now - stale
+            mon._watch_tick()
+            with mon._lock:
+                part = mon._health_part_locked()
+            assert part["layer_stall_minutes"] == stall, (stale, part)
+            assert stale <= part["telemetry_age_s"] < stale + 60, (stale, part)
 
 
-def test_a_tick_whose_state_read_overlaps_a_reset_stores_nothing():
-    from types import SimpleNamespace
-    from session_manager import session_manager
-    mon = job_monitor._PrinterMonitor("camdef-tick-race")
-    mon._latest_result = None
-    reads = []
+def test_a_tick_whose_state_read_overlaps_a_reset_judges_nothing():
+    # A new job's reset lands while the tick reads the session state: the tick belongs to the old job and
+    # must leave no picture, no history row and no judged count behind.
+    state = BambuState(gcode_state="RUNNING")
+    with _watch_env(state, _job(0, subtask_name="camdef-job"), jpeg=_jpeg()):
+        mon = job_monitor._PrinterMonitor("camdef-tick-race")
+        real_get_state = sm_mod.session_manager.get_state
+        reads = []
 
-    def get_state(name):                         # a new job's reset lands while the first state is read
-        if not reads:
-            mon._job_generation += 1
-        reads.append(name)
-        return SimpleNamespace(gcode_state="RUNNING")
+        def get_state(name):
+            if not reads:
+                mon._job_generation += 1
+            reads.append(name)
+            return real_get_state(name)
 
-    saved = []
-    real = (session_manager.get_state, session_manager.get_job, job_monitor._save_result)
-    session_manager.get_state = get_state
-    session_manager.get_job = lambda name: SimpleNamespace(stage_id=2)
-    job_monitor._save_result = lambda name, result: saved.append(name)
-    try:
-        mon._last_gated_time = -job_monitor.ANALYZE_INTERVAL
-        mon._tick()
-    finally:
-        session_manager.get_state, session_manager.get_job, job_monitor._save_result = real
-    assert mon._latest_result is None and saved == [], (mon._latest_result, saved)
+        sm_mod.session_manager.get_state = get_state
+        mon._watch_tick()
+        view = mon.watch_view()
+    assert reads, "the tick never read the session state"
+    assert view["judged"] == 0 and mon.watch_history() == [], view
+
+
+def test_every_public_name_of_the_job_monitor_is_named_by_another_file():
+    """A public name that nothing else in the tree names is dead surface."""
+    import os
+    import re
+
+    jm = REPO / "camera" / "job_monitor.py"
+    tree = ast.parse(jm.read_text())
+    names = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            names |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+    texts = []
+    for dirpath, dirnames, filenames in os.walk(REPO):
+        dirnames[:] = [d for d in dirnames if d not in (".venv", "generated", "__pycache__", ".git")]
+        for filename in filenames:
+            path = Path(dirpath) / filename
+            if path.suffix == ".py" and path != jm:
+                texts.append(path.read_text(errors="ignore"))
+    unnamed = sorted(n for n in names if not n.startswith("_")
+                     and not any(re.search(rf"\b{n}\b", text) for text in texts))
+    assert not unnamed, f"public names of camera/job_monitor.py that no other file names: {unnamed}"
 
 
 if __name__ == "__main__":

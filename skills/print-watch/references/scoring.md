@@ -2,7 +2,7 @@
 
 The long form of the failure watch in `SKILL.md`. Every number here is in the code:
 `camera/failure_watch.py` (averages, trend, latch, misses), `camera/job_monitor.py` (ticks, stale rule, files),
-`camera/job_analyzer.py` (stage gate), `notifications.py` (alert severities).
+`camera/failure_view.py` (stage gate), `notifications.py` (alert severities).
 
 ## Pictures and ticks
 

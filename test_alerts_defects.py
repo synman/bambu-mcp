@@ -28,15 +28,12 @@ Why it exists: two defects in the alert detector made three alert families silen
    the state's own marker: `wifi_signal_strength` is written only from a print status frame.
 7. The job alerts were empty: the detector asked SessionManager for get_job_info() and get_progress(), which do
    not exist, and swallowed the error. A normal start (PREPARE, then RUNNING) raised no job_started at all.
-8. A job's first steady verdict never alerted, even a critical one, and a verdict was carried into the next job.
 9. The push to subscribed clients never ran: its event loop was made and never started.
-6. The health alert's `score` was always null: the detector read `composite_score`, a key the
-   job monitor never stores (it stores `anomaly_score`).
 
-Second pass (HMS active rule and flapping): _active_hms is the one active-fault rule the camera and
-job monitor share (tools/state.py); get_hms_errors says to filter on severity only; and the flapping
-state table is pinned row by row: a code that leaves and returns, a clear followed by a return, and
-a steady fault that becomes alertable after the 30 s window with no change in the code set.
+Second pass (HMS active rule and flapping): _active_hms is the one active-fault rule the camera
+status uses (tools/state.py); get_hms_errors says to filter on severity only; and the flapping state
+table is pinned row by row: a code that leaves and returns, a clear followed by a return, and a steady
+fault that becomes alertable after the 30 s window with no change in the code set.
 
 The tests drive the REAL SessionManager accessors (get_state / get_job) with a fake printer
 holding a REAL BambuState and a REAL ActiveJobInfo, and build HMS entries with the real
@@ -46,7 +43,6 @@ stubbed. Nothing touches a printer, the network or the daemon.
 Run directly (no pytest needed):  .venv/bin/python3 test_alerts_defects.py
 """
 
-import inspect
 import json
 import logging
 import sys
@@ -563,20 +559,12 @@ def test_the_gate_never_raises_in_the_update_path():
         assert alerts() == [], alerts()
 
 
-# --- defect 6: the health alert's score --------------------------------------
-
-def _monitor_result(verdict, anomaly_score):
-    """The shape camera/job_monitor.py stores for an analysed frame (its result dict)."""
-    return {
-        "verdict": verdict, "anomaly_score": anomaly_score, "stage_gated": False,
-        "stable_verdict": verdict, "success_probability": 0.91, "decision_confidence": 0.5,
-    }
-
+# --- no health alert reaches the queue -------------------------------
 
 @contextmanager
 def _real_monitor():
     """The real camera.job_monitor with a real _PrinterMonitor registered for the printer, its
-    persist dir a temp dir. Yields a setter that stores a result the way the monitor does."""
+    persist dir a temp dir."""
     from camera import job_monitor
     with tempfile.TemporaryDirectory(prefix="alertdef-jm-") as tmp:
         saved_dir = job_monitor._PERSIST_DIR
@@ -584,25 +572,18 @@ def _real_monitor():
         mon = job_monitor._PrinterMonitor(_NAME)
         job_monitor._monitors[_NAME] = mon
         try:
-            def store(result):
-                with mon._lock:
-                    mon._latest_result = result
-            yield store
+            yield
         finally:
             job_monitor._monitors.pop(_NAME, None)
             job_monitor._PERSIST_DIR = saved_dir
 
 
 def test_no_health_alert_is_ever_raised():
-    """The old verdict engine still runs beside the failure watch, and no verdict reaches the queue: not a
-    warning or a critical first verdict, not a recovery, not a new job that starts on a cached verdict."""
-    with _rig(real_camera=True) as (_, step, alerts), _real_monitor() as store:
+    """Across a run, a finish and a new start, the run raises its job alerts and no alert of a health_ type."""
+    with _rig(real_camera=True) as (_, step, alerts), _real_monitor():
         step(gcode_state="RUNNING")
-        store(_monitor_result("clean", 0.0512))
         step()
-        store(_monitor_result("critical", 0.9))
         step(dt=100.0)
-        store(_monitor_result("clean", 0.0731))
         step(dt=100.0)
         step(gcode_state="FINISH", dt=100.0)
         step(gcode_state="PREPARE", dt=100.0)
@@ -657,15 +638,6 @@ def test_each_alert_is_pushed_and_a_failing_push_loses_nothing():
         for gs in ("IDLE", "RUNNING", "FINISH"):
             step(gcode_state=gs)
         assert pushed == [_NAME, _NAME] and len(alerts()) == 2, (pushed, alerts())
-
-
-def test_the_seeded_result_has_the_shape_the_monitor_stores():
-    """The two tests above seed a result; this keeps that seed honest against the producer."""
-    from camera import job_monitor
-    src = inspect.getsource(job_monitor._PrinterMonitor)
-    assert '"anomaly_score":' in src and '"stable_verdict":' in src, "producer keys moved"
-    assert "composite_score" not in src, "the monitor now stores the key the detector once read"
-    assert {"anomaly_score", "stable_verdict"} <= set(_monitor_result("clean", 0.1))
 
 
 # --- second pass: _active_hms, the get_hms_errors text, and the flapping state table ---------

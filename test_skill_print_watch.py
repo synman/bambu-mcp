@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 import notifications as alerts  # noqa: E402
 from camera import failure_watch as fw  # noqa: E402
-from camera import job_analyzer as ja  # noqa: E402
+from camera import failure_view  # noqa: E402
 from camera import job_monitor as jm  # noqa: E402
 
 SKILL_DIR = ROOT / "skills" / "print-watch"
@@ -316,7 +316,8 @@ def test_the_files_the_watch_keeps_are_the_files_the_monitor_writes():
 
 def test_the_stage_gate_is_the_activity_stage_set():
     says(SCORING_TEXT, "1 to 58, 70 to 77 and 245 to 247")
-    assert ja._ACTIVITY_STAGES == frozenset(range(1, 59)) | frozenset(range(70, 78)) | frozenset(range(245, 248))
+    assert failure_view._ACTIVITY_STAGES == (
+        frozenset(range(1, 59)) | frozenset(range(70, 78)) | frozenset(range(245, 248)))
 
 
 def test_documented_errors_exist():

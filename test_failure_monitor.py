@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import logging
 import random
 import shutil
 import tempfile
@@ -26,14 +27,12 @@ import notifications
 import public_url
 import session_manager as sm_mod
 import user_prefs
-from bpm.bambustate import BambuState
-from bpm.bambutools import parseStage
-from camera import bed_area, detector, failure_view, job_analyzer, job_monitor, plate_view, protocol
+from camera import bed_area, detector, failure_view, job_monitor, plate_view, protocol
 from tools import plate_check
 from camera.detector import Box
 from camera.job_monitor import _match_run, next_tick
 
-GATED = min(job_analyzer._ACTIVITY_STAGES)  # a stage where camera analysis is held back
+GATED = min(failure_view._ACTIVITY_STAGES)  # a stage where camera work is held back
 PRINTING = 255
 
 
@@ -537,25 +536,25 @@ def test_the_picture_is_the_last_judged_frame_with_boxes():
 
 # ── Files ─────────────────────────────────────────────────────────────────────
 
-def test_the_startup_write_replaces_a_dead_servers_failing_and_keeps_the_old_part():
+def test_the_startup_write_replaces_an_old_health_file_whole():
     with world_env() as w:
         name = "engine-printer"
-        job_monitor._save_result(name, {"verdict": "warning", "state": "failing", "reason": ""})
+        job_monitor._save_result(name, {"verdict": "warning", "anomaly_score": 0.4, "state": "failing", "reason": ""})
         mon = job_monitor._PrinterMonitor(name, clock=w.clock)
         mon._stop_event.set()
         mon._run()  # writes once, the wait returns at once, the loop is skipped
         data = health(name)
-        assert data["state"] == "not_watching" and data["reason"] == "waiting" and data["verdict"] == "warning"
+        assert set(data) == set(_NEW_PART), data
+        assert data["state"] == "not_watching" and data["reason"] == "waiting"
 
 
 def test_the_health_file_is_written_at_each_moment_the_table_names():
     with world_env() as w:
         name = "engine-printer"
         mon = monitor(w)
-        mon._latest_result = {"verdict": "clean", "anomaly_score": 0.1}
         with mon._lock:
             mon._write_health_locked()
-        assert health(name)["verdict"] == "clean"
+        assert set(health(name)) == set(_NEW_PART), health(name)
         with mock.patch.object(job_monitor, "_save_result", wraps=job_monitor._save_result) as save:
             w.configured = False
             mon._watch_tick()
@@ -573,7 +572,7 @@ def test_the_health_file_is_written_at_each_moment_the_table_names():
             w.state.gcode_state = "FINISH"
             mon.on_update()
             mon._watch_tick()  # the job's end writes
-            assert health(name)["reason"] == "no_job" and health(name)["verdict"] == "clean"
+            assert health(name)["reason"] == "no_job"
 
 
 def test_the_memory_file_is_written_at_once_at_the_job_end_and_not_for_a_judged_frame_alone():
@@ -616,9 +615,8 @@ def test_a_reader_never_sees_a_broken_health_file():
 
         thread = threading.Thread(target=reader)
         thread.start()
-        for i in range(200):
+        for _ in range(200):
             with mon._lock:
-                mon._latest_result = {"verdict": "clean", "tick": i}
                 mon._write_health_locked()
         done.set()
         thread.join(10)
@@ -684,7 +682,7 @@ def test_boxed_jpeg_fits_the_limit_keeps_a_small_size_and_draws_both_kinds():
     raise AssertionError("a limit that cannot be met did not raise ValueError")
 
 
-# ── Reads, and the old engine beside the new ─────────────────────────────────
+# ── Reads ─────────────────────────────────────────────────────────────────────
 
 def test_the_reads_answer_while_a_detect_hangs():
     with world_env() as w:
@@ -705,18 +703,6 @@ def test_the_reads_answer_while_a_detect_hangs():
         w.mid_detect = hang
         mon._watch_tick()
         assert answers.get("done") and "stall" in answers and answers["view"] == "waiting"
-
-
-def test_the_old_engine_and_the_watch_agree_beside_each_other():
-    with world_env() as w:
-        w.state = BambuState(gcode_state="RUNNING")
-        w.job.stage_id = GATED
-        mon = monitor(w)
-        mon._tick()  # the old engine stores its stage-gated result
-        assert mon.get_latest_result()["stage_gated"] is True
-        mon._watch_tick()
-        assert mon.watch_view()["reason"] == "stage" and parseStage(GATED) == mon.watch_view()["stage"]
-        assert mon.get_latest_result()["stage_gated"] is True
 
 
 # ── Fuzz ──────────────────────────────────────────────────────────────────────
@@ -892,17 +878,6 @@ def test_a_failed_write_leaves_no_side_file():
         assert list(w.tmp.iterdir()) == []
 
 
-def test_the_old_result_at_load_needs_a_verdict_and_takes_no_new_part_key_back():
-    with world_env():
-        path = job_monitor._persist_path("engine-printer")
-        path.write_text(json.dumps({"state": "failing", "anomaly_score": 0.4}))
-        assert job_monitor._PrinterMonitor("engine-printer")._latest_result is None
-        path.write_text(json.dumps({"verdict": "warning", "anomaly_score": 0.4, **{k: 1 for k in _NEW_PART}}))
-        loaded = job_monitor._PrinterMonitor("engine-printer")._latest_result
-        assert loaded["verdict"] == "warning" and loaded["anomaly_score"] == 0.4
-        assert not [k for k in _NEW_PART if k in loaded], "a new-part key came back into the old result"
-
-
 def test_the_memory_file_holds_to_its_interval_and_the_clock_restarts_at_each_write():
     with world_env() as w, _write_spy() as spy:
         mon = monitor(w)
@@ -978,16 +953,6 @@ def test_the_health_file_follows_the_state_and_is_not_scheduled_while_no_print_r
         w.clock.advance(200.0)
         mon._watch_tick()  # no print active: no schedule
         assert _healths(spy) == base + 2
-
-
-def test_the_new_part_wins_over_an_old_result_with_the_same_key():
-    with world_env() as w:
-        mon = monitor(w)
-        with mon._lock:
-            mon._latest_result = {"verdict": "clean", "state": "old", "timestamp": "old"}
-            mon._write_health_locked()
-        data = health("engine-printer")
-        assert data["state"] == "not_watching" and data["timestamp"] != "old" and data["verdict"] == "clean"
 
 
 def test_the_saved_picture_is_given_back_after_a_restart():
@@ -1278,6 +1243,60 @@ def test_past_is_true_without_an_active_print_and_for_another_run_each_alone():
             assert mon.watch_view()["last"]["past"] is expected, (gcode, run)
 
 
+class _WarningLog(logging.Handler):
+    """Keeps the text of each warning the monitor logs."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.texts: list = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.texts.append(record.getMessage())
+
+
+def test_a_tick_that_raises_is_logged_by_its_type_alone_and_the_loop_runs_on():
+    warnings = _WarningLog()
+    logger = logging.getLogger("bambu_mcp.camera.job_monitor")
+    ticks, loop_waits = [], []
+
+    def tick(self) -> None:
+        ticks.append(1)
+        if len(ticks) == 1:
+            raise ValueError("a detail that must not reach the log")
+
+    def pause(self, seconds: float) -> None:
+        if seconds == 5.0:  # the start-up wait
+            return
+        loop_waits.append(seconds)
+        if len(loop_waits) == 2:
+            self._stop_event.set()
+
+    logger.addHandler(warnings)
+    try:
+        with world_env() as w, mock.patch.object(job_monitor._PrinterMonitor, "_watch_tick", tick), \
+                mock.patch.object(job_monitor._PrinterMonitor, "_pause", pause):
+            job_monitor._PrinterMonitor("engine-printer", clock=w.clock)._run()
+    finally:
+        logger.removeHandler(warnings)
+    assert len(ticks) == 2, f"the loop stopped after a tick that raised: {len(ticks)} tick(s)"
+    assert warnings.texts == ["job_monitor[engine-printer]: tick error: ValueError"], warnings.texts
+
+
+def test_a_restart_mid_print_keeps_the_judged_picture_because_the_first_update_is_no_job_start():
+    with world_env() as w:
+        mon = job_monitor._PrinterMonitor("engine-printer", clock=w.clock)
+
+        def pause(self, seconds: float) -> None:
+            if seconds != 5.0:  # the loop's wait: one tick judges the picture, then the loop ends
+                self._stop_event.set()
+
+        with mock.patch.object(job_monitor._PrinterMonitor, "_pause", pause):
+            mon._run()  # the real loop, started while the print is RUNNING
+        assert mon.watch_view()["judged"] == 1, mon.watch_view()
+        mon.on_update()  # the printer's next update, still RUNNING
+        assert mon.watch_view()["judged"] == 1 and len(mon.watch_history()) == 1, mon.watch_view()
+
+
 def test_stop_ends_a_monitor_that_waits_for_its_next_tick_within_a_second():
     real_pause = job_monitor._PrinterMonitor._pause
     entered = threading.Event()
@@ -1287,8 +1306,7 @@ def test_stop_ends_a_monitor_that_waits_for_its_next_tick_within_a_second():
             real_pause(self, seconds)
 
     with world_env() as w, mock.patch.object(job_monitor._PrinterMonitor, "_pause", pause), \
-            mock.patch.object(job_monitor._PrinterMonitor, "_watch_tick", lambda self: entered.set()), \
-            mock.patch.object(job_monitor._PrinterMonitor, "_tick", lambda self: None):
+            mock.patch.object(job_monitor._PrinterMonitor, "_watch_tick", lambda self: entered.set()):
         mon = job_monitor._PrinterMonitor("engine-printer", clock=w.clock)
         mon.start()
         assert entered.wait(2)

@@ -944,7 +944,7 @@ def test_add_printer_over_a_live_name_raises_no_false_transition_end_to_end():
     from bpm.bambustate import BambuState
     from bpm.bambuproject import ActiveJobInfo
     from bpm.bambutools import decodeError, decodeHMS
-    from camera import job_analyzer, job_monitor
+    from camera import job_monitor
 
     class NoNetPrinter(BambuPrinter):
         def start_session(self):  # never touch the network
@@ -978,18 +978,14 @@ def test_add_printer_over_a_live_name_raises_no_false_transition_end_to_end():
                 mon.on_update()
                 notif.get_pending(name, clear=True)
                 mon._last_gcode_state = "RUNNING"
-                mon._confidence_window.append("clean")
-                mon._health_history.append({"ts": 1.0, "success_pct": 0.9})
                 with mon._lock:
-                    mon._latest_result = {"verdict": "clean", "stage_gated": False}
-                job_analyzer.store_reference(name, b"\xff\xd8ref")
+                    mon._history.append({"ts": 1.0})
+                    mon._run_id = "run-kept"
 
                 def monitor_intact():
                     return (
-                        len(mon._confidence_window) == 1
-                        and len(mon.get_health_history()) == 1
-                        and mon.get_latest_result() is not None
-                        and job_analyzer.get_reference(name)[0] is not None
+                        len(mon.watch_history()) == 1
+                        and mon._run_id == "run-kept"
                         and mon._last_gcode_state == "RUNNING"
                     )
 
@@ -1001,9 +997,8 @@ def test_add_printer_over_a_live_name_raises_no_false_transition_end_to_end():
                 during = [a["type"] for a in notif.get_pending(name, clear=True)]
                 assert during == [], f"alerts raised by the old client's quit: {during}"
                 assert monitor_intact(), (
-                    f"job monitor wiped by the old client's quit: window={len(mon._confidence_window)} "
-                    f"history={len(mon.get_health_history())} result={mon.get_latest_result() is not None} "
-                    f"ref={job_analyzer.get_reference(name)[0] is not None} last={mon._last_gcode_state!r}"
+                    f"job monitor wiped by the old client's quit: history={len(mon.watch_history())} "
+                    f"run={mon._run_id!r} last={mon._last_gcode_state!r}"
                 )
 
                 # The new session's first frame: the same job, still RUNNING, same fault.
@@ -1015,7 +1010,6 @@ def test_add_printer_over_a_live_name_raises_no_false_transition_end_to_end():
                 assert monitor_intact(), "job monitor wiped by the new session's first frame"
             finally:
                 job_monitor._monitors.pop(name, None)
-                job_analyzer.clear_reference(name)
                 job_monitor._PERSIST_DIR = real_persist
                 notifications.notifications = real_notifications
                 sm_module.session_manager = real_singleton
