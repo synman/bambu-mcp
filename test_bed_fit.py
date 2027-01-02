@@ -462,3 +462,9 @@ def test_refine_never_takes_a_step_that_makes_the_misses_worse():
     finally:
         bed_fit._jacobian = real
     assert bed_fit.edge_miss(_draw(VIEW, 20.0, seed=9), fitted, PLATE, 20.0).miss_px < 0.5
+
+
+if __name__ == "__main__":
+    import run_tests
+
+    raise SystemExit(run_tests.main([__file__]))

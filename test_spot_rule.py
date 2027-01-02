@@ -502,3 +502,9 @@ def test_a_pair_missing_the_line_by_exactly_thirty_pixels_fits_at_full_width_and
     beyond = [_seen_at(a, a + d) for a, d in zip(anchors, [0.0] * 9 + [31.0, 200.0, 200.0])]
     assert first_look(edge, FULL_WIDTH) == (None, "look_again")
     assert first_look(beyond, FULL_WIDTH) == ("could_not_tell", "unclear_motion")
+
+
+if __name__ == "__main__":
+    import run_tests
+
+    raise SystemExit(run_tests.main([__file__]))

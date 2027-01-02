@@ -666,3 +666,9 @@ def test_a_new_job_clears_the_low_run():
     assert _feed(watch, [2.5]) == ["failure_suspected"]
     assert _feed(watch, [0.0] * 5) == [] and watch.reading.state == "failing"  # five low frames in job two
     assert watch.judged(0.0)[1] == ["failure_cleared"]  # the sixth
+
+
+if __name__ == "__main__":
+    import run_tests
+
+    raise SystemExit(run_tests.main([__file__]))

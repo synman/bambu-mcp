@@ -688,3 +688,9 @@ def test_report_exit_1_with_not_met_in_the_text() -> None:
         out.write_text(json.dumps(_p("skz/f1", "failure", 0.5)) + "\n")
         code, text, _ = _call(report.main, [str(out)])
     assert code == 1 and "SKZ catch at 0.38" in text and "NOT MET" in text
+
+
+if __name__ == "__main__":
+    import run_tests
+
+    raise SystemExit(run_tests.main([__file__]))

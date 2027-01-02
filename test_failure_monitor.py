@@ -1966,3 +1966,9 @@ def test_a_feed_alert_names_the_job_its_locked_read_saw_not_one_read_before_the_
             mon._lock = real_lock
         (alert,) = [a for a in mgr.get_pending(name) if a["type"] == "watch_off"]
     assert alert["payload"]["job_name"] == "job-2", alert["payload"]
+
+
+if __name__ == "__main__":
+    import run_tests
+
+    raise SystemExit(run_tests.main([__file__]))

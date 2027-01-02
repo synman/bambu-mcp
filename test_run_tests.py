@@ -4,6 +4,8 @@ Run directly (no pytest needed):  .venv/bin/python3 test_run_tests.py
 """
 from __future__ import annotations
 
+import ast
+import os
 import subprocess
 import sys
 import tempfile
@@ -67,6 +69,42 @@ def test_every_file_is_given_one_font_list_that_exists():
     code, last, out = _run("import glob, os\n\n\ndef test_a():\n"
                            "    assert glob.glob(os.environ['MPLCONFIGDIR'] + '/fontlist-*.json')\n")
     assert (code, last) == (0, "✅ 1 passed  |  ❌ 0 failed"), out
+
+
+HANDS_OVER = """
+
+if __name__ == "__main__":
+    import run_tests
+
+    raise SystemExit(run_tests.main([__file__]))
+"""
+
+
+def test_a_file_that_hands_itself_to_the_runner_is_red_when_a_test_is():
+    for extra, want in (("", 0), ("\n\ndef test_c():\n    assert False\n", 1)):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "test_made_up.py"
+            path.write_text(GOOD + extra + HANDS_OVER, encoding="utf-8")
+            ran = subprocess.run([sys.executable, str(path)], capture_output=True, text=True, timeout=60,
+                                 env={**os.environ, "PYTHONPATH": str(ROOT)})
+        assert ran.returncode == want and "✅ 2 passed" in ran.stdout, (extra, ran)
+
+
+def _runs_itself(source: str) -> bool:
+    """Whether a test file ends in a main block that runs something and can end red."""
+    last = ast.parse(source).body[-1]
+    if not (isinstance(last, ast.If) and ast.unparse(last.test) == "__name__ == '__main__'"):
+        return False
+    traps = any(isinstance(node, ast.Try) for node in ast.walk(last))
+    return any(isinstance(node, ast.Call) for node in ast.walk(last)) and (not traps or "xit(" in ast.unparse(last))
+
+
+def test_every_test_file_runs_its_tests_when_it_is_run_directly():
+    assert not _runs_itself(GOOD) and _runs_itself(GOOD + HANDS_OVER)
+    files = sorted(ROOT.glob("test_*.py"))
+    assert len(files) > 70, len(files)
+    silent = [p.name for p in files if not _runs_itself(p.read_text(encoding="utf-8"))]
+    assert silent == [], f"run directly, these pass without running a test: {silent}"
 
 
 if __name__ == "__main__":

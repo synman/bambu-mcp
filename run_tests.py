@@ -92,14 +92,14 @@ def _run_file(path: Path, limit: float, slot: int, shared: dict[str, str]) -> di
             "s": time.perf_counter() - began, "code": child.returncode}
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run the test files of this folder.")
     ap.add_argument("files", nargs="*", help="test files to run (default: every test_*.py here)")
     ap.add_argument("-j", "--jobs", type=int, default=max(1, min(8, (os.cpu_count() or 2) // 2)), help="files at once")
     ap.add_argument("-v", "--verbose", action="store_true", help="print the time of each test")
     ap.add_argument("--limit", type=float, default=LIMIT_S, help=f"seconds one test may take (default {LIMIT_S})")
     ap.add_argument("--one", type=Path, help=argparse.SUPPRESS)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     if args.one:
         return _run_one(args.one, args.limit)
 

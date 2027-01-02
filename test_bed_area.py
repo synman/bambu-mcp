@@ -189,3 +189,9 @@ def test_changing_the_area_list_changes_nothing_in_the_next_call():
     got.clear()
     got.append((0.0, 0.0))
     assert ba.area(H2D) == before
+
+
+if __name__ == "__main__":
+    import run_tests
+
+    raise SystemExit(run_tests.main([__file__]))

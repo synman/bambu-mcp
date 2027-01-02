@@ -627,3 +627,9 @@ def test_a_legend_text_longer_than_its_cell_is_wrapped_to_fit_it():
     long = " ".join(["the arm reads the last judged picture, and how far it sits over the print's own normal"] * 2)
     with mock.patch.dict(charts._ARM_TEXT, {charts._ARMS[-1]: long}):
         _assert_cells_fit(charts._draw_analysis(_watch(None, gcode="IDLE", state="not_watching"), [], {}))
+
+
+if __name__ == "__main__":
+    import run_tests
+
+    raise SystemExit(run_tests.main([__file__]))

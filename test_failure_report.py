@@ -930,3 +930,9 @@ def test_the_timestamp_is_when_the_picture_was_taken_not_when_the_detector_answe
             mock.patch.object(detector, "detect", slow_detector):
         r = _analyze(b)
     assert r["timestamp"] == taken.isoformat(), r["timestamp"]
+
+
+if __name__ == "__main__":
+    import run_tests
+
+    raise SystemExit(run_tests.main([__file__]))
