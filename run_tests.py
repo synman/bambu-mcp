@@ -58,13 +58,27 @@ def _run_one(path: Path, limit: float) -> int:
     return 1 if failed or not tests else 0
 
 
-def _run_file(path: Path, limit: float, slot: int) -> dict:
+def _font_cache() -> dict[str, str]:
+    """Where matplotlib keeps its font list, made here once if it is missing.
+
+    A test that starts a server in an empty home folder would else make the list again: on a busy Mac that scan
+    alone ran past the 60 s the test gives the server.
+    """
+    found = subprocess.run([sys.executable, "-c", "import matplotlib as m, matplotlib.font_manager; print(m.get_cachedir())"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if found.returncode:
+        print(f"no shared font list: {found.stderr.strip().splitlines()[-1:]}")
+        return {}
+    return {"MPLCONFIGDIR": found.stdout.strip()}
+
+
+def _run_file(path: Path, limit: float, slot: int, shared: dict[str, str]) -> dict:
     """In the parent: run one file in a child and read its marked lines."""
     first = POOL_FIRST + slot % ((POOL_LAST - POOL_FIRST + 1) // POOL_SIZE) * POOL_SIZE
     ports = {"BAMBU_PORT_POOL_START": str(first), "BAMBU_PORT_POOL_END": str(first + POOL_SIZE - 1)}
     began = time.perf_counter()
     child = subprocess.run([sys.executable, __file__, "--one", str(path), "--limit", str(limit)], cwd=path.parent,
-                           env={**os.environ, **ports},
+                           env={**os.environ, **shared, **ports},
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            text=True, errors="replace")
     rows = [json.loads(line[len(MARK):]) for line in child.stdout.splitlines() if line.startswith(MARK)]
@@ -96,8 +110,8 @@ def main() -> int:
     paths.sort(key=lambda p: -p.stat().st_size)  # the largest first, so it does not run alone at the end
     began = time.perf_counter()
     with ThreadPoolExecutor(max(1, args.jobs)) as pool:
-        first = random.randrange(1000)  # another run on this host starts at another pool
-        done = list(pool.map(lambda job: _run_file(job[1], args.limit, first + job[0]), enumerate(paths)))
+        first, shared = random.randrange(1000), _font_cache()  # another run on this host starts at another pool
+        done = list(pool.map(lambda job: _run_file(job[1], args.limit, first + job[0], shared), enumerate(paths)))
     for one in sorted(done, key=lambda d: d["s"]):
         print(f"{one['s']:6.1f} s  {one['passed']:4d} passed  {one['failed']:3d} failed  {one['file']}")
         if args.verbose:

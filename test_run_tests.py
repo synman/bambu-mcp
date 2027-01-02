@@ -63,6 +63,12 @@ def test_a_file_that_does_not_load_or_holds_no_test_is_a_failure():
         assert (code, last) == (1, "✅ 0 passed  |  ❌ 1 failed"), (source, code, last)
 
 
+def test_every_file_is_given_one_font_list_that_exists():
+    code, last, out = _run("import glob, os\n\n\ndef test_a():\n"
+                           "    assert glob.glob(os.environ['MPLCONFIGDIR'] + '/fontlist-*.json')\n")
+    assert (code, last) == (0, "✅ 1 passed  |  ❌ 0 failed"), out
+
+
 if __name__ == "__main__":
     import traceback
 
