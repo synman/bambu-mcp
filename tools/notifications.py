@@ -38,7 +38,8 @@ def get_pending_alerts(name: str, clear: bool = True) -> list[dict] | dict:
           type      -- alert type key. One of: job_started, job_finished, job_failed,
                        job_paused, job_resumed, stage_change, hms_error_new,
                        hms_error_cleared, failure_suspected, failure_cleared, watch_lost,
-                       watch_restored, watch_off, light_turned_on.
+                       watch_restored, watch_off, light_turned_on, spot_confirmed,
+                       spot_unsettled.
           printer   -- printer name string.
           timestamp -- ISO 8601 UTC timestamp when the transition was detected.
           severity  -- "high", "medium", or "low".
@@ -110,6 +111,11 @@ def get_pending_alerts(name: str, clear: bool = True) -> list[dict] | dict:
           watch_off [low]: nothing watches this job; reason is no_detector or no_camera. Once per job.
           light_turned_on [low]: the monitor turned the chamber light on, by the watch_light
                              preference. Once per job.
+          spot_confirmed [high]: a spot check says the marked spot is still on the part after the
+                             last look. Its payload is check_id, run_id, what, answer, reason, sheet
+                             and seconds_between.
+          spot_unsettled [low]: a spot check could not settle a spot on a printer whose bed does not
+                             slide, and nothing moved. Same keys as spot_confirmed.
 
         Each alert carries a type, a severity (high, medium or low) and a type-specific payload.
     """

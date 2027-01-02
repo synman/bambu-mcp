@@ -138,7 +138,7 @@ Run `.venv/bin/python3 server.py --transport streamable-http` and point the clie
 ## Tools
 
 <!-- gen_docs:tools:begin -->
-125 tools (64 read-only, 61 write) and 90 REST routes. Full reference: [bambu-mcp docs](https://synman.github.io/bambu-printer-manager/bambu-mcp/).
+127 tools (64 read-only, 63 write) and 90 REST routes. Full reference: [bambu-mcp docs](https://synman.github.io/bambu-printer-manager/bambu-mcp/).
 
 | Category | Tools |
 |---|---|
@@ -161,6 +161,7 @@ Run `.venv/bin/python3 server.py --transport streamable-http` and point the clie
 | [Plate Check](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/plate-check/) | `check_plate` |
 | [Print Tuning](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/print-tuning/) | `apply_slice_settings`, `build_flow_rate_tiles`, `build_flow_speed_tiles`, `build_purge_strips`, `compare_gcode_stops`, `judge_purge_strips`, `plan_calibration_tower`, `ramp_flow_tower`, `rank_temperature_tower`, `read_flow_tower`, `read_purge`, `read_temperature_tower`, `set_purge_volumes` |
 | [Skills](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/skills/) | `get_skill` |
+| [Spot Check](https://synman.github.io/bambu-printer-manager/bambu-mcp/tools/spot-check/) | `finish_spot_check`, `start_spot_check` |
 <!-- gen_docs:tools:end -->
 
 ---

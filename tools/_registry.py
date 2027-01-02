@@ -19,7 +19,8 @@ set_purge_volumes, build_purge_strips, build_flow_rate_tiles and build_flow_spee
 folder and refuse to write it twice, so they are neither read-only nor idempotent;
 whose store_as_reference option is an opt-in mode; they are not idempotent because each repeat
 opens another window. get_pending_alerts is read-only because its purpose is to read, with the
-queue drain documented. Titles carry a "Bambu: " prefix so they stay unique across the MCP servers a client registers together.
+queue drain documented. start_spot_check and finish_spot_check are not read-only, destructive, idempotent or open world: a confirmed spot
+raises an alert. Titles carry a "Bambu: " prefix so they stay unique across the MCP servers a client registers together.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ import tools.plate_check
 import tools.print_control
 import tools.print_tuning
 import tools.skills
+import tools.spot_check
 import tools.state
 import tools.system
 import tools.url_factory
@@ -68,6 +70,7 @@ TOOL_MODULES = [
     tools.plate_check,
     tools.print_tuning,
     tools.skills,
+    tools.spot_check,
 ]
 
 # Registered from tools.url_factory only; the same names in their original modules are skipped.
@@ -91,6 +94,7 @@ ANNOTATIONS: dict[str, tuple[str, bool, bool, bool, bool]] = {
     "discover_printers": ("Bambu: Discover LAN Printers", True, False, True, True),
     "download_file": ("Bambu: Download SD Card File", False, True, True, True),
     "dump_log": ("Bambu: Read Server Log", True, False, True, False),
+    "finish_spot_check": ("Bambu: Finish Spot Check", False, False, False, False),
     "force_state_refresh": ("Bambu: Force Printer State Refresh", False, False, True, True),
     "get_3mf_entry_by_id": ("Bambu: Find 3MF Entry By Path", True, False, True, True),
     "get_3mf_entry_by_name": ("Bambu: Find 3MF Entry By Name", True, False, True, True),
@@ -193,6 +197,7 @@ ANNOTATIONS: dict[str, tuple[str, bool, bool, bool, bool]] = {
     "skip_objects": ("Bambu: Skip Print Objects", False, True, True, True),
     "start_ams_dryer": ("Bambu: Start AMS Dryer", False, False, False, True),
     "start_printer": ("Bambu: Start Printer Session", False, False, False, True),
+    "start_spot_check": ("Bambu: Start Spot Check", False, False, False, False),
     "start_stream": ("Bambu: Start Camera Stream", False, False, True, True),
     "stop_ams_dryer": ("Bambu: Stop AMS Dryer", False, False, True, True),
     "stop_print": ("Bambu: Stop Print", False, True, True, True),

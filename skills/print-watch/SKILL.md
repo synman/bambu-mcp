@@ -119,6 +119,8 @@ detectors watch the print.
   no camera.
 - `light_turned_on`: the server turned the chamber light on, because `<printer>:watch_light` is true. Tell the user.
   The server does not turn it off again.
+- `spot_confirmed`: look at the `sheet`, and tell the user what it shows. Never pause or stop on your own.
+- `spot_unsettled`: this printer cannot settle it. Look at the spot yourself from another bed height or light.
 - `failure_cleared`: the trend reads low again, after six calm pictures in a row. Tell the user.
 - `watch_restored`: six judged pictures in a row after a `watch_lost`. The watch judges pictures again; it says nothing about the trend. Tell the user.
 
@@ -128,6 +130,27 @@ detectors watch the print.
 once per job, when it finds the light off in a running print. Set it only with the user's go-ahead. Without
 `user_permission` set to the boolean true, the server refuses the key with `permission_required` and stores nothing.
 Every other preference key needs no permission.
+
+## One spot you are not sure of
+
+Use this when somebody already pointed at one spot on a photo, and it is not clear whether it is on the part, a glare
+or a mark. It never searches for a spot. A tangle, a loose part or a dragging nozzle does not wait for it: act on
+those at once.
+
+It works by watching the spot move with the part, so only a bed that slides in the picture can give `confirmed`: the
+A1 and the A1 mini. On any other printer the fixed feature stays still, and the best answer is `not_there`.
+
+1. `start_spot_check(name, photo, spot, anchor, what)`. The `anchor` is one fixed feature of the part close to the
+   spot, the same in both looks. It answers `check_id`, `crop` and `ready_at`.
+2. After `ready_at`, `finish_spot_check(check_id)` gives 12 frames, one every 15 s.
+3. A fresh reader, a helper that can see images, gets the frames and the crop and marks each frame `seen`, `clear`
+   or `hidden`, with the place of the spot and of the anchor. Do not tell it what you think.
+4. `finish_spot_check(check_id, marks)` within 10 minutes of the last frame.
+5. The server waits 300 s, then takes 4 more frames, one every 5 s. Mark them the same way within 180 s.
+
+The answer is `confirmed`, or another `answer` with its `reason` and `meaning` in plain words. Tell the user the
+`meaning` and show the `sheet`. It takes about 9 minutes with quick marks. A small mark is a notice until a check
+says `confirmed`. A pause, a new job or a lost printer ends it.
 
 ## The printer's own X-Cam detectors
 
@@ -181,6 +204,8 @@ per printer and is lost on server restart. A client that supports MCP subscripti
 | watch_restored | medium | the same keys |
 | watch_off | low | the same keys. `reason` is no_detector or no_camera |
 | light_turned_on | low | the same keys |
+| spot_confirmed | high | check_id, run_id, what, answer, reason, sheet, seconds_between |
+| spot_unsettled | low | the same keys. Only on a printer whose bed does not slide, when nothing moved |
 
 - `job_started` fires when printing starts, after the preparation stages, not when the file is sent.
 - `failure_suspected` fires once, when the trend first reads failing, and does not fire again until the reading has

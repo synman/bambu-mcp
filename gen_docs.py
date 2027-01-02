@@ -76,6 +76,7 @@ CATEGORIES = {
     "tools.plate_check": ("plate-check", "Plate Check"),
     "tools.print_tuning": ("print-tuning", "Print Tuning"),
     "tools.skills": ("skills", "Skills"),
+    "tools.spot_check": ("spot-check", "Spot Check"),
 }
 
 SECTION_RE = re.compile(r"^(Args|Returns|Notes|Raises|Examples?):\s*$")

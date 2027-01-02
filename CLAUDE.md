@@ -14,7 +14,7 @@
 
 ## Architecture
 
-- 125 MCP tools, 90 HTTP routes (via `gen_docs.py`), 1 system prompt
+- 127 MCP tools, 90 HTTP routes (via `gen_docs.py`), 1 system prompt
 - Domain knowledge lives in `skills/<name>/SKILL.md`, served over the MCP Skills extension and by `get_skill`. Tool docstrings point there and never to an outside store. Each fact a skill states is pinned by its `test_skill_<name>.py`, so change the code, the skill and the test together
 - Errors: every tool failure reaches the client as `{"error": "<reason>"}`, the same in the reply's text and in its structured half. Tools are registered through `sdk.add_tool()`, which wraps `sdk.published()`, so a tool may return an `"Error: ..."` text or raise. A call with missing or wrong-typed arguments is refused by the SDK before the tool runs, in the SDK's own shape
 - Calibration photos: `photo/` grades and scores any camera's photo. It holds no device code. Limits live in `photo/standard.py` only. `photo/fade.py` catches frames as the lamp goes off, for a photo with no glare; its own numbers live there. `photo/stops.py` reads a sliced file for the `print-flaw-tune` skill and `photo/temp_tower.py` reads and ranks a tower for the `temperature-tower` skill, `photo/light.py` takes the lamp light out of tile scores over many photos, `photo/tile_shapes.py` draws the speed tiles, `photo/purge.py` reads, sets and tests the purge of color changes for the `purge-tune` skill, and `photo/tower_build.py` plans, sets and ramps calibration tower files and builds the flow rate and speed test tiles; each keeps its own limits

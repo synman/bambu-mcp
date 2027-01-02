@@ -18,6 +18,7 @@ import notifications as alerts  # noqa: E402
 from camera import failure_watch as fw  # noqa: E402
 from camera import failure_view  # noqa: E402
 from camera import job_monitor as jm  # noqa: E402
+from camera.spot_rule import FULL_WIDTH, first_look  # noqa: E402
 
 SKILL_DIR = ROOT / "skills" / "print-watch"
 SKILL = (SKILL_DIR / "SKILL.md").read_text()
@@ -52,7 +53,7 @@ def test_frontmatter_length_and_link():
     assert len(description) < 900
     for word in ("state", "lift", "failing", "suspect", "not watching", "failure_suspected", "watch_lost"):
         assert word in description, word
-    assert len(SKILL.splitlines()) <= 220, len(SKILL.splitlines())
+    assert len(SKILL.splitlines()) <= 250, len(SKILL.splitlines())
     assert "references/scoring.md" in SKILL
     assert len(SCORING.splitlines()) <= 120, len(SCORING.splitlines())
 
@@ -260,13 +261,71 @@ def test_the_alert_rows_are_the_alerts_the_code_raises():
     table = {r[0].strip("`"): r[1] for r in rows(SKILL, "| type | severity")}
     src = inspect.getsource(alerts)
     emitted = dict(re.findall(r'_emit\(ps, name, "([a-z_]+)",\s*"([a-z]+)"', src))
-    job_rows = {k: v for k, v in table.items() if not k.startswith(("failure_", "watch_", "light_"))}
+    job_rows = {k: v for k, v in table.items() if not k.startswith(("failure_", "watch_", "light_", "spot_"))}
     assert job_rows == emitted, (job_rows, emitted)
     failure_rows = {k: v for k, v in table.items() if k in jm._ALERT_SEVERITY}
     assert failure_rows == jm._ALERT_SEVERITY, failure_rows
     assert len(failure_rows) == 6 and not any(k.startswith("health_") for k in table), table
     says(TEXT, f"holds {alerts.MAX_ALERTS} per printer")
     assert alerts.STAGE_DEBOUNCE_S == alerts.HMS_DEBOUNCE_S
+
+
+def test_the_spot_alert_rows_are_the_kinds_and_severities_the_spot_check_raises():
+    from tools import spot_check
+    raised = dict(re.findall(r'kind, severity = "(spot_[a-z]+)", "([a-z]+)"', inspect.getsource(spot_check._alert_if_due)))
+    table = {r[0].strip("`"): r[1] for r in rows(SKILL, "| type | severity") if r[0].strip("`").startswith("spot_")}
+    assert table == raised, (table, raised)
+
+
+def test_the_spot_alert_payload_keys_are_the_keys_the_check_sends():
+    from tools import spot_check
+    sent = re.search(r"for key in \(([^)]*)\)", inspect.getsource(spot_check._alert_if_due)).group(1)
+    keys = ", ".join(re.findall(r'"([a-z_]+)"', sent))
+    cells = {r[0].strip("`"): r[2] for r in rows(SKILL, "| type | severity") if r[0].strip("`").startswith("spot_")}
+    assert cells["spot_confirmed"] == keys, (cells["spot_confirmed"], keys)
+    assert cells["spot_unsettled"].startswith("the same keys"), cells["spot_unsettled"]
+
+
+def test_the_spot_section_sits_before_the_detectors_and_holds_the_code_numbers_marks_and_tools():
+    from tools import spot_check as sc
+    lines = SKILL.splitlines()
+    start = lines.index("## One spot you are not sure of")
+    end = lines.index("## The printer's own X-Cam detectors")
+    assert start < end and not any(line.startswith("## ") for line in lines[start + 1:end])
+    assert end - start <= 25, end - start
+    section = " ".join(lines[start:end])
+    for phrase in (
+        f"{sc.FIRST_FRAMES} frames", f"one every {int(sc.FIRST_GAP_S)} s", f"{sc.LAST_FRAMES} more frames",
+        f"one every {int(sc.LAST_GAP_S)} s", f"waits {int(sc.WAIT_S)} s", f"within {int(sc.LATE_S)} s",
+        f"within {int(sc.MARK_FIRST_S // 60)} minutes",
+    ):
+        says(section, phrase)
+    for kind in sc.MARK_KINDS:
+        says(section, f"`{kind}`")
+    says(section, "only a bed that slides in the picture can give `confirmed`: the A1 and the A1 mini")
+    assert sc.SLIDING == {"A1", "A1_MINI"}, sc.SLIDING
+    still = [{"mark": "seen", "anchor": [500.0, 300.0], "spot": [540.0, 300.0]}] * sc.FIRST_FRAMES
+    assert first_look(still, FULL_WIDTH) == ("could_not_tell", "nothing_moved")
+    gone = [{"mark": "clear", "anchor": None, "spot": None}] * sc.FIRST_FRAMES
+    assert first_look(gone, FULL_WIDTH)[1] == "not_there" and "`not_there`" in section
+    for tool in ("start_spot_check", "finish_spot_check"):
+        says(section, f"`{tool}(")
+
+
+def test_the_alert_docstring_names_both_spot_alerts_with_their_severity():
+    from tools.notifications import get_pending_alerts
+    doc = get_pending_alerts.__doc__
+    for row in rows(SKILL, "| type | severity"):
+        kind = row[0].strip("`")
+        assert kind in doc, kind
+        if kind.startswith("spot_"):
+            assert f"{kind} [{row[1]}]" in doc, kind
+
+
+def test_the_type_line_of_the_docstring_lists_each_alert_of_the_table():
+    from tools.notifications import get_pending_alerts
+    listed = re.search(r"One of: ([a-z_,\s]+)\.", get_pending_alerts.__doc__).group(1)
+    assert {t.strip() for t in listed.split(",")} == {r[0].strip("`") for r in rows(SKILL, "| type | severity")}
 
 
 def test_the_alert_payload_keys_are_the_ones_the_notifications_tool_documents():
