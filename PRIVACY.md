@@ -15,7 +15,13 @@ Most state goes in `~/.bambu-mcp`:
 - Your preferences: `user_prefs.json`.
 - The running job's project path: `active_project_<printer>.json`, removed
   when the job ends.
-- The last job-health result, without image data: `job_health_<printer>.json`.
+- The last job-health reading of each printer: `job_health_<printer>.json`. It
+  holds the watch's state and reason, its lift and frame score, the run ID, a
+  time stamp, the layer stall in minutes and the age of the telemetry.
+- The failure watch of each printer: `failure_watch_<printer>.json`, which holds
+  the camera average, the last judged reading and the run, and
+  `failure_watch_<printer>.jpg`, the last judged picture with its boxes drawn on
+  it. The picture stays until the next judged picture of that printer replaces it.
 - Plate images for the stream page: `plate_thumb_<printer>.png` and
   `plate_layout_<printer>.png`.
 - The daemon's port and process ID: `daemon.port` and `daemon.pid`. These are
@@ -25,7 +31,7 @@ Most state goes in `~/.bambu-mcp`:
 - The log level switch: `log-switch`, unless `BAMBU_MCP_LOG_SWITCH` names
   another path.
 
-Three things are stored outside that folder:
+Four things are stored outside that folder:
 
 - The server log, `bambu-mcp.log`, in the install folder. The environment
   variable `BAMBU_MCP_LOG_FILE` can name another path.
@@ -37,6 +43,13 @@ Three things are stored outside that folder:
   size and a quarter of that size in characters, rounded up, is more than the
   token limit the server started with. The new value takes effect at the next
   restart.
+- Pictures and pages the tools make for you to look at, in `/tmp`, the folder
+  `public_url.py` names: calibration photos and their report pages, plate
+  pictures, the last judged picture, the charts page and the spot check's
+  pictures. The REST API serves all of them but the charts page at
+  `/api/generated` to anyone who can reach it and knows the file name. A spot check removes nothing when it
+  ends. Its pictures are removed when a later spot check starts on the same
+  printer, and when a spot check cannot start or cannot record its answer.
 
 ## What it connects to
 
@@ -51,6 +64,10 @@ Three things are stored outside that folder:
   that opens it. The server does not make that request itself.
 - In streamable HTTP mode only, the daemon's health check calls the REST API
   on `127.0.0.1`.
+- The print failure detector, set by `BAMBU_MCP_DETECTOR_URL`. When a detector
+  address is set, camera pictures of a running print are fetched by that
+  detector, about one every 10 seconds, from a one-use address on this server.
+  With no address set, none are.
 
 Other than these, the shipped Python files contact no host. Every other
 web address in them is `localhost`, `127.0.0.1` or `0.0.0.0`, or is a link in a
@@ -81,6 +98,9 @@ Which listeners open depends on the transport the server is started with.
 - Other GET routes stay open on the network, without a token. They return
   printer data, for example charts, camera stills and plate images
   (`admin_gate.py`).
+- `/api/detector_frame` is a GET route, so it stays open like the others. It
+  answers only the one-use key of a picture the server holds for the detector,
+  for 30 seconds, and each picture once (`api_server.py`, `camera/detector.py`).
 
 ### Camera stream server
 
@@ -92,7 +112,7 @@ Which listeners open depends on the transport the server is started with.
   and `tools/camera.py` says it has NO authentication.
 - Anyone on the network who can reach the port can read:
   - the live video (`/stream.mp4`) and still frames (`/snapshot`, `/thumbnail`,
-    `/layout`, `/annotated`, `/factors_radar`) (`camera/mjpeg_server.py`);
+    `/layout`, `/failure_picture`) (`camera/mjpeg_server.py`);
   - the job state (`/status`, `/job_state`), which holds the job name,
     temperatures, fan speeds and HMS errors (`tools/camera.py`);
   - the relay's statistics (`/stats`) (`camera/mjpeg_server.py`).

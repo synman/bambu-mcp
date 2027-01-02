@@ -23,7 +23,8 @@
 - No tool may open its own direct FTPS/MQTT/socket/HTTP connection (camera streaming and the failure detector client `camera/detector.py` excepted)
 - REST API server, camera stream servers and their relay children draw ports from a shared `PortPool` (default 49152-49351)
 - Port discovery: `get_server_info()` MCP tool or `GET /api/server_info` — never hardcode ports
-- Camera subsystem: `camera/mse_relay.py` runs bambu-mse-stream (vendored at a pinned commit as `camera/mse_relay_server.py`) as one child per streaming printer; `camera/mjpeg_server.py` serves the HUD page and proxies the relay's fMP4. RTSPS (H2D/X1) + TCP-TLS (A1/P1) single-frame clients remain for snapshots with no stream running; anomaly detection
+- Camera subsystem: `camera/mse_relay.py` runs bambu-mse-stream (vendored at a pinned commit as `camera/mse_relay_server.py`) as one child per streaming printer; `camera/mjpeg_server.py` serves the HUD page and proxies the relay's fMP4. RTSPS (H2D/X1) + TCP-TLS (A1/P1) single-frame clients remain for snapshots with no stream running. `camera/detector.py` is the client of the external print failure detector, and `camera/failure_watch.py` is the state machine of the print failure watch, which the job monitor feeds. The watch itself is described in the README's Print failure watch section.
+- Spot checks: `tools/spot_check.py` holds `start_spot_check` and `finish_spot_check`, and `camera/spot_rule.py` holds the rule they judge by.
 - Secrets: `~/.bambu-mcp/secrets.enc` (AES-256-GCM)
 - Console script entry point: `bambu-mcp = "server:main"`
 - 24 runtime dependencies (Flask, mcp SDK, av, numpy, PIL, zeroconf)

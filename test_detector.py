@@ -13,6 +13,7 @@ import io
 import json
 import logging
 import os
+import re
 import socket
 import sys
 import tempfile
@@ -819,6 +820,32 @@ def test_a_body_that_raises_halfway_has_its_traceback_in_our_log_and_not_on_stde
     logged = "\n".join(text for _, text in records)
     assert "RuntimeError: the body failed halfway" in logged, logged
     assert "RuntimeError" not in err.getvalue(), err.getvalue()
+
+
+def _root_text(name: str) -> str:
+    return (Path(__file__).resolve().parent / name).read_text(encoding="utf-8")
+
+
+def test_the_example_sets_up_the_detector_the_readme_names():
+    example = _root_text("deploy/compose.example.yaml")
+    head, service = example.split("\n  detector:\n")
+    service, secrets = service.split("\nsecrets:\n")
+    image = re.search(r"^    image: (\S+@sha256:[0-9a-f]{64})$", service, re.M).group(1)
+    assert f"`{image}`" in _root_text("README.md"), "the README names another image"
+    asked = re.search(r"BAMBU_MCP_DETECTOR_URL: http://127\.0\.0\.1:(\d+)$", head, re.M).group(1)
+    assert f'- "127.0.0.1:{asked}:3333"' in service, "the two addresses do not agree"
+    assert "http://127.0.0.1:3333/hc/" in service and "== 'ok' else 1" in service, "the health check reads no body"
+    assert "ML_API_TOKEN: ${BAMBU_MCP_DETECTOR_TOKEN:?" in service, "the token is not taken from the shell"
+    assert "BAMBU_MCP_DETECTOR_TOKEN_FILE: /run/secrets/detector_token" in head and "\n      - detector_token\n" in head
+    assert secrets.rstrip().endswith("detector_token:\n    environment: BAMBU_MCP_DETECTOR_TOKEN"), secrets
+
+
+def test_the_readme_names_every_state_and_reason_of_the_watch():
+    from camera import failure_watch
+    part = _root_text("README.md").split("### The states")[1].split("### ")[0]
+    for word in failure_watch.IDLE_REASONS | failure_watch.MISS_REASONS | failure_watch.WATCHING | {
+            "not_watching", "waiting", "stale"}:
+        assert f"`{word}`" in part, word
 
 
 if __name__ == "__main__":

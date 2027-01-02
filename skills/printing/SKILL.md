@@ -7,7 +7,7 @@ description: Start and control a print on a Bambu Lab printer. Use to get a .3mf
 
 Every tool that changes something needs `user_permission=True` and the user's go-ahead. Without it the tool only returns a refusal that names the consequence.
 
-Siblings: `printer-state` (job state, stages, HMS, pause causes and recovery), `filament` (loading, drying, K values, nozzle setup), `print-watch` (health score and alerts during the print), `camera-and-charts`, `flow-tile-judge`, `purge-tune` (waste at color changes), `raw-commands`.
+Siblings: `printer-state` (job state, stages, HMS, pause causes and recovery), `filament` (loading, drying, K values, nozzle setup), `print-watch` (the failure watch and alerts during the print), `camera-and-charts`, `flow-tile-judge`, `purge-tune` (waste at color changes), `raw-commands`.
 
 ## Order of work
 

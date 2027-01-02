@@ -235,6 +235,25 @@ def test_no_tool_docstring_tells_an_agent_to_import_python():
     assert not bad, bad
 
 
+def test_no_tool_route_or_page_speaks_of_the_old_health_score():
+    from tools import _registry
+    root = Path(__file__).resolve().parent
+    texts = {f"tool {fn.__name__}": fn.__doc__ or "" for fn in _registry.registered_tools()}
+    texts["the REST description"] = _app.test_client().get("/api/openapi.json").get_data(as_text=True)
+    pages = [root / name for name in ("README.md", "PRIVACY.md", "CLAUDE.md")]
+    pages += sorted((root / "docs").glob("*.md")) + sorted((root / "skills").rglob("*.md"))
+    pages += [root / "server.py", root / "api_server.py", root / "notifications.py"]
+    for folder in ("tools", "camera", "prompts", "resources"):
+        pages += sorted((root / folder).glob("*.py"))
+    texts |= {str(page.relative_to(root)): page.read_text(encoding="utf-8") for page in pages}
+    assert len(texts) > 150, len(texts)
+    for where, text in texts.items():
+        flat = " ".join(text.lower().split())
+        for old in ("success percent", "success probability", "success_p", "health score", "anomaly",
+                    "decision confidence", "decision_confidence", "hot_pct", "strand_score"):
+            assert old not in flat, f"{where} still says {old!r}"
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in list(globals().items()):

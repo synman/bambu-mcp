@@ -1,6 +1,6 @@
 # Bambu Lab MCP Server
 
-**Version: 1.25.6** · Follows [Semantic Versioning](https://semver.org/)
+**Version: 2.0.0** · Follows [Semantic Versioning](https://semver.org/)
 
 An MCP (Model Context Protocol) server that lets AI agents monitor and control Bambu Lab 3D
 printers. It is built on [bambu-printer-manager](https://github.com/synman/bambu-printer-manager)
@@ -23,8 +23,11 @@ MCP tool reference and REST API reference.
 - Live camera streams for every model through the bambu-mse-stream relay: RTSPS H.264 passed
   through for X1, P2S and H2 series, TLS port 6000 stills encoded once for A1 and P1, played in
   the browser as fragmented MP4 (Media Source Extensions).
+- A print failure watch: while a print runs, a detector you run beside the server judges its
+  camera pictures, and the watch reports what it sees. It never pauses or stops a print. See
+  [Print failure watch](#print-failure-watch).
 - Printer credentials encrypted at rest with AES-256-GCM, keychain-backed master key.
-- Ten skills that teach an agent to use the tools and read the results: `printing`, `print-watch`,
+- Eleven skills that teach an agent to use the tools and read the results: `printing`, `print-watch`,
   `printer-state`, `filament`, `camera-and-charts`, `raw-commands`, `flow-tile-judge`, `print-flaw-tune`, `temperature-tower`, `purge-tune` and `cad-design` (design a part, check its model and slice it). A client that
   supports the MCP Skills extension loads them itself (mcp 2.4 or later). `get_skill` reads them on any client.
   Set `BAMBU_MCP_SERVE_SKILLS=0` when a plugin delivers the skills, so the server serves none of them. The
@@ -187,7 +190,7 @@ bambu-mcp/
 ├── daemon_port.py       ← Streamable HTTP port and singleton handling
 ├── gen_docs.py          ← Generates the published docs pages and the Tools section above
 ├── make.py              ← Cross-platform venv installer
-├── camera/              ← camera relay, stream page, RTSPS and TCP-TLS clients, job monitor and analyzer
+├── camera/              ← camera relay, stream page, RTSPS and TCP-TLS clients, job monitor and failure watch
 ├── bench/               ← Measures the failure detector on public photos of failed prints
 ├── calibration/         ← Calibration scripts. `bed_fit.py` checks the lens fit on your pictures, and refits it
 ├── photo/               ← Calibration photo standard, tile and tower scoring, report pages
@@ -200,6 +203,67 @@ bambu-mcp/
 ```
 
 Trusted folders can receive every alert through `BAMBU_MCP_ALERT_PLUGINS`; see [Alert plug-ins](docs/operators-guide.md#alert-plug-ins).
+
+## Print failure watch
+
+While a print runs, the server takes a picture from the printer's camera about every 10 seconds. A
+detector that you run beside the server judges each one. From the scores the server works out how the
+print is going, and raises an alert when it looks like it is failing. The watch never pauses or stops a
+print.
+
+### What it needs
+
+The detector is the one from the Obico project. Run it as its own container, from its own image, under
+the AGPL-3.0 licence of that project. This server holds none of its code. The example in
+`deploy/compose.example.yaml` shows it as an optional service.
+
+- Image: `ghcr.io/thespaghettidetective/obico-ml-api-cpu:2026.12.28-g49d1f0d6@sha256:5c2583a77b6afb701d0d26927d6e8ef023222463fe0e80545beb834e70861da1`.
+  It is pinned because another model moves the scores the alert limits were measured on.
+- It listens on port 3333 in the container. Its health page is `/hc/`, and its body is `ok` when the
+  model is loaded. Loading can take over two minutes.
+- It takes its token from the environment variable `ML_API_TOKEN`. With that empty, it answers anyone
+  who can reach it.
+- It fetches each picture from this server itself, and gives up when the connection takes over
+  0.1 seconds. So it must run close by: on the same machine or on the same wired network.
+- It needs about 1 GB of memory and 4 CPU cores at most. One picture takes about 2 seconds on a desktop CPU.
+
+Two settings on this server turn the watch on:
+
+- `BAMBU_MCP_DETECTOR_URL`: the address of the detector, for example `http://127.0.0.1:25200`.
+- `BAMBU_MCP_DETECTOR_TOKEN_FILE`: a file that holds the detector's token. It must be the same value
+  as the detector's `ML_API_TOKEN`.
+
+The detector must be able to reach this server at `BAMBU_MCP_PUBLIC_HOST` on the REST port, because it
+fetches each picture from there. When it cannot, the watch reads `not_watching` with the reason
+`detector_down` after three pictures in a row that it could not judge, and the `watch_lost` alert is
+raised. With `BAMBU_MCP_DETECTOR_URL` unset, the reason is `no_detector`, and there is no failure watch.
+
+### The states
+
+- `not_watching`: no judgement now. The reason says why, for example `waiting`, `no_job`, `paused`,
+  `stage`, `no_detector`, `no_camera`, `no_picture`, `too_dark`, `same_picture`, `detector_down`,
+  `light_off` or `stale`.
+- `starting`: the first 29 judged pictures of the job.
+- `clear`: the trend is low. The trend is the average score of the recent pictures, less what this
+  camera usually scores.
+- `suspect`: the trend is between the two limits, and not far above this print's own average.
+- `failing`: the trend is over the high limit, or it is between the two and far above this print's own
+  average. It stays `failing` until the trend has been low for six judged pictures in a row.
+
+The alerts are `failure_suspected` (when the watch first reads `failing`), `failure_cleared`,
+`watch_lost`, `watch_restored`, `watch_off` (no detector or no camera) and `light_turned_on`.
+
+### What it cannot do
+
+- It knows no cause. A `failing` reading says the picture looks like a failure, not why.
+- It can miss a failure.
+- On a printer with no lens fit, every box counts, because the server cannot tell which boxes are on the bed.
+- With no detector set, there is no failure watch at all.
+
+### Spot checks
+
+A spot check confirms or drops one spot that someone already marked on a photo, and it can confirm
+only on a printer whose bed slides, such as the A1 and the A1 mini.
 
 ## Logging
 
@@ -237,8 +301,8 @@ or an error, and it writes one WARNING line for every change. `POST /api/set_log
 ## Versioning
 
 The version of record is `__version__` in `server.py`, plain semver with no suffix. `pyproject.toml`
-repeats it, and `test_version.py` fails when the two differ. The README header line
-carries a copy that `python make.py version-sync` refreshes. The MCP `initialize` response reports it
+repeats it, and so does the README header line, which `python make.py version-sync` refreshes.
+`test_version.py` fails when one of the three differs. The MCP `initialize` response reports it
 as `serverInfo.version`. The REST OpenAPI `info.version` and the mDNS record read the same constant.
 Nothing derives it from package metadata.
 

@@ -333,6 +333,8 @@ The server runs on mcp 1.26 and on mcp 2.x. `sdk.py` is the only file that knows
 | `BAMBU_MCP_LOG_KEEP` | rotated log files kept, gzipped as `<log file>.N.gz` | `5` |
 | `BAMBU_MCP_LOG_MAX_DAYS` | days after which a rotated log file is deleted | `14` |
 | `BAMBU_MCP_ALERT_PLUGINS` | absolute folders of alert plug-ins, split by `:` (see Alert plug-ins) | unset: none |
+| `BAMBU_MCP_DETECTOR_URL` | address of the print failure detector, for example `http://127.0.0.1:25200`; see Print failure watch | unset: no failure watch |
+| `BAMBU_MCP_DETECTOR_TOKEN_FILE` | file that holds the detector's token, sent as a bearer token; the same value as the detector's `ML_API_TOKEN` | unset |
 
 With a token set, every MCP tool call needs `Authorization: Bearer <token>`, and so do every REST
 write, `/api/dump_log`, `/api/upload_file_to_host` and `/api/download_file_from_printer`. A refusal is
@@ -350,6 +352,25 @@ save, so the store is not lost. An updater that recreates the container without 
 the start, so recreate it through compose. `upload_file` and `download_file` paths are
 paths inside the container. To send a file from another machine, `POST /api/upload_file_to_host`,
 then `POST /api/upload_file_to_printer` with `src=<that file name>` and `dest=<remote path>`.
+
+## Print failure watch
+
+The two detector settings are in the table above. The README's Print failure watch section says what
+the detector is, what it needs and what the states mean.
+
+How to read the watch:
+
+- `get_pending_alerts(name)` returns and removes the alerts queued for the printer. `clear=False` only peeks.
+- `analyze_active_job(name, categories)` takes and judges a fresh picture. Its answer carries the watch's
+  state, reason and lift. `open_job_state(name)` shows the last judged picture.
+- `job_health_<printer>.json` in `~/.bambu-mcp` holds the reading: `state`, `reason`, `lift`, `frame_score`,
+  `run_id`, `timestamp`, `layer_stall_minutes` and `telemetry_age_s`. It is rewritten when the state or
+  reason changes, and at least every 50 seconds while the print runs.
+
+The `watch_light` preference lets the server turn the chamber light on by itself, once per job, when it
+finds the light off during a running print. It is off at first. To turn it on, store it with
+`set_user_pref(name, "watch_light", True, user_permission=True)`. Any other `user_permission` value is
+refused, and nothing is stored.
 
 ## Alert plug-ins
 

@@ -102,7 +102,7 @@ def get_snapshot(name: str, resolution: str = "native", quality: int = 85, inclu
 
         Named profiles (documentation-only — the agent picks resolution + quality):
           native   resolution="native"  quality=85  ~1-4 MB    Calibration, max fidelity
-          high     resolution="1080p"   quality=85  ~500KB-2MB Anomaly detection, strand analysis
+          high     resolution="1080p"   quality=85  ~500KB-2MB Close look at one spot
           standard resolution="720p"    quality=75  ~200-400KB Routine AI analysis (default)
           low      resolution="480p"    quality=65  ~80-150KB  Quick status checks
           preview  resolution="180p"    quality=55  ~20-40KB   Thumbnails, rapid overviews

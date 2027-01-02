@@ -81,6 +81,11 @@ def test_pyproject_version_equals_the_server_constant():
     assert declared == server.__version__, f"pyproject {declared} != server.__version__ {server.__version__}"
 
 
+def test_the_readme_header_carries_the_constant():
+    shown = re.search(r"^\*\*Version: ([\d.]+)\*\*", (ROOT / "README.md").read_text(encoding="utf-8"), re.M).group(1)
+    assert shown == server.__version__, f"README says {shown}: run python make.py version-sync"
+
+
 def test_the_lowlevel_server_carries_the_constant():
     assert sdk.server_version(server.mcp) == server.__version__
 

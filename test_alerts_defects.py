@@ -785,6 +785,22 @@ def test_the_tap_gets_a_copy_and_its_failure_loses_no_alert():
     assert len(got) == 1, got
 
 
+def test_the_log_lines_of_a_job_alert_and_a_failure_watch_alert_keep_their_form():
+    # Outside readers parse these lines: the logger name, the level, and the text word for word.
+    logger = logging.getLogger("bambu_mcp.notifications")
+    was = logger.level
+    logger.setLevel(logging.INFO)  # the server's default level
+    try:
+        with _rig() as (_, _step, alerts), _logged("bambu_mcp.notifications") as lines:
+            alerts.mgr.raise_alert(_NAME, "job_started", "medium", {"job_name": "example.test"})
+            alerts.mgr.raise_alert(_NAME, "watch_lost", "high", {"reason": "detector_down"})
+    finally:
+        logger.setLevel(was)
+    job = f"notifications[{_NAME}]: job_started (medium) payload={{'job_name': 'example.test'}}"
+    assert ("INFO", job) in lines, lines
+    assert ("INFO", f"notifications[{_NAME}]: watch_lost (high) payload={{'reason': 'detector_down'}}") in lines, lines
+
+
 if __name__ == "__main__":
     failed = 0
     for _n, _f in sorted(globals().items()):

@@ -2823,7 +2823,7 @@ def _build_app():
 
         Named profiles (agent guidance):
           native   resolution=native  quality=85  ~1–4 MB/frame  Max fidelity
-          high     resolution=1080p   quality=85  ~500KB–2MB     Anomaly detection
+          high     resolution=1080p   quality=85  ~500KB–2MB     Close look at one spot
           standard resolution=720p    quality=75  ~200–400KB     Routine analysis ⚠️ default for agents
           low      resolution=480p    quality=65  ~80–150KB      Quick status checks
           preview  resolution=180p    quality=55  ~20–40KB       Thumbnails

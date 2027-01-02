@@ -292,7 +292,7 @@ def get_snapshot(name: str, resolution: str = "native", quality: int = 85, inclu
 
     Named profiles (documentation-only — agent picks resolution + quality):
       native   resolution="native"  quality=85  ~1–4 MB    Calibration, max fidelity
-      high     resolution="1080p"   quality=85  ~500KB–2MB Anomaly detection, strand analysis
+      high     resolution="1080p"   quality=85  ~500KB–2MB Close look at one spot
       standard resolution="720p"    quality=75  ~200–400KB Routine AI analysis (default)
       low      resolution="480p"    quality=65  ~80–150KB  Quick status checks
       preview  resolution="180p"    quality=55  ~20–40KB   Thumbnails, rapid overviews
@@ -796,11 +796,12 @@ def analyze_active_job(name: str, categories: list | None = None) -> dict:
     This tool never feeds the failure watch and never sends anything to the printer.
 
     What the states mean. ``state`` is the watch's state: ``starting`` while it has judged fewer than 30
-    frames of the job, ``clear`` when the trend reads low, ``suspect`` when the trend reads high but not
-    yet for long enough to call a failure, ``failing`` when the trend has stayed high, and ``not_watching``
-    when no frame is being judged, with ``reason`` saying why (``waiting``, ``no_picture``, ``too_dark``,
-    ``same_picture``, ``detector_down``, ``light_off``, ``no_job``, ``paused``, ``stage``, ``no_detector``,
-    ``no_camera`` or ``stale``). ``suspect`` is a look and not an alarm: it means the picture is worth a
+    frames of the job, ``clear`` when the trend reads low, ``suspect`` when it reads between the two limits and
+    not far above this print's own average, ``failing`` when it reads over the high limit or far above that
+    average, until it has read low for six judged frames in a row, and ``not_watching`` when no frame is being
+    judged, with ``reason`` saying why (``waiting``, ``no_picture``, ``too_dark``, ``same_picture``,
+    ``detector_down``, ``light_off``, ``no_job``, ``paused``, ``stage``, ``no_detector``, ``no_camera`` or
+    ``stale``). ``suspect`` is a look and not an alarm: it means the picture is worth a
     second look. Only ``failing`` is the watch's alarm.
 
     The number. ``frame_score`` is the detector's sum of confidences over the boxes that sit on the bed. It

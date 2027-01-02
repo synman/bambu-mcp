@@ -28,12 +28,39 @@ services:
       # printf %s "$TOKEN" | shasum -a 256. The hash only, never the token.
       BAMBU_MCP_ADMIN_TOKEN_SHA256: ${BAMBU_MCP_ADMIN_TOKEN_SHA256:?set the token hash}
       BAMBU_MCP_SECRETS_KEY_FILE: /run/secrets/master_key
+      # The failure watch's detector, the service below. Both lines go with it.
+      BAMBU_MCP_DETECTOR_URL: http://127.0.0.1:25200
+      BAMBU_MCP_DETECTOR_TOKEN_FILE: /run/secrets/detector_token
       # BAMBU_MCP_ALERT_PLUGINS: /data/plugins/example_plugin  (trusted folders only, split by ":")
     secrets:
       - master_key
+      - detector_token
     volumes:
       - ./state:/data
+  # Optional: the detector of the print failure watch, from the Obico project (AGPL-3.0), run unchanged.
+  # Leave it out, with the two BAMBU_MCP_DETECTOR_ lines and both detector_token entries, and there is no
+  # failure watch.
+  detector:
+    image: ghcr.io/thespaghettidetective/obico-ml-api-cpu:2026.12.28-g49d1f0d6@sha256:5c2583a77b6afb701d0d26927d6e8ef023222463fe0e80545beb834e70861da1
+    container_name: bambu-mcp-detector
+    init: true
+    restart: unless-stopped
+    cpus: 4
+    mem_limit: 1g
+    ports:
+      - "127.0.0.1:25200:3333"
+    environment:
+      ML_API_TOKEN: ${BAMBU_MCP_DETECTOR_TOKEN:?set the detector token}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys, urllib.request as r; b = r.urlopen('http://127.0.0.1:3333/hc/', timeout=4); sys.exit(0 if b.read().decode().strip() == 'ok' else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 140s
 secrets:
   master_key:
     # The 32-byte store key as hex or base64, from the shell that runs compose.
     environment: BAMBU_MCP_MASTER_KEY
+  # The detector's token, from the shell that runs compose. The same value as the detector's ML_API_TOKEN.
+  detector_token:
+    environment: BAMBU_MCP_DETECTOR_TOKEN
