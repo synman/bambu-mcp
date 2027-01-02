@@ -180,7 +180,8 @@ def _app(path: str, query: str = "") -> tuple[str, bytes]:
 
 
 def _p(rid: str, truth: str, score: float, **extra) -> dict:
-    row = {"id": rid, "set": rid.split("/")[0], "print_id": rid, "truth": truth, "score": score, "tangle": 0.05}
+    row = {"id": rid, "set": rid.split("/")[0], "print_id": rid, "truth": truth, "score": score, "tangle": 0.05,
+           "place": [0.5, 0.5]}
     return {**row, **extra}
 
 
@@ -397,9 +398,12 @@ def test_photos_biggest_tangle_of_several() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         _write(root / "images/test/t.png", _pic("PNG"))
-        _write(root / "labels/test/t.txt", "0 0.5 0.5 0.9 0.9\n3 0.5 0.5 0.2 0.1\n3 0.5 0.5 0.1 0.5\n")
-        (got,) = photos.photos(root)
-    assert abs(got.tangle - 0.05) < 1e-9, got.tangle
+        _write(root / "labels/test/t.txt", "0 0.5 0.5 0.9 0.9\n3 0.1 0.2 0.2 0.1\n3 0.3 0.7 0.1 0.5\n")
+        _write(root / "images/test/u.png", _pic("PNG"))
+        _write(root / "labels/test/u.txt", "0 0.5 0.5 0.9 0.9\n")
+        got, good = photos.photos(root)
+    assert abs(got.tangle - 0.05) < 1e-9 and got.place == (0.3, 0.7), got
+    assert good.tangle is None and good.place is None, good
 
 
 def test_own_out_of_time_order_left_out_count_and_bad_rows_refused() -> None:
@@ -458,6 +462,17 @@ def test_own_frames_use_their_printer_model_bed_and_views_only_if_asked() -> Non
         viewed = run._measure(_photo("b.jpg", frame, None), "http://x", True)
     assert on_h2d["score"] == 0.0 and abs(unknown["score"] - 0.9) < 1e-9, (on_h2d, unknown)
     assert "views" not in on_h2d and len(viewed["views"]) == 4
+    assert on_h2d["place"] is None
+
+
+def test_the_run_file_keeps_where_the_tangle_is() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        _write(Path(tmp) / "images/test/t.png", _pic("PNG"))
+        _write(Path(tmp) / "labels/test/t.txt", "3 0.3 0.7 0.1 0.5\n")
+        (photo,) = photos.photos(Path(tmp))
+    with mock.patch.object(detector, "detect", lambda jpeg, base: []):
+        line = json.loads(json.dumps(run._measure(photo, "http://x", False)))
+    assert line["place"] == [0.3, 0.7] and abs(line["tangle"] - 0.05) < 1e-9, line
 
 
 def test_run_limit_counts_new_photos_errors_run_again_and_last_line_numbers() -> None:
@@ -565,6 +580,23 @@ def test_scores_at_the_limits_and_tangle_sizes_at_their_edges() -> None:
     lines = report.render(edges, None)
     for size in ("under 2%", "2 to 8%", "over 8%"):
         assert _find(lines, f"tangle {size}: catch at 0.38 1 of 1").endswith("(100.0%)")
+
+
+def test_the_thirds_of_the_picture_at_their_edges_and_a_failure_with_no_place() -> None:
+    third = 1 / 3
+    rows = [_p("skz/a", "failure", 0.5, place=[0.0, 2 * third]), _p("skz/b", "failure", 0.1, place=[0.33, 1.0]),
+            _p("skz/c", "failure", 0.5, place=[third, 0.66]), _p("skz/d", "failure", 0.5, place=[2 * third, 0.33]),
+            _p("skz/e", "failure", 0.5, place=[1.0, third]), _p("skz/g", "good", 0.5, place=None)]
+    want = {"left": "1 of 2", "middle across": "1 of 1", "right": "2 of 2",
+            "upper": "1 of 1", "middle down": "2 of 2", "lower": "1 of 2"}
+    lines = report.render(rows, None)
+    for name, got in want.items():
+        assert f"catch at 0.38 {got} (" in _find(lines, f"tangle in the {name} third"), (name, lines)
+    assert not [line for line in lines if "no place" in line]
+    old = _p("skz/o", "failure", 0.5)
+    del old["place"]  # a run file from before the place was kept
+    lines = report.render([*rows, old, _p("skz/n", "failure", 0.5, place=None)], None)
+    assert _find(lines, "no place in the run file").endswith(": 2") and "1 of 2" in _find(lines, "the lower third")
 
 
 def test_old_score_is_the_sum_of_its_boxes_and_only_failures_compare() -> None:

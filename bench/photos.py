@@ -1,7 +1,8 @@
 """The bench photos as one stream: SKZ and Javiai from a fetch folder, and a folder of our own frames.
 
 photos(DIR, own) yields each photo once: its truth (failure, good or other), the share of the picture its biggest
-labelled tangle covers (or None), and its bytes as they are in the file. Imports nothing from the repo.
+labelled tangle covers and where that tangle's middle is (or None), and its bytes as they are in the file. Imports
+nothing from the repo.
 """
 from __future__ import annotations
 
@@ -34,6 +35,7 @@ class Photo:
     tangle: float | None
     load: Callable[[], bytes]
     own: dict | None = None  # our frames only: OWN_META
+    place: tuple[float, float] | None = None  # the middle of the biggest tangle: share from the left, from the top
 
 
 def _skz(root: Path) -> Iterator[Photo]:
@@ -42,10 +44,10 @@ def _skz(root: Path) -> Iterator[Photo]:
             text = (root / "labels" / split / (img.stem + ".txt")).read_text()
             rows = [[float(v) for v in line.split()] for line in text.splitlines() if line.strip()]  # class x y w h
             kinds = {int(r[0]) for r in rows}
-            areas = [r[3] * r[4] for r in rows if int(r[0]) == 3]
+            big = max((r for r in rows if int(r[0]) == 3), key=lambda r: r[3] * r[4], default=None)
             truth = "failure" if 3 in kinds else "other" if kinds - {0, 1, 2} else "good"
-            yield Photo(f"skz/{img.stem}", "skz", img.stem.split("__")[0], truth, max(areas, default=None),
-                        img.read_bytes)
+            yield Photo(f"skz/{img.stem}", "skz", img.stem.split("__")[0], truth, big and big[3] * big[4],
+                        img.read_bytes, place=big and (big[1], big[2]))
 
 
 def _javiai(root: Path) -> Iterator[Photo]:

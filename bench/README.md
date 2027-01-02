@@ -56,7 +56,11 @@ Run on 2027-01-02 against the detector image `ghcr.io/thespaghettidetective/obic
 
 - The size of the tangle decides. At 0.38 it caught 67 of 181 failures (37.0%) where the tangle covers under 2% of
   the picture, 93 of 107 (86.9%) at 2 to 8%, and 17 of 20 (85.0%) over 8%.
+- It catches over all of the picture where there were tangles to catch. By the middle of the biggest tangle: 57 of 93
+  (61.3%) in the lower third, 120 of 215 (55.8%) in the middle third, 53 of 82 (64.6%) in the left third. No SKZ failure
+  sits in the upper or the right third, so those two are not measured.
 - Crops of the picture add catches and false calls. With the crops beside the full picture, SKZ goes to 213 of 308
   (69.2%) caught and 4 of 280 (1.4%) false. The server judges the full picture only.
 - Against an earlier run of the same detector, 7 SKZ failures changed side at 0.38.
 - It says nothing about our own printers failing: no such photo was in the run.
+- No photo is labelled as showing tree supports, which can look like a tangle. A false call on them is not measured.

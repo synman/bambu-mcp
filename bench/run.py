@@ -59,7 +59,7 @@ def _marked(jpeg: bytes, size: tuple[int, int], model: str | None, frame_base: s
 
 def _measure(photo, frame_base: str, views: bool) -> dict:
     line = {"id": photo.id, "set": photo.set, "print_id": photo.print_id, "truth": photo.truth,
-            "tangle": photo.tangle, "own": photo.own}
+            "tangle": photo.tangle, "place": photo.place, "own": photo.own}
     start = time.perf_counter()
     try:
         data = photo.load()

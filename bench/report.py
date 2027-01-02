@@ -13,6 +13,8 @@ from pathlib import Path
 
 LOW, HIGH = 0.38, 0.78
 TANGLE = (("under 2%", 0.0, 0.02), ("2 to 8%", 0.02, 0.08), ("over 8%", 0.08, 1.01))
+PLACES = (("left", 0, 0.0, 1 / 3), ("middle across", 0, 1 / 3, 2 / 3), ("right", 0, 2 / 3, 1.01),
+          ("upper", 1, 0.0, 1 / 3), ("middle down", 1, 1 / 3, 2 / 3), ("lower", 1, 2 / 3, 1.01))
 FIELDS = ("printer_model", "filament", "plate", "chamber_light")
 COMPARE_MAX = 15
 
@@ -74,6 +76,13 @@ def render(rows: list[dict], changed) -> list[str]:
     for name, lo, hi in TANGLE:
         part = [r for r in fails if lo <= r["tangle"] < hi]
         out.append(f"{fail_tag}, failures with tangle {name}: catch at 0.38 {fmt(*rate(part, 'failure', LOW))}")
+    placed = [r for r in fails if r.get("place")]
+    for name, axis, lo, hi in PLACES:
+        part = [r for r in placed if lo <= r["place"][axis] < hi]
+        out.append(f"{fail_tag}, tangle in the {name} third of the picture: catch at 0.38 "
+                   f"{fmt(*rate(part, 'failure', LOW))}")
+    if len(placed) < len(fails):
+        out.append(f"{fail_tag}, left out of the thirds, no place in the run file: {len(fails) - len(placed)}")
     by_print: dict[str, list[float]] = defaultdict(list)
     for r in fails:
         by_print[r["print_id"]].append(r["score"])
