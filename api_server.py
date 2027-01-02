@@ -95,10 +95,10 @@ def _safe_upload_path(name: str) -> Path | None:
 
 DEFAULT_PRINTER = os.environ.get("BAMBU_API_PRINTER", "")
 
-# Job-health fields /api/monitoring_series serves from the job monitor's history rather than from the
+# Failure-watch fields /api/monitoring_series serves from the job monitor's history rather than from the
 # telemetry collector. The single definition: tools/url_factory.py imports it to validate the `field`
 # argument of get_monitoring_series, so tool and route cannot disagree about what the route serves.
-_HEALTH_FIELDS = ("success_pct", "confidence", "hot_pct", "strand_score", "diff_score", "remaining_min")
+_HEALTH_FIELDS = ("frame_score", "lift", "remaining_min")
 
 # Inclusive bounds of the JPEG quality /api/snapshot accepts (Pillow's meaningful range). Also imported by
 # tools/url_factory.py so get_snapshot rejects the same values the route does.
@@ -297,6 +297,7 @@ _ROUTE_PARAM_DESCRIPTIONS: dict[tuple[str, str], str] = {
     ("set_user_pref",                   "printer"):     "Printer name the preference belongs to.",
     ("set_user_pref",                   "key"):         "Preference key, e.g. bed_leveling or ams0:target_temp.",
     ("set_user_pref",                   "value"):       "Value to store. Send a JSON body to keep its type; a form or query value is stored as a string.",
+    ("set_user_pref",                   "user_permission"): "Must be the JSON boolean true to store a key ending in :watch_light; ignored for other keys.",
     # ── AI detectors ───────────────────────────────────────────────────────────
     ("set_buildplate_marker_detector",  "enabled"):     "Enable or disable the detector.",
     ("set_first_layer_inspection",      "enabled"):     "Enable or disable first-layer LiDAR/camera inspection.",
@@ -749,25 +750,34 @@ _ROUTE_EXAMPLES: dict[str, dict] = {
     },
     "analyze_active_job": {
         "response": {
-            "verdict": "clean",
-            "anomaly_score": 0.04,
-            "hot_pct": 0.03,
-            "strand_score": 0.02,
-            "diff_score": 0.06,
-            "reference_age_s": 312.4,
-            "success_probability": 0.95,
-            "decision_confidence": 0.82,
-            "factor_contributions": {"material": 0.04, "platform": 0.0, "anomaly": 0.026, "thermal": 0.0, "humidity": 0.0, "stability": 0.0, "settings": 0.0, "progress": 0.29},
-            "stable_verdict": None,
-            "stage": 255,
-            "stage_name": "printing",
-            "stage_gated": False,
+            "state": "clear",
+            "reason": "",
+            "stage": "",
+            "detail": "",
+            "judged": 34,
+            "lift": -0.12,
+            "print_lift": -0.08,
+            "run_id": "1798875397-job-1",
+            "frame_score": 0.21,
+            "boxes": [{"confidence": 0.21, "cx": 840, "cy": 540, "w": 10, "h": 10, "on_bed": True}],
+            "frame_width": 1680,
+            "frame_height": 1080,
+            "frame_error": None,
+            "job_name": "benchy.3mf",
+            "gcode_state": "RUNNING",
             "layer": 32,
-            "quality": "preview",
-            "timestamp": "2026-03-08T12:00:00",
-            "job_state_composite_jpg": "data:image/jpeg;base64,...",
+            "total_layers": 120,
+            "progress_pct": 27,
+            "remaining_min": 41,
+            "layer_stall_minutes": 0.4,
+            "telemetry_age_s": 1.2,
+            "printer_detectors": {"spaghetti_detector": "on, low", "airprinting_detector": "off",
+                                  "purgechutepileup_detector": "on, medium"},
+            "last": None,
+            "timestamp": "2026-03-08T12:00:00+00:00",
+            "picture_jpg": "data:image/jpeg;base64,...",
         },
-        "params": {"printer": "H2D", "quality": "auto", "categories": "X"},
+        "params": {"printer": "H2D", "categories": "X"},
     },
     "get_openapi_spec": {
         "response": {"openapi": "3.0.3", "info": {"title": "bambu-mcp API", "version": "1.0.0"}},
@@ -2749,51 +2759,35 @@ def _build_app():
 
     @app.route("/api/analyze_active_job")
     def analyze_active_job():
-        """Capture the live camera frame and produce a full active job state report.
+        """Take one fresh picture of the printer's camera, have the failure detector judge it, and report that
+        with the failure watch's own reading of the print.
 
-        Returns a cohesive suite of digital assets representing every meaningful
-        dimension of the active print job: project identity, live camera reality,
-        anomaly detection (spaghetti/strand sub-module), print health, and a
-        composite dashboard. All images use the HUD design system (dark palette,
-        verdict badges, zone overlays).
+        The watch's reading (state, reason, lift, the job) comes from the monitor; the picture is judged now and
+        is never fed to the monitor. ``suspect`` is a look and not an alarm. ``frame_score`` is the detector's sum
+        of confidences over the boxes on the bed, not a percent. A part hidden by the gantry or out of view is not
+        seen. The detector knows failure only, not surface quality. A base64 text is not a look at the picture.
 
         Query parameters:
-          printer         — printer name (required)
-          store_reference — "true" to store the current frame as the diff baseline
-          quality         — "auto" | "preview" | "standard" | "full"
-                            auto scales with verdict severity (clean=preview,
-                            warning=standard, critical=full)
-          categories      — comma-separated asset category letters to include
-                            (default "X" — composite only):
-                            P = project_thumbnail_png + project_layout_png
-                            C = raw_png + diff_png
-                            D = air_zone_png + mask_png + annotated_png +
-                                heat_png + edge_png
-                            H = health_panel_png
-                            X = job_state_composite_jpg (default primary output)
+          printer     — printer name (required)
+          categories  — comma-separated picture letters (default "X"):
+                        X = picture_jpg, the fresh picture with its boxes drawn
+                        C = raw_jpg, the camera's own JPEG
+                        P = project_thumbnail_png + project_layout_png, the job's plate pictures
 
-        Response fields (always present):
-          verdict               — "clean" | "warning" | "critical"
-          anomaly_score         — composite anomaly score (0–1)
-          hot_pct               — bright-pixel fraction in air zone
-          strand_score          — directional strand-likelihood (0–1)
-          diff_score            — frame-diff from reference, or null
-          reference_age_s       — age of reference frame in seconds, or null
-          success_probability   — Bayesian print health score (0–1; 1.0 = fully healthy)
-          decision_confidence   — agent's ability to assess failure given current data (0–1)
-          factor_contributions  — dict of 8 Bayesian factor scores for radar chart (0–1 each)
-          stable_verdict        — always null here: one frame cannot be steady
-          stage                 — current printer stage code
-          stage_name            — human-readable stage name
-          stage_gated           — true when analysis is skipped due to non-printing stage
-          layer                 — current layer number
-          quality               — resolved quality tier used
-          timestamp             — ISO8601 capture time
+        Response fields (always present, values null when not known):
+          state, reason, stage, detail, judged, lift, print_lift, run_id — the failure watch's reading
+          frame_score, boxes, frame_width, frame_height, frame_error — the fresh picture's judgement
+          job_name, gcode_state, layer, total_layers, progress_pct, remaining_min,
+          layer_stall_minutes, telemetry_age_s — the print
+          printer_detectors — one text per supported detector: off, on, or on, <sensitivity> (low, medium or high)
+          last — the watch's last judged frame without its boxes, only when it is from an earlier run
+          timestamp — when the picture was taken (ISO 8601, UTC)
 
         Error responses:
-          400 {"error": "no_active_job"} — gcode_state is IDLE/FINISH/FAILED
-          400 {"error": "no_camera"}     — printer has no camera
-          400 {"error": "not_connected"} — MQTT session not active
+          400 {"error": "invalid_category"} — a category letter other than X, C or P
+          400 {"error": "no_camera"}        — printer has no camera
+          400 {"error": "not_connected"}    — MQTT session not active
+          400 {"error": "stream_failed"}    — the camera frame could not be captured
         """
         log.debug("analyze_active_job: called")
         import importlib
@@ -2801,17 +2795,10 @@ def _build_app():
             p, printer_name = _get_printer(_rargs())
             if p is None:
                 return jsonify({"error": "not_connected"}), 400
-            store_ref    = _rargs().get("store_reference", "false").lower() == "true"
-            quality      = _rargs().get("quality", "auto")
-            cats_raw     = _rargs().get("categories", "")
-            categories   = [c.strip() for c in cats_raw.split(",") if c.strip()] or None
+            cats_raw   = _rargs().get("categories", "")
+            categories = [c.strip() for c in cats_raw.split(",") if c.strip()] or None
             cam = importlib.import_module("tools.camera")
-            result = cam.analyze_active_job(
-                printer_name,
-                store_as_reference=store_ref,
-                quality=quality,
-                categories=categories,
-            )
+            result = cam.analyze_active_job(printer_name, categories=categories)
             if "error" in result:
                 return jsonify(result), 400
             return jsonify(result)
@@ -3075,12 +3062,14 @@ def _build_app():
         """Set a stored preference for a printer+key pair.
 
         JSON body:
-          printer — printer name (required)
-          key     — preference key, e.g. "bed_leveling" (required)
-          value   — value to store (required; any JSON-serializable type)
+          printer         — printer name (required)
+          key             — preference key, e.g. "bed_leveling" (required)
+          value           — value to store (required; any JSON-serializable type)
+          user_permission — must be the JSON boolean true to store a key ending in ":watch_light", which lets
+                            the server turn the chamber light on by itself; any other key ignores it
 
-        Returns {"success": true}.
-        No write operation on the printer — no user_permission required.
+        Returns {"success": true}. A ":watch_light" key without the boolean true is answered 400
+        {"error": "permission_required", "detail": ...} and nothing is stored.
         """
         log.debug("set_user_pref: called")
         args = _rargs()
@@ -3090,9 +3079,14 @@ def _build_app():
             return _err("printer, key, and value are required", HTTPStatus.BAD_REQUEST)
         if "value" not in args:
             return _err("printer, key, and value are required", HTTPStatus.BAD_REQUEST)
+        from tools.system import _pref_refused
+        full_key = f"{printer_name}:{key}"
+        if _pref_refused(full_key, _rargs().get("user_permission")):
+            return jsonify({"error": "permission_required",
+                            "detail": f"{full_key} turns the chamber light on by itself: store it only with "
+                                      f"user_permission=true"}), HTTPStatus.BAD_REQUEST
         try:
             from user_prefs import set_pref
-            full_key = f"{printer_name}:{key}"
             value = _rargs().get("value")
             set_pref(full_key, value)
             log.debug("set_user_pref: %s ← %r", full_key, value)
@@ -3138,7 +3132,7 @@ def _build_app():
             if data is None:
                 return jsonify({"error": "not_connected"}), HTTPStatus.BAD_REQUEST
             from camera import job_monitor as _jm
-            health_history = _jm.get_health_history(printer_name)
+            health_history = _jm.get_watch_history(printer_name)
             if health_history:
                 if raw:
                     data["health"] = health_history
@@ -3176,7 +3170,7 @@ def _build_app():
                 from camera import job_monitor as _jm
                 if data_collector.get_summary(printer_name) is None:
                     return jsonify({"error": "not_connected"}), HTTPStatus.BAD_REQUEST
-                history = _jm.get_health_history(printer_name)
+                history = _jm.get_watch_history(printer_name)
                 series_data = [{"t": r["ts"], "v": r[field]} for r in history if r.get(field) is not None]
                 return jsonify({"field": field, "series": {"name": field, "data": series_data}})
             series = data_collector.get_collection(printer_name, field)

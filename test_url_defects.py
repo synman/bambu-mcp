@@ -151,7 +151,7 @@ def test_snapshot_resolution_is_validated_against_the_camera_set():
 def test_series_field_is_validated_against_what_the_daemon_serves():
     assert len(TELEMETRY_FIELDS) == 12, TELEMETRY_FIELDS
     HEALTH_FIELDS = _health_fields()
-    assert len(HEALTH_FIELDS) == 6, HEALTH_FIELDS
+    assert len(HEALTH_FIELDS) == 3, HEALTH_FIELDS
     with _Stub():
         for field in TELEMETRY_FIELDS + HEALTH_FIELDS:
             r = url_factory.get_monitoring_series(PLAIN, field)
@@ -305,7 +305,7 @@ def test_snapshot_openapi_still_types_quality_as_integer():
 def test_health_fields_is_one_module_constant_shared_by_route_and_tool():
     hf = getattr(api_server, "_HEALTH_FIELDS", None)
     assert hf is not None, "api_server has no module-level _HEALTH_FIELDS"
-    assert len(hf) == 6 and len(set(hf)) == 6, hf
+    assert len(hf) == 3 and len(set(hf)) == 3, hf
     assert url_factory._HEALTH_FIELDS is hf, "url_factory carries its own copy of the health-field set"
     route = _app.view_functions["monitoring_series_route"]
     assert "_HEALTH_FIELDS" in route.__code__.co_names, "monitoring_series route does not read the module constant"
@@ -342,10 +342,10 @@ def test_the_monitoring_tools_read_the_health_field_constant_and_do_not_spell_it
     from tools import system
     for fn in (system.get_monitoring_history, system.get_monitoring_series):
         src = inspect.getsource(fn)
-        assert '"success_pct"' not in src, f"{fn.__name__} spells the health-field list out"
+        assert '"frame_score"' not in src, f"{fn.__name__} spells the health-field list out"
         assert "_HEALTH_FIELDS" in src, f"{fn.__name__} does not read api_server._HEALTH_FIELDS"
     routes = Path(api_server.__file__).read_text(encoding="utf-8")
-    assert routes.count('"success_pct", "confidence"') == 1, "a route spells the health-field list out again"
+    assert routes.count('"frame_score", "lift"') == 1, "a route spells the health-field list out again"
 
 
 if __name__ == "__main__":

@@ -1,210 +1,102 @@
-# How the two numbers are built
+# The failure watch: the numbers
 
-## anomaly_score
+The long form of the failure watch in `SKILL.md`. Every number here is in the code:
+`camera/failure_watch.py` (averages, trend, latch, misses), `camera/job_monitor.py` (ticks, stale rule, files),
+`camera/job_analyzer.py` (stage gate), `notifications.py` (alert severities).
 
-Weighted sum, each signal scaled to 0-1, weights renormalised to sum to 1, capped at 1.
+## Pictures and ticks
 
-| Signal | Base weight | Scaled as |
+- One picture each 10 s (`WATCH_PERIOD_S` = 10) while the job is RUNNING.
+- `frame_score` = the sum of the detector's confidences for the boxes on the bed. A box off the bed is listed in
+  the answer and not counted.
+- A picture whose mean grey is under 16 (`DARK_FLOOR`) is `too_dark`.
+- A picture with the same bytes as the one before is `same_picture`.
+- The chamber light is off, or came on less than 6 s ago (`LIGHT_SETTLE_S`): `light_off`.
+- Stage gate: activity stages 1 to 58, 70 to 77 and 245 to 247 (leveling, heating, filament change, calibration,
+  pause). No picture is judged there. The reason is `stage`.
+
+## The averages
+
+| Average | What it is | Span |
 |---|---|---|
-| diff | 0.35 | mean absolute pixel difference / 255 |
-| strand | 0.25 | line response / strand cap |
-| local_var | 0.20 | (mean 8x8 standard deviation - 20) / 40, at least 0 |
-| edge | 0.12 | edge density / 0.3 |
-| hot_pct | 0.08 | share of bright pixels |
+| short | exponential average of `frame_score`. Each picture moves it by 2/13 of the gap. | 12 pictures (`SHORT_SPAN`) |
+| print mean | average of `frame_score` over this print | capped at 310 pictures (`PRINT_SPAN`) |
+| camera normal | average of `frame_score` over pictures read `clear` or `suspect` | capped at 7200 pictures (`CAMERA_SPAN`) |
 
-An H2 series camera has its own ranges, because its frame, lamp glare and moving gantry read high on a good
-print. Each signal is (value - start) / (full - start), held to 0-1. The strand cap below is not used there.
+- The camera normal is kept across prints and restarts. It is used only once it has 310 pictures
+  (`CAMERA_MIN`). Before that the normal is 0, so `lift` equals the short average.
+- `lift` = short average minus the normal in use.
+- `print_lift` = print mean minus the normal in use.
+- Pictures read `failing` do not update the camera normal.
 
-| H2 signal | Start | Full | Highest seen on a good print |
-|---|---|---|---|
-| diff | 0.26 | 0.60 | 0.256 |
-| strand | 0.18 | 0.30 | 0.197 |
-| local_var | 18 | 38 | 18.0 |
-| edge | 0.055 | 0.115 | 0.055 |
-| hot_pct | 0.47 | 1.0 | 0.467 |
+## The trend rule and its edges
 
-Measured on one H2D and one print, layer 1. Those frames score 0.04 or less, or 0.05 for TPU. With 40 loops of strand drawn
-over such frames, about half warn when the loops are the part's green and all warn when they are white. No real
-failure has been scored yet.
-Other series count from zero, as in the first table. With no reference frame the diff term is 0 and its weight is not handed on.
-TPU raises any score to at least 0.05.
-
-| Nozzle (mm) | Strand cap |
+| Condition, checked in this order | State |
 |---|---|
-| up to 0.2 | 0.30 |
-| up to 0.4 | 0.50 |
-| up to 0.6 | 0.65 |
-| larger | 0.80 |
+| fewer than 30 judged pictures in this job (`START_FRAMES`) | `starting` |
+| `lift` > 0.78 (`HIGH`). Exactly 0.78 is not above it. | `failing` |
+| 0.38 ≤ `lift` ≤ 0.78 and `lift` > 3.8 × `print_lift` (`RATIO`) | `failing` |
+| `lift` < 0.38 (`LOW`). Exactly 0.38 is not below it. | `clear` |
+| anything else | `suspect` |
 
-Cap is x1.15 on H2 and X1 series and x0.85 on A1. A larger cap means a lower strand term.
+## The latch
 
-Weight changes before renormalising:
+- The first `failing` from the trend sets the latch. It raises `failure_suspected` once.
+- While the latch is set, a judged picture reads `failing`, whatever the trend says. In a pause, a stage or after three misses the state reads `not_watching`, and the latch stays set under it. `failure_suspected` is not raised again while it is set.
+- The latch clears after six pictures in a row with `lift` under 0.38 (`RUN_FRAMES` = 6). Then the state reads
+  `clear` and `failure_cleared` is raised.
+- A new job clears the latch.
 
-| Condition | Change |
-|---|---|
-| filament luminance under 64 | hot x0.25 |
-| luminance 64-127 | hot x0.65 |
-| luminance 128-191 | hot x1.0 |
-| luminance 192 and up | hot x1.5 |
-| H2, X1, P1, P2 with door and lid closed | hot x1.10 |
-| A1 series | hot x0.20 |
-| P1 without a chamber sensor | hot x0.90 |
-| chamber light on | hot x1.15 |
-| door or lid open | hot x0.75 |
-| progress under 5% | diff x0.5 |
-| speed SPORT | diff x0.92 |
-| speed LUDICROUS | diff x0.82 |
-| stage 1, 4, 7, 13, 14, 19, 22, 24, 36 | diff dropped |
-| stage 17 | hot x0.75 |
+## Misses
 
-The stage rows matter only to `analyze_active_job`; the monitor does not analyse those stages at all.
+- Misses count in a row. Any judged picture resets the count.
+- Misses 1 and 2: the state stays as it was while it was watching. Otherwise the state reads `not_watching` with
+  reason `waiting`.
+- From the third miss in a row (`MISS_LIMIT` = 3), the state reads `not_watching` with the miss's reason.
+- Within one job, `watch_lost` is raised once at that point and not again until `watch_restored`. A new job starts without that flag, so `watch_lost` can come again in a new job with no `watch_restored` before it.
+- `watch_restored` is raised after six judged pictures in a row (`RUN_FRAMES` = 6) following a `watch_lost`.
+- Idle reasons (`no_job`, `paused`, `stage`, `no_detector`, `no_camera`) reset the miss count. All of them except
+  `stage` also start both runs again from zero (see Runs).
+- `watch_off` is raised once per job for `no_detector` or `no_camera`.
 
-## success_probability = 1 - failure probability
+## Runs
 
-Failure = base x printer x remaining hazard x camera ratio x environment x humidity x stability x
-settings, capped at 1.
+- A run is a count of pictures in a row, and there are two, each needing six. The judged run counts judged pictures; `watch_restored` needs six in a row after a `watch_lost`. The calm run counts pictures with `lift` under 0.38, and it counts only while the latch is set; it clears the latch after six.
+- A miss, a stale reading and every idle reason but `stage` start both runs again from zero. `stage` leaves them as they are.
 
-### Material base rate and humidity tier
+## The stale rule
 
-| Material | Enclosed | Open | Humidity tier | Hazard curve |
-|---|---|---|---|---|
-| PLA | 0.02 | 0.05 | 1 | front |
-| PLA+ | 0.02 | 0.05 | 1 | front |
-| PETG | 0.05 | 0.08 | 2 | front |
-| PETG-HF | 0.05 | 0.08 | 2 | front |
-| ABS | 0.10 | 0.35 | 3 | front |
-| ASA | 0.10 | 0.30 | 3 | front |
-| HIPS | 0.08 | 0.20 | 2 | front |
-| TPU | 0.15 | 0.20 | 1 | distributed |
-| TPE | 0.18 | 0.22 | 1 | distributed |
-| TPU95A | 0.15 | 0.20 | 1 | distributed |
-| PA | 0.15 | 0.38 | 4 | mixed |
-| PA12 | 0.15 | 0.38 | 4 | mixed |
-| PAHT | 0.18 | 0.40 | 4 | mixed |
-| PC | 0.20 | 0.50 | 3 | front |
-| PC+ABS | 0.15 | 0.40 | 3 | front |
-| PVA | 0.15 | 0.20 | 4 | distributed |
-| PLA-CF | 0.03 | 0.07 | 1 | front |
-| PETG-CF | 0.05 | 0.10 | 2 | front |
-| ABS-GF | 0.10 | 0.35 | 3 | front |
-| PA-CF | 0.12 | 0.35 | 3 | mixed |
-| PA6-CF | 0.12 | 0.35 | 3 | mixed |
-| anything else | 0.08 | 0.15 | 2 | front |
+- While RUNNING, the watch is watching (or waiting for a job), and no picture has been judged for over 60 s
+  (`STALE_AFTER_S`): the answer reads `not_watching` with reason `stale`.
+- The `watch_lost` alert with reason `stale` follows when the alert check runs.
+- `layer_stall_minutes` and `telemetry_age_s` are separate: with no telemetry for 300 s (`TELEMETRY_STALE_S`), the stall
+  count reads null, not 0.
 
-The type is matched by longest prefix, so PCTG is scored as PC and PA6-GF as PA. No active spool means
-"anything else". Enclosed = printer has a chamber sensor and door and lid are closed. With a sensor and
-door or lid open, the base is halfway between the two columns. Without a sensor, the open column.
+## Timing inside a job
 
-### Printer and progress
+- The job's run id is settled once its name is known. If the name is empty for three ticks (`NAME_WAIT_TICKS`), the
+  run is called `unnamed`.
+- A new job starts the watch over: the averages, misses, latch, runs and alerts of the job are reset. The in-memory
+  history is cleared. The camera normal is not reset.
+- The history keeps the 360 newest rows (`HISTORY_ROWS`). Each row carries `ts`, `state`, `reason`, `lift`,
+  `print_lift`, `frame_score` (null when the tick judged nothing), `surest` and `remaining_min`.
+- `get_monitoring_series` leaves out null points. A tick that judged nothing is a gap, never a zero.
 
-| Series | Multiplier |
-|---|---|
-| H2 | 0.85 |
-| X1 | 0.90 |
-| P1, P2, others | 1.00 |
-| A1 | 1.20 |
+## Files it keeps
 
-Distributed-curve materials get a further x0.75 on H2 or with a TPU high-flow nozzle.
+All files are in `~/.bambu-mcp/`. The name of the printer has its spaces replaced by `_`.
 
-| Progress | Hazard left (front) |
-|---|---|
-| 0% | 1.00 |
-| 15% | 0.40 |
-| 50% | 0.15 |
-| 85% and later | 0.05 |
-
-Linear between rows. Distributed: 1 - progress. Mixed: 0.6 front + 0.4 distributed. Layer number is not
-used, only progress percent.
-
-### Camera ratio
-
-| Score | Ratio |
-|---|---|
-| below warning | score / warning, at least 0.30 |
-| warning to critical | 1.5 rising to 3.0 |
-| critical and above | 3.0 rising to at most 8.0 |
-
-### Environment
-
-| Condition | Multiplier |
-|---|---|
-| enclosed | 0.90 |
-| door or lid open | 1.20 |
-| nozzle within 3 C of target | 0.90 |
-| nozzle more than 10 C off | 1.30 |
-| bed more than 5 C off | 1.15 |
-| bed more than 10 C off | 1.30 |
-| ABS, ASA, PA, PC family with chamber under 30 C | 1.20 |
-| PLA family with chamber over 50 C | 1.15 |
-
-No chamber penalty above 30 C is not "warm enough for ABS": 40 C or more is the usual working figure,
-50-55 C better (engineering estimates). The H2D slicer profile targets 65 C for ABS.
-
-### Humidity (AMS humidity index: 1 wet, 5 dry, 0 unknown)
-
-| Tier | 0 | 1 | 2 | 3 | 4 | 5 |
-|---|---|---|---|---|---|---|
-| 0 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
-| 1 | 1.00 | 1.30 | 1.15 | 1.05 | 1.00 | 0.92 |
-| 2 | 1.00 | 1.60 | 1.35 | 1.15 | 1.00 | 0.88 |
-| 3 | 1.00 | 2.00 | 1.65 | 1.30 | 1.05 | 0.85 |
-| 4 | 1.00 | 2.80 | 2.20 | 1.60 | 1.15 | 0.80 |
-
-The external spool has no humidity reading (index 0).
-
-### Stability
-
-| Stable verdict | Multiplier |
-|---|---|
-| none yet (fewer than 3 samples, or `analyze_active_job`) | 1.00 |
-| clean | 0.65 |
-| warning, score in the lower half of the band | 0.85 |
-| warning, score in the upper half | 1.05 |
-| critical | 1.00 |
-
-### Slicer settings that reach the model
-
-| Setting | Multiplier |
-|---|---|
-| no brim | 1.10 + 0.05 x humidity tier |
-| mouse ear brim | 0.92 |
-| raft (replaces the brim rows) | 0.72 |
-| normal supports | 1.05 |
-| tree supports | 1.12 |
-| infill under 10% | 1.15 |
-| infill 10% to under 20% | 1.05 |
-| infill 40% or more | 0.95 |
-| first layer 0.25 mm or thicker | 0.92 |
-| 1 wall loop | 1.15 |
-| 2 wall loops | 1.05 |
-
-With no settings loaded, none of these apply. Speed level affects only the diff weight above; it is not a
-probability factor.
-
-## Worked values (failure probability, H2 enclosed, no temps, settings or humidity)
-
-| Material | Progress | Score | Stable | Failure |
-|---|---|---|---|---|
-| PLA | 50% | 1.0 | critical | 0.0184 |
-| PLA | 90% | 1.0 | critical | 0.0061 |
-| ABS | 2% | 1.0 | critical | 0.563 |
-| ABS | 90% | 1.0 | critical | 0.0306 |
-
-Even a frame scored 1.0 reads 98% success on PLA half way through.
-
-## decision_confidence
-
-| Term | Weight | Counts in full when |
+| File | Holds | When it is written |
 |---|---|---|
-| samples in window | 0.30 | 5 samples (scaled below) |
-| camera available | 0.25 | not stage gated |
-| print settings | 0.15 | loaded (half otherwise) |
-| humidity | 0.10 | index 1-5 (0.7 of it otherwise) |
-| progress | 0.10 | 5% or more (scaled below) |
-| filament type | 0.10 | known (half otherwise) |
+| `failure_watch_<printer>.json` | the camera normal (mean and count), the last judged picture's numbers, the run record and whether the light was turned on for this run | in the same turn as the `.jpg`, at most every 60 s (`MEMORY_EVERY_S`), or at once when a write is forced |
+| `job_health_<printer>.json` | the job's health record | about every 50 s (`HEALTH_EVERY_S`) while a job is active, and at once when the state or the reason changes |
+| `failure_watch_<printer>.jpg` | the last judged picture with its boxes drawn | in the same turn as the `.json`, and only when a newer picture was judged |
 
-## factor_contributions
+The alert queue is in memory only. It is lost on restart.
 
-`material`, `platform`, `progress`, `anomaly`, `thermal`, `humidity`, `stability`, `settings`, each 0-1 for
-a radar chart. They are not shares of the result and do not add up. `progress` is the hazard left, so it
-is high early.
+## The answers from the tools
+
+- `analyze_active_job` reports the watch's state, reason, stage, detail, judged count, `lift`, `print_lift` and
+  `run_id`, and a fresh judgement of its own picture. The fresh picture is never fed to the watch.
+- `open_job_state` shows the last judged picture. The watch keeps it until the next judged picture.
+- A past reading (from an earlier job) is marked `past`. Check it before you say "now".

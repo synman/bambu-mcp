@@ -5,7 +5,7 @@ description: Printer camera, live view, images and charts. Load for "show me the
 
 # Camera and charts
 
-Sibling skills: `print-watch` (health score, verdicts, detectors), `printing` (start a print, plates and mapping),
+Sibling skills: `print-watch` (the failure watch, the detectors), `printing` (start a print, plates and mapping),
 `printer-state` (live temperatures, fans, stage, connection), `flow-tile-judge` (flow calibration photos),
 `raw-commands` (G-code and MQTT).
 
@@ -19,7 +19,7 @@ Sibling skills: `print-watch` (health score, verdicts, detectors), `printing` (s
 | Protocol, or is a stream already running | `get_stream_url` (starts nothing) |
 | Free the camera and ports | `stop_stream` |
 | Analyze a running print from a fresh frame | `analyze_active_job` (see `print-watch`) |
-| Show the human the monitor's cached images | `open_job_state` |
+| Show the human the watch's last judged picture | `open_job_state` |
 | Show the human a file's plates | `open_plate_viewer`, `open_plate_layout` |
 | A plate image that you look at | `get_plate_thumbnail`, `get_plate_topview` |
 | Show the human telemetry charts | `open_charts` |
@@ -32,7 +32,7 @@ Sibling skills: `print-watch` (health score, verdicts, detectors), `printing` (s
 
 Every URL, file path and browser action belongs to the machine running the server.
 
-- `path`, `paths`, `saved_path`, `output_path` and `composite_path` are server files. You can read them only if you
+- `path`, `paths`, `saved_path` and `output_path` are server files. You can read them only if you
   share that machine. Otherwise use the URL or the `data_uri`.
 - Tools try to open a browser or viewer on the server. On a server with no desktop they open nothing and say
   `opened: false` or `opened: 0`. Even `opened: true` means the server's screen, not necessarily the user's.
@@ -128,9 +128,9 @@ Both return `url`, `port`, `protocol`. A second call returns the running one and
 
 - The page shows live video at the camera's native size plus an overlay: state and speed badges, job name, progress,
   layers, times, temperatures, fans, filament, humidity, Wi-Fi, HMS links, door or lid warning, FPS gauge, plate
-  preview (isometric and layout) and a job health panel while a print is active.
-- On the same base URL: `snapshot` (JPEG), `status` (telemetry JSON), `stats` (input frame rate), `job_state`
-  (monitor result), `thumbnail`, `layout`.
+  preview (isometric and layout) while a print is active.
+- On the same base URL: `snapshot` (JPEG), `status` (telemetry JSON), `stats` (input frame rate), `thumbnail`,
+  `layout`, `job_state` (the failure watch's reading, its history and the printer's detectors, JSON) and `failure_picture` (its last judged picture as JPEG; 204 while there is none). The page's right-side FAILURE WATCH panel reads `job_state` about every 8 seconds and shows `failure_picture`.
 - **The stream page listens on all network interfaces with no authentication.** Anyone who can reach the port sees
   video and job data. Say so when you hand the URL over, and `stop_stream` when done.
 - **Lifetime.** An RTSPS stream stops itself 10 s after the last video viewer leaves, and never does if no viewer
@@ -144,17 +144,24 @@ Both return `url`, `port`, `protocol`. A second call returns the running one and
 
 ## Job state images
 
-`open_job_state(name)` shows the background monitor's latest composite, annotated, health and raw images. It captures
-nothing new. It returns `urls` (give these to the user), `paths`, `verdict`, `score`, `layer`, `timestamp`.
+`open_job_state(name)` shows the failure watch's last judged picture in the desktop viewer. It captures nothing new
+and judges nothing. It returns `opened` (1 when a desktop opened it), `urls` (give these to the user), `paths`, and
+the watch's `state`, `reason` and `lift`, with the picture's `frame_score`, `judged_at`, `job_name` and `past`.
 
-- The cache survives the end of a print until a new job starts, so check `timestamp` before you call it current.
-- `no_result`: no monitor result yet. It works while the job is RUNNING or PAUSE; retry shortly.
-- `no_images`: the job is in a preparation stage (leveling, heating, filament change, calibration, pause) so nothing
-  was analyzed, or the server restarted. Take a `get_snapshot` instead.
+- `past: true` means the picture is from an earlier job. Say so. It stays until the watch judges the next picture, so a `past` picture can be from a job that has ended.
+- `no_result`: the watch has judged no picture yet for this printer. It judges only while RUNNING. Retry shortly.
+- `unsafe_output_path`: the file path is a symbolic link or resolves outside /tmp. Nothing was written.
+- `write_failed`: the file could not be written, for example on a full disk. `detail` says why.
 
-`analyze_active_job` returns `data_uri` images. Keep the default `categories` (composite only) unless you need more;
-`quality` is `auto`, `preview`, `standard` or `full`. If the reply is too large, fetch
-`/api/analyze_active_job?printer=<name>` from the API to a file. Meaning of the scores: `print-watch`.
+`analyze_active_job(name, categories)` takes a fresh picture and returns the watch's reading with its own judgement
+of that picture. `categories` takes letters, upper or lower case, default `["X"]`:
+
+- `X`: `picture_jpg`, the picture with its boxes drawn.
+- `C`: `raw_jpg`, the camera's own JPEG.
+- `P`: `project_thumbnail_png` and `project_layout_png`, the job's plate pictures.
+
+A letter other than X, C or P is `invalid_category`, and nothing is taken. The pictures are base64 `data:` URIs.
+Decode one to a file before you look at it. The meaning of the numbers is in `print-watch`.
 
 ## Plate pages and plate images
 
@@ -176,9 +183,13 @@ For a `.3mf` on the printer's SD card (`file_path` is its full SD path).
 
 ## Charts and history
 
-`open_charts(name)` builds a dashboard (temperatures, fans, anomaly and health, failure radar and state pie, camera
-calibration drawing, AMS remaining) and returns `url` (live, refreshes every 30 s) and `output_path`. Give the user
-the `url`. Do not call `render_charts_html` or `render_charts_panels` yourself: each is several hundred KB of SVG.
+`open_charts(name)` builds a dashboard: temperatures, fans, **Failure Reading**, **Failure drivers**, camera
+calibration drawing and AMS remaining. It returns `url` (live, refreshes every 30 s) and `output_path`. Give the user the `url`.
+
+- **Failure Reading** plots `frame_score`, `lift` and the time left in minutes over time. A gap is a tick that judged
+  nothing. The title reads `Failure Reading. Now: <state>`, with ` (<reason>)` after it when there is a reason, and `Now: none` with no watch.
+- **Failure drivers** is a five-arm spider chart of the last judged picture: SCORE, LIFT, RISE, SUREST BOX and
+  LASTING. Beside it is the print state pie. With no shape, the panel says the state and the reason in words. Do not call `render_charts_html` or `render_charts_panels` yourself: each is several hundred KB of SVG.
 
 For numbers, start with the summary, then pull one field. Fields, limits and traps:
 [references/history.md](references/history.md), read it before you interpret a series.

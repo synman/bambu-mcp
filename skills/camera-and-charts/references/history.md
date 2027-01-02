@@ -12,10 +12,15 @@ Telemetry (rolling 60 minutes, one point per printer state update, so spacing an
 | `chamber`, `chamber_target` | chamber |
 | `part_fan`, `aux_fan`, `exhaust_fan`, `heatbreak_fan` | percent |
 
-Health (from the print monitor, at most the 60 newest analysis records, not limited by the 60 minutes):
-`success_pct`, `confidence`, `hot_pct`, `strand_score`, `diff_score`, `remaining_min`.
+Failure watch (one point per judged picture, from the print's failure watch, at most its 360 newest records):
 
-Names are exact and case-sensitive. A wrong one returns `invalid_field` with the valid list.
+| Field | Meaning |
+|---|---|
+| `frame_score` | the sum of the detector's confidences on the bed in one picture. Not a percent. |
+| `lift` | how far the last pictures are above this camera's normal. Not a percent. |
+| `remaining_min` | minutes left in the print |
+
+Names are exact and case-sensitive. A wrong one returns an error that lists the valid fields.
 
 ## Reply shapes
 
@@ -27,6 +32,7 @@ Names are exact and case-sensitive. A wrong one returns `invalid_field` with the
 | `get_monitoring_data` | `{"collections", "gcode_state_durations", "events"}` |
 
 `t` is epoch seconds. `events` marks target changes only (for example a new bed target), not state or fan changes.
+In `health`, each failure-watch field has `min`, `max`, `avg`, `last` and `count`. Null points are not counted.
 
 ## Traps
 
@@ -38,7 +44,8 @@ Names are exact and case-sensitive. A wrong one returns `invalid_field` with the
   just added `open_charts` says `not_connected` until it answers.
 - `gcode_state_durations` is seconds per state for the current job, idle time included. It resets only on a new job
   name, so a `FAILED` entry can be left over from an earlier run. Read the current state instead.
-- No health records while idle or during preparation stages (leveling, heating, filament change, calibration, pause).
-  The first one comes soon after printing starts, then about every 60 s.
-- On the dashboard, a failure radar with every factor at 0.5 is a placeholder, not a measurement. The camera
-  calibration panel is a fixed H2D drawing, not data about this printer.
+- No failure-watch points while the printer is idle, paused, or in a preparation or maintenance stage (leveling,
+  heating, filament change, calibration, pause). The first one comes after the watch has judged a picture.
+- A tick that judged nothing is a gap in the reading, never a zero. The statistics leave it out.
+- On the dashboard, **Failure drivers** with no shape says the state and the reason in words. A shape from an earlier
+  job is captioned `past:`. Do not read it as the print's current state.

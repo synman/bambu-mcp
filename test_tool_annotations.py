@@ -25,7 +25,7 @@ import sdk  # noqa: E402
 from tools import _registry  # noqa: E402
 
 EXPECTED_TOOLS = 125
-EXPECTED_GUARDED = 52
+EXPECTED_GUARDED = 53
 GUARD = "user_permission"
 PRIOR: dict[str, dict] = {}
 

@@ -68,8 +68,8 @@ def get_snapshot(name: str, resolution: str = "native", quality: int = 85, inclu
 
     Sibling disambiguation: ``view_stream`` starts the local stream page and opens it in the browser, so use it
     when the human wants to see the camera feed ("show me", "open the camera"); a raw data_uri is never the right
-    thing to hand a human. ``analyze_active_job`` captures a frame and returns a full active-job state report
-    instead of the raw image. ``get_stream_url`` only reports stream URL information and captures no frame.
+    thing to hand a human. ``analyze_active_job`` captures a frame and returns the active-job report (the failure
+    watch's reading and the detector's judgement of that frame) instead of the raw image. ``get_stream_url`` only reports stream URL information and captures no frame.
 
     Args:
         name: Printer name (see ``get_configured_printers``).
@@ -165,7 +165,7 @@ def get_monitoring_data(name: str) -> dict:
 
     Sibling disambiguation: ``get_monitoring_data`` returns all series in full (no health records);
     ``get_monitoring_history`` with ``raw=False`` returns only a lightweight per-field summary, and with
-    ``raw=True`` returns the same full series plus the job health records; ``get_monitoring_series`` returns one
+    ``raw=True`` returns the same full series plus the failure watch records; ``get_monitoring_series`` returns one
     field only. ``open_charts`` renders the same data as a dashboard for a human.
 
     Args:
@@ -226,7 +226,7 @@ def get_monitoring_history(name: str, raw: bool = False) -> dict:
 
     Sibling disambiguation: ``get_monitoring_series`` returns the full series for a single field and is the
     better choice when you need only one metric; ``get_monitoring_data`` returns the full series for every
-    field without the job health records, whereas ``get_monitoring_history(raw=True)`` adds them.
+    field without the failure watch records, whereas ``get_monitoring_history(raw=True)`` adds them.
 
     Args:
         name: Printer name (see ``get_configured_printers``).
@@ -255,10 +255,11 @@ def get_monitoring_history(name: str, raw: bool = False) -> dict:
         gcode_state_durations}. With raw=True it returns {"collections": {field: {"name", "data": [{"t", "v"},
         ...]}}, gcode_state_durations, events}, where events are heater target-change annotations only
         ({"t": epoch seconds, "label"}, e.g. "Bed → 60°C"; no gcode_state or fan events). In both cases a
-        "health" key is added when job health history exists for the printer: with raw=True it is the list of
-        health records, with raw=False it is {min, max, avg, last, count} statistics for success_pct,
-        confidence, hot_pct, strand_score, diff_score and remaining_min. Health data comes from the job
-        monitor's history, capped at the 60 most recent analysis records. The HTTP endpoint answers 400 with
+        "health" key is added when failure watch history exists for the printer: with raw=True it is the list of
+        health records, with raw=False it is {min, max, avg, last, count} statistics for frame_score,
+        lift and remaining_min. frame_score is the sum of the detector's confidences on the bed in one
+        picture, lift is how far the last pictures are above this camera's normal; both are no percent.
+        Health data comes from the failure watch's history, capped at its 360 most recent records. The HTTP endpoint answers 400 with
         {"error": "not_connected"} if no session is registered for the printer, and serves the JSON directly
         with no gzip+base64 wrapper.
 
@@ -302,8 +303,7 @@ def get_monitoring_series(name: str, field: str) -> dict:
         name: Printer name (see ``get_configured_printers``).
         field: Telemetry field to fetch. Must be one of: tool, tool_1, bed, chamber, part_fan, aux_fan,
             exhaust_fan, heatbreak_fan, the target series (tool_target, tool_1_target, bed_target,
-            chamber_target), or the job health fields (success_pct, confidence, hot_pct, strand_score,
-            diff_score, remaining_min). Matching is exact and case-sensitive; any other value is rejected
+            chamber_target), or the failure watch fields (frame_score, lift, remaining_min). Matching is exact and case-sensitive; any other value is rejected
             with ``invalid_field`` (see Returns).
 
     Returns:
@@ -319,9 +319,9 @@ def get_monitoring_series(name: str, field: str) -> dict:
         The URL returns plain JSON {"field": field, "series": {"name": field, "data": [{"t", "v"}, ...]}}. One
         point is recorded per MQTT state update over a rolling 60-minute window, so the point count varies.
         tool_1 and tool_1_target receive points only when a second extruder is reported, so on a single-nozzle
-        printer they return an empty series rather than an error. The health fields come from the job
-        monitor's history, capped at the 60 most recent analysis records and empty when no print has been
-        analyzed; the 60-minute window does not apply to them. A telemetry reading the collector could not
+        printer they return an empty series rather than an error. The health fields come from the failure
+        watch's history, capped at its 360 most recent records and empty when no print has been judged;
+        the 60-minute window does not apply to them. A telemetry reading the collector could not
         obtain is stored as 0.0, not omitted. The HTTP endpoint answers 400 with {"error": "not_connected"} if
         no session is registered for the printer (this tool has already validated ``field``, so the endpoint's
         own field errors are not expected from a URL this tool built).

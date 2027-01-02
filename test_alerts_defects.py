@@ -48,6 +48,7 @@ Run directly (no pytest needed):  .venv/bin/python3 test_alerts_defects.py
 
 import inspect
 import json
+import logging
 import sys
 import tempfile
 import types
@@ -94,7 +95,7 @@ def _rig(printer=None, real_camera=False):
         remember=lambda *a, **k: False, forget=lambda *a, **k: None)
     if not real_camera:
         sys.modules["camera"] = types.SimpleNamespace(
-            job_monitor=types.SimpleNamespace(get_latest_result=lambda n: None))
+            job_monitor=types.SimpleNamespace(take_stale=lambda n: []))
     real_time = notifications.time
     notifications.time = types.SimpleNamespace(monotonic=lambda: clock[0])
     _sm_module.session_manager._printers[_NAME] = printer
@@ -592,64 +593,23 @@ def _real_monitor():
             job_monitor._PERSIST_DIR = saved_dir
 
 
-def test_health_escalated_carries_the_monitors_anomaly_score():
+def test_no_health_alert_is_ever_raised():
+    """The old verdict engine still runs beside the failure watch, and no verdict reaches the queue: not a
+    warning or a critical first verdict, not a recovery, not a new job that starts on a cached verdict."""
     with _rig(real_camera=True) as (_, step, alerts), _real_monitor() as store:
         step(gcode_state="RUNNING")
         store(_monitor_result("clean", 0.0512))
-        step()                                    # a first verdict that is clean: no alert
-        store(_monitor_result("warning", 0.4321))
-        step(dt=100.0)
-        (got,) = alerts("health_escalated")
-        assert got["payload"] == {
-            "from_verdict": "clean", "to_verdict": "warning", "score": 0.4321}, got["payload"]
-
-
-def test_health_recovered_carries_the_monitors_anomaly_score():
-    with _rig(real_camera=True) as (_, step, alerts), _real_monitor() as store:
-        step(gcode_state="RUNNING")
-        store(_monitor_result("critical", 0.9))
         step()
+        store(_monitor_result("critical", 0.9))
+        step(dt=100.0)
         store(_monitor_result("clean", 0.0731))
         step(dt=100.0)
-        (got,) = alerts("health_recovered")
-        assert got["payload"]["score"] == 0.0731, got["payload"]
-
-
-# --- defect 8: the first steady verdict, and one job's verdict leaking into the next --------
-
-def test_a_first_steady_verdict_that_is_not_clean_alerts_at_once():
-    for verdict in ("warning", "critical"):
-        with _rig(real_camera=True) as (_, step, alerts), _real_monitor() as store:
-            step(gcode_state="RUNNING")
-            store(_monitor_result(verdict, 0.31))
-            step()
-            step()
-            (got,) = alerts("health_escalated")
-            assert got["payload"] == {"from_verdict": None, "to_verdict": verdict, "score": 0.31}, got
-
-
-def test_a_job_does_not_inherit_the_last_jobs_verdict():
-    """The monitor drops its result on the update that starts a job, but after the detector ran."""
-    with _rig(real_camera=True) as (_, step, alerts), _real_monitor() as store:
-        step(gcode_state="RUNNING")
-        store(_monitor_result("critical", 0.9))
-        step()
         step(gcode_state="FINISH", dt=100.0)
         step(gcode_state="PREPARE", dt=100.0)
-        step(gcode_state="RUNNING", dt=100.0)       # the old critical is still cached here
-        store(None)
-        step()
-        store(_monitor_result("clean", 0.01))
+        step(gcode_state="RUNNING", dt=100.0)
         step(dt=100.0)
-        assert len(alerts("health_escalated")) == 1 and not alerts("health_recovered"), alerts()
-
-
-def test_a_finished_jobs_cached_verdict_never_alerts():
-    with _rig(real_camera=True) as (_, step, alerts), _real_monitor() as store:
-        store(_monitor_result("critical", 0.9))     # reloaded from disk after a restart
-        step(gcode_state="FINISH")
-        step(dt=100.0)
-        assert alerts() == [], alerts()
+        assert alerts("job_finished") and alerts("job_started"), "the run raised no job alert to compare with"
+        assert not [a for a in alerts() if a["type"].startswith("health_")], alerts()
 
 
 # --- defect 7: job alerts carry the job, and a normal start alerts ---------------------------
@@ -779,6 +739,78 @@ def test_row_still_active_at_the_first_update_after_the_window_alerts_with_no_ch
         assert [a["type"] for a in alerts()] == [
             "hms_error_new", "hms_error_cleared", "hms_error_new"], alerts()
         assert _codes(alerts("hms_error_new")[1]) == [_HMS_X["code"], _HMS_Y["code"]], alerts()
+
+
+@contextmanager
+def _logged(logger_name: str):
+    """Every record a logger emits while the block runs, as (level name, text) pairs."""
+    lines: list = []
+
+    class Lines(logging.Handler):
+        def emit(self, record) -> None:
+            lines.append((record.levelname, record.getMessage()))
+
+    handler = Lines()
+    logger = logging.getLogger(logger_name)
+    logger.addHandler(handler)
+    try:
+        yield lines
+    finally:
+        logger.removeHandler(handler)
+
+
+def test_a_stale_check_that_raises_is_logged_at_warning_by_type_and_the_update_stands():
+    with _rig() as (_, step, alerts), _logged("bambu_mcp.notifications") as lines:
+        def broken_reader(name):
+            raise KeyError("text that must not reach the log")
+
+        sys.modules["camera"].job_monitor.take_stale = broken_reader
+        step(gcode_state="RUNNING")
+        step(gcode_state="PAUSE")
+        assert alerts("job_paused"), "the rest of the update was lost with the stale check"
+        warnings = [text for level, text in lines if level == "WARNING"]
+        assert len(warnings) == 1 and "KeyError" in warnings[0], lines
+        assert "text that must not" not in warnings[0], "the exception text reached the log"
+
+
+def test_a_printer_with_no_monitor_logs_nothing_and_gets_no_stale_alert():
+    from camera import job_monitor
+    assert job_monitor.take_stale("no-such-printer") == []
+    with _rig(real_camera=True) as (_, step, alerts), _logged("bambu_mcp.notifications") as lines:
+        job_monitor._monitors.pop(_NAME, None)
+        step(gcode_state="RUNNING")
+        step(gcode_state="PAUSE")
+        assert alerts("job_paused"), alerts()
+        assert not [a for a in alerts() if a["type"] == "watch_lost"], alerts()
+        assert [l for l in lines if l[0] in ("WARNING", "ERROR")] == [], lines
+
+
+# --- the failure watch's alerts reach the queue through the manager -------------------------
+
+def test_raise_alert_queues_and_pushes_under_the_printers_alert_lock():
+    seen: list = []
+    with _rig() as (_, _step, alerts):
+        lock = alerts.mgr._get_state(_NAME).lock
+        alerts.mgr.wire_push(lambda name: seen.append(lock.locked()))
+        alerts.mgr.raise_alert(_NAME, "watch_off", "low", {"reason": "no_detector"})
+        got = alerts("watch_off")
+    assert seen == [True], "the push ran without the alert lock"
+    assert [(a["severity"], a["payload"]) for a in got] == [("low", {"reason": "no_detector"})], got
+
+
+def test_the_tap_gets_a_copy_and_its_failure_loses_no_alert():
+    tapped: list = []
+
+    def tap(alert):
+        tapped.append(alert)
+        raise RuntimeError("tap went away")
+
+    with _rig() as (_, _step, alerts):
+        alerts.mgr.wire_tap(tap)
+        alerts.mgr.raise_alert(_NAME, "watch_lost", "high", {"reason": "stale"})
+        got = alerts("watch_lost")
+    assert len(tapped) == 1 and tapped[0]["type"] == "watch_lost" and tapped[0] is not got[0], tapped
+    assert len(got) == 1, got
 
 
 if __name__ == "__main__":

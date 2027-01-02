@@ -78,7 +78,7 @@ def test_user_prefs_routes_publish_their_parameters():
     get_op = _SPEC["paths"]["/api/user_prefs"]["get"]
     assert {p["name"] for p in get_op["parameters"]} == {"printer", "key"}, get_op
     post = _SPEC["paths"]["/api/user_prefs"]["post"]["requestBody"]["content"]["application/json"]
-    assert set(post["schema"]["properties"]) == {"printer", "key", "value"}, post
+    assert set(post["schema"]["properties"]) == {"printer", "key", "value", "user_permission"}, post
 
 
 def test_file_info_route_returns_the_entry_and_404s_a_missing_file():
@@ -140,6 +140,92 @@ def test_user_pref_tools_round_trip_and_share_the_route_store():
             assert resp.get_json()["value"] == "sport", resp.data
         finally:
             user_prefs._PREFS_PATH = orig
+
+
+def _with_store():
+    """Point user_prefs at a fresh file for one test; returns the restore function."""
+    orig = user_prefs._PREFS_PATH
+    tmp = tempfile.TemporaryDirectory()
+    user_prefs._PREFS_PATH = Path(tmp.name) / "user_prefs.json"
+
+    def restore():
+        user_prefs._PREFS_PATH = orig
+        tmp.cleanup()
+
+    return restore
+
+
+def test_the_watch_light_key_is_refused_by_the_tool_unless_permission_is_the_boolean_true():
+    from tools.system import set_user_pref
+    restore = _with_store()
+    try:
+        for bad in (None, False, "true", 1):
+            r = set_user_pref("P", "watch_light", True, user_permission=bad)
+            assert r["error"] == "permission_required" and "user_permission=true" in r["detail"], (bad, r)
+        assert set_user_pref("P", "watch_light", True)["error"] == "permission_required"
+        assert user_prefs.get_pref("P:watch_light") is None, "a refused call stored the key"
+        assert set_user_pref("P", "watch_light", True, user_permission=True) == {"key": "P:watch_light", "value": True}
+        assert user_prefs.get_pref("P:watch_light") is True
+    finally:
+        restore()
+
+
+def test_the_watch_light_key_is_refused_by_the_route_unless_the_json_boolean_true_is_sent():
+    client = _app.test_client()
+    restore = _with_store()
+    try:
+        for body in ({"printer": "P", "key": "watch_light", "value": True},
+                     {"printer": "P", "key": "watch_light", "value": True, "user_permission": "true"},
+                     {"printer": "P", "key": "watch_light", "value": True, "user_permission": 1},
+                     {"printer": "P", "key": "watch_light", "value": True, "user_permission": False}):
+            resp = client.post("/api/user_prefs", json=body)
+            assert resp.status_code == 400, (body, resp.data)
+            assert resp.get_json()["error"] == "permission_required", resp.data
+        assert user_prefs.get_pref("P:watch_light") is None, "a refused route call stored the key"
+        resp = client.post("/api/user_prefs", json={"printer": "P", "key": "watch_light", "value": True,
+                                                    "user_permission": True})
+        assert resp.status_code == 200 and user_prefs.get_pref("P:watch_light") is True, resp.data
+    finally:
+        restore()
+
+
+def test_a_printer_name_with_a_colon_is_still_guarded_on_its_own_key():
+    from tools.system import set_user_pref
+    restore = _with_store()
+    try:
+        assert set_user_pref("a:b", "watch_light", True)["error"] == "permission_required"
+        assert user_prefs.get_pref("a:b:watch_light") is None
+        assert set_user_pref("a:b", "watch_light", True, user_permission=True)["key"] == "a:b:watch_light"
+    finally:
+        restore()
+
+
+def test_another_key_that_only_contains_the_word_needs_no_permission():
+    from tools.system import set_user_pref
+    client = _app.test_client()
+    restore = _with_store()
+    try:
+        for key in ("watch_light_level", "not_watch_light", "xwatch_light", "watch_lights"):
+            assert set_user_pref("P", key, 3)["value"] == 3, key
+            assert set_user_pref("P", key, 4, user_permission=False)["value"] == 4, key
+        resp = client.post("/api/user_prefs", json={"printer": "P", "key": "watch_light_level", "value": 5})
+        assert resp.status_code == 200, resp.data
+    finally:
+        restore()
+
+
+def test_a_refused_call_leaves_the_store_as_it_was():
+    from tools.system import set_user_pref
+    client = _app.test_client()
+    restore = _with_store()
+    try:
+        set_user_pref("P", "speed_level", "sport")
+        before = user_prefs._PREFS_PATH.read_text(encoding="utf-8")
+        set_user_pref("P", "watch_light", True)
+        client.post("/api/user_prefs", json={"printer": "P", "key": "watch_light", "value": False})
+        assert user_prefs._PREFS_PATH.read_text(encoding="utf-8") == before
+    finally:
+        restore()
 
 
 def test_no_tool_docstring_tells_an_agent_to_import_python():

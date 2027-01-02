@@ -15,7 +15,7 @@ def get_pending_alerts(name: str, clear: bool = True) -> list[dict] | dict:
     """Return the queued state-change alerts for the named printer.
 
     WHEN to use: poll for high-visibility transitions (job started, finished, failed, paused or
-    resumed, active HMS faults appearing or clearing, job health shifts) since the last call.
+    resumed, active HMS faults appearing or clearing, failure watch changes) since the last call.
     This works in every client. One that supports MCP subscriptions can also listen to
     ``bambu://alerts/<name>`` and call this when it changes.
 
@@ -37,7 +37,8 @@ def get_pending_alerts(name: str, clear: bool = True) -> list[dict] | dict:
         Each alert dict has:
           type      -- alert type key. One of: job_started, job_finished, job_failed,
                        job_paused, job_resumed, stage_change, hms_error_new,
-                       hms_error_cleared, health_escalated, health_recovered.
+                       hms_error_cleared, failure_suspected, failure_cleared, watch_lost,
+                       watch_restored, watch_off, light_turned_on.
           printer   -- printer name string.
           timestamp -- ISO 8601 UTC timestamp when the transition was detected.
           severity  -- "high", "medium", or "low".
@@ -70,8 +71,11 @@ def get_pending_alerts(name: str, clear: bool = True) -> list[dict] | dict:
                              description in the HMS catalogue" for a code it lists with empty
                              text)
           hms_error_cleared: prev_error_count
-          health_escalated:  from_verdict, to_verdict, score
-          health_recovered:  from_verdict, to_verdict, score
+          failure_suspected, failure_cleared, watch_lost, watch_restored, watch_off,
+          light_turned_on: the same keys for every one of them: run_id, state, reason, stage,
+                             detail, lift, print_lift, frame_score, job_name, layer,
+                             total_layers, progress_pct. run_id is "unsettled" until the
+                             run has its id.
         The job fields are what the printer last reported. subtask_name and gcode_file can be
         "" and plate_num -1 when it has not said.
 
@@ -95,14 +99,17 @@ def get_pending_alerts(name: str, clear: bool = True) -> list[dict] | dict:
         when every active HMS code has cleared; a partial clear is silent, and so is a clear
         that follows only suppressed re-appearances.
 
-        Health alerts exist only while the camera job monitor is producing verdicts, are
-        limited to one per 60 s. Each job is judged on its own: its first steady verdict alerts
-        when it is warning or critical, with from_verdict null, and stays silent when it is clean.
-        from_verdict and to_verdict are the monitor's stable verdicts (the
-        most common of its last five analyses), and score is the ``anomaly_score`` of its latest
-        analysis: the weighted composite that ``verdict`` is thresholded on, the same figure
-        ``open_job_state`` returns as ``score``. So the score can sit on the other side of a
-        threshold from to_verdict.
+        Failure-watch alerts (severity in brackets):
+          failure_suspected [high]: the trend over many pictures says this print is failing.
+                             Once, until it has cleared.
+          failure_cleared [medium]: six judged pictures in a row read low again.
+          watch_lost [high]: a running print is no longer watched. reason is one of no_picture,
+                             too_dark, same_picture, detector_down, light_off or stale. stale means
+                             telemetry arrived and nothing was judged for over 60 s.
+          watch_restored [medium]: six judged pictures in a row after a watch_lost.
+          watch_off [low]: nothing watches this job; reason is no_detector or no_camera. Once per job.
+          light_turned_on [low]: the monitor turned the chamber light on, by the watch_light
+                             preference. Once per job.
 
         Each alert carries a type, a severity (high, medium or low) and a type-specific payload.
     """

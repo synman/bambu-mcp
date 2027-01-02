@@ -413,119 +413,42 @@ def test_ams_panel_with_only_empty_slots_shows_the_placeholder():
 
 # ------------------------------------------ same class: a wrong name read through a silent default
 
-def _analysis_context_from_tool(state, job):
-    seen = {}
-    real = job_analyzer.analyze
-
-    def _spy(frame, printer_context, **kw):
-        seen.update(printer_context)
-        return real(frame, printer_context, **kw)
-
-    with _env(state, job, jpeg=_jpeg()):
-        job_analyzer.analyze = _spy
-        try:
-            r = camera_tool.analyze_active_job("camdef-ctx")
-        finally:
-            job_analyzer.analyze = real
-            job_analyzer._references.pop("camdef-ctx", None)
-    assert "error" not in r, r
-    return seen
-
-
-def test_both_context_builders_carry_series_flow_and_stage_from_the_real_objects():
+def test_the_monitor_context_carries_series_flow_and_stage_from_the_real_objects():
+    # Turned from the both-builders test: the report tool no longer builds an analysis context.
     nozzle = NozzleCharacteristics(diameter_mm=0.4, flow=NozzleFlowType.TPU_HIGH_FLOW)
     state = BambuState(gcode_state="RUNNING", active_nozzle=nozzle)
     job = _job(0, print_percentage=10)
     with _env(state, job):
         from_monitor = job_monitor._build_context("camdef-ctx", state)
-    from_tool = _analysis_context_from_tool(state, job)
-    for ctx in (from_monitor, from_tool):
+    for ctx in (from_monitor,):
         assert ctx["printer_series"] == "H2", ctx["printer_series"]
         assert ctx["nozzle_flow_type"] == "TPU_HIGH_FLOW", ctx["nozzle_flow_type"]
         assert ctx["stage_id"] == 0, ctx["stage_id"]
         assert ctx["nozzle_diameter_mm"] == 0.4
 
 
-# --------------------------------------------------------------------------- defect 6: NameError
-
-def test_failure_probability_error_returns_an_error_dict():
-    real = job_analyzer.compute_failure_probability
-
-    def _boom(*a, **k):
-        raise RuntimeError("fp exploded")
-
-    state = BambuState(gcode_state="RUNNING")
-    with _env(state, _job(0), jpeg=_jpeg()):
-        job_analyzer.compute_failure_probability = _boom
-        try:
-            r = camera_tool.analyze_active_job("camdef-fp")
-        finally:
-            job_analyzer.compute_failure_probability = real
-            job_analyzer._references.pop("camdef-fp", None)
-    assert isinstance(r, dict) and r.get("error") == "analysis_failed", r
-    assert "fp exploded" in r.get("detail", ""), r
-
-
-def test_analyze_active_job_success_path_still_reports_factors():
-    state = BambuState(gcode_state="RUNNING")
-    with _env(state, _job(0), jpeg=_jpeg()):
-        r = camera_tool.analyze_active_job("camdef-ok")
-        job_analyzer._references.pop("camdef-ok", None)
-    assert "error" not in r, r
-    assert isinstance(r["factor_contributions"], dict) and r["factor_contributions"], r
-    assert isinstance(r["success_probability"], float) and isinstance(r["decision_confidence"], float)
-
-
-def test_decision_confidence_failure_alone_still_degrades_to_null():
-    # Documented behaviour that the fix must keep: only the confidence figure is lost.
-    real = job_analyzer.compute_decision_confidence
-    calls = []
-
-    def _second_call_raises(*a, **k):
-        calls.append(1)
-        if len(calls) == 2:
-            raise RuntimeError("confidence exploded")
-        return real(*a, **k)
-
-    state = BambuState(gcode_state="RUNNING")
-    with _env(state, _job(0), jpeg=_jpeg()):
-        job_analyzer.compute_decision_confidence = _second_call_raises
-        try:
-            r = camera_tool.analyze_active_job("camdef-dc")
-        finally:
-            job_analyzer.compute_decision_confidence = real
-            job_analyzer._references.pop("camdef-dc", None)
-    assert len(calls) == 2, calls
-    assert "error" not in r and r["decision_confidence"] is None, r
-    assert isinstance(r["factor_contributions"], dict), r
-    assert isinstance(r["success_probability"], float), r
-
-
 # --------------------------------------------------------------------------- defect 7: null score
 
-def test_open_job_state_reports_the_monitors_anomaly_score():
+def test_open_job_state_reports_the_watch_and_its_last_judged_frame_score():
+    # Turned from the anomaly-score test: open_job_state now shows the failure watch's last judged picture.
     name = "camdef-open"
     state = BambuState(gcode_state="RUNNING")
-    paths = []
-    with _env(state, _job(0), jpeg=_jpeg()):
+    with _env(state, _job(0, subtask_name="job-1"), jpeg=_jpeg()):
         mon = job_monitor._PrinterMonitor(name)
-        mon._tick()
-        cached = mon.get_latest_result()
-        job_analyzer._references.pop(name, None)
-        assert cached is not None and cached["stage_gated"] is False, cached
         job_monitor._monitors[name] = mon
         try:
-            with mock.patch("subprocess.Popen") as popen:
+            with mon._lock:
+                generation = mon._job_generation
+            mon._feed(generation, "judged", 0.6, jpeg=_jpeg(), boxes=[], size=(160, 90))
+            judged = job_monitor.get_watch(name)
+            with mock.patch("subprocess.Popen"):
                 r = camera_tool.open_job_state(name)
-            paths = list(r.get("paths", []))
         finally:
             job_monitor._monitors.pop(name, None)
-            for label in ("composite", "annotated", "health", "raw"):
-                Path(f"/tmp/bambu_job_state_{name}_{label}.png").unlink(missing_ok=True)
+            Path(f"/tmp/bambu_job_state_{name}.jpg").unlink(missing_ok=True)
     assert "error" not in r, r
-    assert popen.called and paths, r
-    assert cached["anomaly_score"] is not None
-    assert r["score"] == cached["anomaly_score"], (r["score"], cached["anomaly_score"])
+    assert (r["state"], r["reason"], r["lift"]) == (judged["state"], judged["reason"], judged["lift"]), r
+    assert r["frame_score"] == 0.6 and r["past"] is False and r["job_name"] == "job-1", r
 
 
 # --------------------------------------------------------------------------- stage text (resume_print)
@@ -1349,45 +1272,7 @@ def test_a_new_job_does_not_diff_against_the_previous_jobs_reference_frame():
     assert ref == new, "the new job diffed against the previous job's reference frame"
 
 
-def test_a_reference_stored_during_the_job_survives_a_pause_and_resume():
-    # store_as_reference keeps working: the reference lands after the job-start reset and stays.
-    name = "camdef-refjob"
-    frame = _jpeg(top=180)
-    with _env(BambuState(gcode_state="RUNNING"), _job(0), jpeg=frame):
-        mon = job_monitor._PrinterMonitor(name)
-        try:
-            mon._last_gcode_state = "PREPARE"
-            mon.on_update()
-            assert job_analyzer.get_reference(name)[0] is None
-            r = camera_tool.analyze_active_job(name, store_as_reference=True)
-            assert "error" not in r, r
-            assert job_analyzer.get_reference(name)[0] == frame, "store_as_reference did not store"
-            mon._last_gcode_state = "PAUSE"
-            mon.on_update()                                    # PAUSE -> RUNNING: the same job
-            assert job_analyzer.get_reference(name)[0] == frame, "a resume dropped the job's reference"
-        finally:
-            job_analyzer._references.pop(name, None)
-
-
-# --------------------------------------------------------------------------- analyze_active_job: dead fetch
-
-def _function_node(rel, name):
-    return next(n for n in ast.walk(_ast_of(rel)) if isinstance(n, ast.FunctionDef) and n.name == name)
-
-
-def test_analyze_active_job_has_no_monitor_cache_fetch():
-    # It fetched job_monitor.get_latest_result into _monitor_result and never read it, while its own
-    # docstring says the tool does not read the monitor's cache.
-    fn = _function_node("tools/camera.py", "analyze_active_job")
-    names = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)}
-    attrs = {n.attr for n in ast.walk(fn) if isinstance(n, ast.Attribute)}
-    imported = {a.name for n in ast.walk(fn) if isinstance(n, ast.ImportFrom) for a in n.names}
-    hits = {"_monitor_result", "job_monitor"} & (names | imported)
-    assert not hits, f"analyze_active_job still names {sorted(hits)}"
-    assert "get_latest_result" not in attrs, "analyze_active_job still calls get_latest_result"
-    assert "this tool does NOT read the monitor's cache" in " ".join(ast.get_docstring(fn).split()), \
-        "the docstring no longer says the tool ignores the monitor cache"
-
+# --------------------------------------------------------------------------- analyze_active_job: monitor cache
 
 def test_analyze_active_job_never_calls_the_monitor_cache():
     calls = []
@@ -1708,7 +1593,6 @@ def test_stall_count_is_in_the_health_file_and_the_progress_tool():
 def test_the_consumers_of_the_hms_list_use_the_active_rule():
     import inspect
     assert "_active_hms(" in inspect.getsource(camera_tool._build_status), "camera status counts every device_hms"
-    assert "_active_hms(" in inspect.getsource(camera_tool.analyze_active_job), "the analysis lists every device_hms"
     assert "_active_hms(" in inspect.getsource(job_monitor._build_context), "job context sends every device_hms"
 
 

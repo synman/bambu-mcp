@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextlib
 import io
 import json
-import logging
 import random
 import shutil
 import tempfile
@@ -23,6 +22,7 @@ from unittest import mock
 from PIL import Image
 
 import api_server
+import notifications
 import public_url
 import session_manager as sm_mod
 import user_prefs
@@ -878,23 +878,6 @@ def _trace(mon) -> list:
     return rows
 
 
-@contextlib.contextmanager
-def _logged():
-    lines: list = []
-
-    class Lines(logging.Handler):
-        def emit(self, record) -> None:
-            lines.append(record.getMessage())
-
-    handler = Lines()
-    logger = logging.getLogger("bambu_mcp.camera.job_monitor")
-    logger.addHandler(handler)
-    try:
-        yield lines
-    finally:
-        logger.removeHandler(handler)
-
-
 def _memory_light_run():
     path = job_monitor._memory_path("engine-printer")
     return json.loads(path.read_text()).get("light_run") if path.exists() else None
@@ -1143,33 +1126,34 @@ def test_the_mark_is_on_disk_before_the_light_is_set():
 
 
 def test_the_light_turned_on_is_announced():
-    with world_env() as w, _logged() as lines:
-        w.prefs["engine-printer:watch_light"] = True
+    mgr = notifications.notifications
+    with world_env() as w:
+        w.prefs[f"{ENGINE}:watch_light"] = True
         mon = monitor(w)
         w.printer.set_light(False)
+        mgr.clear(ENGINE)
         mon._watch_tick()
-        assert any("light_turned_on" in line for line in lines), lines
+        (got,) = [a for a in mgr.get_pending(ENGINE) if a["type"] == "light_turned_on"]
+    assert got["severity"] == "low", got
+    assert got["payload"]["job_name"] == "job-1" and got["payload"]["run_id"] != "unsettled", got
 
 
 def test_every_alert_is_announced_once_after_the_lock_is_let_go():
     seen: list = []
-    real = job_monitor._PrinterMonitor._announce
+    real = notifications.raise_alert
 
-    def spy(self, kinds, reading):
-        seen.append((list(kinds), self._lock.locked()))
-        return real(self, kinds, reading)
+    def spy(name, kind, severity, payload):
+        seen.append((kind, w.mon._lock.locked()))
+        return real(name, kind, severity, payload)
 
-    with world_env() as w, _logged() as lines, mock.patch.object(job_monitor._PrinterMonitor, "_announce", spy):
+    with world_env() as w, mock.patch.object(notifications, "raise_alert", spy):
         mon = monitor(w)
         w.no_printer = True
         for _ in range(4):
             mon._watch_tick()
-        assert [k for kinds, _ in seen for k in kinds].count("watch_lost") == 1
-        assert all(not locked for _, locked in seen)
-        assert sum("watch_lost" in line for line in lines) == 1
+        assert [kind for kind, _ in seen].count("watch_lost") == 1, seen
+        assert all(not locked for _, locked in seen), seen
 
-
-# New job, older picture
 
 def test_a_new_job_resets_each_field_and_writes_the_health_file_at_once():
     with world_env() as w, _write_spy() as spy:
@@ -1505,3 +1489,462 @@ def test_each_rule_stands_once_a_tick_reads_the_health_rule_once():
         w.no_printer = True
         mon._watch_tick()  # a miss
         assert len(calls) == 2, calls
+
+
+# ── The failure watch's alerts: queue, lock, stale reader ───────────────────
+
+ENGINE = "engine-printer"
+KINDS = {"failure_suspected": "high", "watch_lost": "high", "failure_cleared": "medium",
+         "watch_restored": "medium", "watch_off": "low", "light_turned_on": "low"}
+PAYLOAD_KEYS = {"run_id", "state", "reason", "stage", "detail", "lift", "print_lift", "frame_score",
+                "job_name", "layer", "total_layers", "progress_pct"}
+
+
+def _telemetry(gcode: str = "RUNNING") -> SimpleNamespace:
+    """A telemetry state as notifications reads it: a print status frame has populated it."""
+    return SimpleNamespace(gcode_state=gcode, wifi_signal_strength="-43dBm", hms_errors=[])
+
+
+@contextlib.contextmanager
+def _registered(mon: job_monitor._PrinterMonitor, name: str):
+    """The monitor as the app registers it, so that take_stale finds it by name."""
+    job_monitor._monitors[name] = mon
+    try:
+        yield mon
+    finally:
+        job_monitor._monitors.pop(name, None)
+
+
+def _payload(w, mon) -> dict:
+    with mon._lock:
+        return mon._alert_payload_locked(mon._watch.reading, w.job)
+
+
+def _start_job(w, mon, gcode: str = "RUNNING") -> None:
+    w.state = _telemetry(gcode)
+    w.printer.set_light(True)
+    mon.on_update()
+
+
+def _watch_lost(name: str) -> list:
+    return [a for a in notifications.notifications.get_pending(name, clear=False) if a["type"] == "watch_lost"]
+
+
+def test_each_job_watch_kind_reaches_the_queue_the_push_and_the_tap_with_its_severity_and_payload():
+    mgr = notifications.notifications
+    pushed, tapped = [], []
+    mgr.clear(ENGINE)
+    mgr.wire_push(pushed.append)
+    mgr.wire_tap(tapped.append)
+    try:
+        with world_env() as w:
+            mon = monitor(w)
+            mon._announce(list(KINDS), _payload(w, mon))
+            queued = mgr.get_pending(ENGINE)
+    finally:
+        mgr.wire_push(None)
+        mgr.wire_tap(None)
+    assert [a["type"] for a in queued] == list(KINDS), queued
+    assert {a["type"]: a["severity"] for a in queued} == KINDS, queued
+    assert all(set(a["payload"]) == PAYLOAD_KEYS for a in queued), queued
+    assert pushed == [ENGINE] * len(KINDS), pushed
+    assert [a["type"] for a in tapped] == list(KINDS), tapped
+
+
+def test_two_alerts_of_one_tick_keep_their_order():
+    mgr = notifications.notifications
+    mgr.clear(ENGINE)
+    with world_env() as w:
+        mon = monitor(w)
+        mon._announce(["failure_cleared", "failure_suspected"], _payload(w, mon))
+        types = [a["type"] for a in mgr.get_pending(ENGINE)]
+    assert types == ["failure_cleared", "failure_suspected"], types
+
+
+def test_a_run_id_is_never_empty_in_an_alert_payload():
+    with world_env() as w:
+        mon = monitor(w)
+        assert _payload(w, mon)["run_id"] == "unsettled"
+        mon._run_id = ""
+        assert _payload(w, mon)["run_id"] == "unsettled"
+        mon._run_id = "run-7"
+        assert _payload(w, mon)["run_id"] == "run-7"
+
+
+def test_a_raise_alert_that_fails_stops_neither_the_tick_nor_the_files():
+    with world_env() as w, \
+            mock.patch.object(notifications, "raise_alert", side_effect=RuntimeError("queue down")) as raiser:
+        mon = monitor(w, ENGINE)
+        w.configured = False
+        mon._watch_tick()
+        assert [c.args[1] for c in raiser.call_args_list] == ["watch_off"], raiser.call_args_list
+        assert mon._watch.reading.reason == "no_detector", mon._watch.reading
+        assert health(ENGINE)["reason"] == "no_detector", health(ENGINE)
+
+
+def test_ticks_that_raise_alerts_and_telemetry_updates_do_not_deadlock():
+    name = "deadlock-printer"
+    mgr = notifications.notifications
+    with world_env() as w:
+        mon = monitor(w, name)
+        _start_job(w, mon)
+        mgr.clear(name)
+        errors: list = []
+
+        def ticks() -> None:
+            try:
+                for i in range(500):
+                    with mon._lock:
+                        generation = mon._job_generation
+                    mon._feed(generation, "judged", 3.0 if (i // 10) % 2 == 0 else 0.0, boxes=[], size=(1, 1))
+            except Exception as exc:
+                errors.append(exc)
+
+        def telemetry() -> None:
+            try:
+                for _ in range(500):
+                    mgr.check_and_emit(name)
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=ticks, daemon=True), threading.Thread(target=telemetry, daemon=True)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        assert not any(t.is_alive() for t in threads), "a tick and a telemetry update deadlocked"
+        assert not errors, errors
+        assert any(a["type"] == "failure_suspected" for a in mgr.get_pending(name)), "the ticks raised no alert"
+
+
+def test_telemetry_during_a_hung_detect_queues_one_stale_watch_lost_and_no_second():
+    name = "stale-hang-printer"
+    mgr = notifications.notifications
+    with world_env() as w:
+        mon = monitor(w, name)
+        with _registered(mon, name):
+            _start_job(w, mon)
+            mgr.clear(name)
+            mgr.check_and_emit(name)
+
+            def telemetry_mid_detect(world) -> None:
+                world.clock.advance(61.0)
+                mgr.check_and_emit(name)
+
+            w.mid_detect = telemetry_mid_detect
+            tick = threading.Thread(target=mon._watch_tick, daemon=True)
+            tick.start()
+            tick.join(10)
+            assert not tick.is_alive(), "the tick hung"
+            lost = _watch_lost(name)
+            assert len(lost) == 1 and lost[0]["severity"] == "high" and lost[0]["payload"]["reason"] == "stale", lost
+            mgr.check_and_emit(name)
+            assert len(_watch_lost(name)) == 1, _watch_lost(name)
+
+
+def test_the_stale_rule_is_more_than_60_seconds_and_not_exactly_60():
+    name = "stale-edge-printer"
+    mgr = notifications.notifications
+    with world_env() as w:
+        mon = monitor(w, name)
+        with _registered(mon, name):
+            _start_job(w, mon)
+            mgr.clear(name)
+            mgr.check_and_emit(name)
+            w.clock.advance(60.0)
+            mgr.check_and_emit(name)
+            assert _watch_lost(name) == [], "stale at exactly 60 s"
+            w.clock.advance(0.5)
+            mgr.check_and_emit(name)
+            assert len(_watch_lost(name)) == 1, _watch_lost(name)
+
+
+def test_a_job_that_only_now_started_is_not_stale_though_the_monitor_is_old():
+    name = "stale-young-job-printer"
+    mgr = notifications.notifications
+    with world_env() as w:
+        mon = monitor(w, name)
+        w.clock.advance(5000.0)
+        with _registered(mon, name):
+            _start_job(w, mon)
+            mgr.clear(name)
+            mgr.check_and_emit(name)
+            w.clock.advance(59.0)
+            mgr.check_and_emit(name)
+            assert _watch_lost(name) == [], "stale in the first 60 s of a job"
+            w.clock.advance(2.0)
+            mgr.check_and_emit(name)
+            assert len(_watch_lost(name)) == 1, _watch_lost(name)
+
+
+def test_a_paused_print_is_never_taken_stale():
+    name = "stale-pause-printer"
+    mgr = notifications.notifications
+    with world_env() as w:
+        mon = monitor(w, name)
+        with _registered(mon, name):
+            _start_job(w, mon)
+            mgr.clear(name)
+            mgr.check_and_emit(name)
+            w.state = _telemetry("PAUSE")
+            w.clock.advance(61.0)
+            mgr.check_and_emit(name)
+            assert _watch_lost(name) == [], "a paused print went stale"
+
+
+def test_a_watch_that_judges_frames_goes_stale_after_a_silent_minute():
+    name = "stale-judged-printer"
+    mgr = notifications.notifications
+    with world_env() as w:
+        mon = monitor(w, name)
+        with _registered(mon, name):
+            _start_job(w, mon)
+            mgr.clear(name)
+            mgr.check_and_emit(name)
+            with mon._lock:
+                generation = mon._job_generation
+            mon._feed(generation, "judged", 0.1, boxes=[], size=(1, 1))
+            assert mon._watch.reading.state == "starting" and mon._watch.reading.reason == "", mon._watch.reading
+            w.clock.advance(61.0)
+            mgr.check_and_emit(name)
+            (lost,) = _watch_lost(name)
+            assert lost["payload"]["reason"] == "stale", lost
+
+
+def test_a_watch_lost_for_another_reason_is_not_taken_stale():
+    name = "stale-missed-printer"
+    mgr = notifications.notifications
+    with world_env() as w:
+        mon = monitor(w, name)
+        with _registered(mon, name):
+            _start_job(w, mon)
+            mgr.check_and_emit(name)
+            with mon._lock:
+                generation = mon._job_generation
+            for _ in range(3):
+                mon._feed(generation, "missed", "no_picture")
+            assert mon._watch.reading.reason == "no_picture", mon._watch.reading
+            mgr.clear(name)
+            w.clock.advance(61.0)
+            mgr.check_and_emit(name)
+            assert _watch_lost(name) == [], "a watch lost for no_picture was taken stale"
+
+
+def test_a_stale_watch_is_written_to_history_and_the_health_file():
+    name = "stale-files-printer"
+    mgr = notifications.notifications
+    with world_env() as w:
+        mon = monitor(w, name)
+        with _registered(mon, name):
+            _start_job(w, mon)
+            mgr.check_and_emit(name)
+            w.clock.advance(61.0)
+            mgr.check_and_emit(name)
+        assert mon.watch_history()[-1]["reason"] == "stale", mon.watch_history()
+        assert mon.watch_history()[-1]["state"] == "not_watching", mon.watch_history()
+        assert health(name)["reason"] == "stale", health(name)
+
+
+def test_the_stale_alert_is_queued_by_telemetry_and_never_raised():
+    name = "stale-queue-printer"
+    mgr = notifications.notifications
+    with world_env() as w, mock.patch.object(notifications, "raise_alert") as raiser:
+        mon = monitor(w, name)
+        with _registered(mon, name):
+            _start_job(w, mon)
+            mgr.check_and_emit(name)
+            w.clock.advance(61.0)
+            mgr.check_and_emit(name)
+        assert raiser.call_count == 0, raiser.call_args_list
+        assert [a["payload"]["reason"] for a in _watch_lost(name)] == ["stale"]
+
+
+def test_a_job_start_is_not_taken_stale_on_the_previous_jobs_watch():
+    """The monitor starts the new job after telemetry is read, so the old job's watch is still there at the
+    first RUNNING frame. Its old judged frame is over a minute old: only the active-before gate keeps it."""
+    name = "stale-restart-printer"
+    mgr = notifications.notifications
+    with world_env() as w:
+        mon = monitor(w, name)
+        with _registered(mon, name):
+            _start_job(w, mon)
+            mgr.clear(name)
+            mgr.check_and_emit(name)
+            with mon._lock:
+                generation = mon._job_generation
+            mon._feed(generation, "judged", 0.1, boxes=[], size=(1, 1))
+            w.clock.advance(100.0)
+            for gcode in ("FINISH", "PREPARE", "RUNNING"):
+                w.state = _telemetry(gcode)
+                mgr.check_and_emit(name)
+            assert _watch_lost(name) == [], "the new job was taken stale on the previous job's watch"
+
+
+def test_the_light_alert_names_the_job_decided_under_the_lock_when_a_new_job_starts_before_the_light_is_set():
+    mgr = notifications.notifications
+    name = "light-job-printer"
+    with world_env() as w:
+        w.prefs[f"{name}:watch_light"] = True
+        mon = monitor(w, name)
+        w.printer.set_light(False)
+        mon._settle_run(mon._job_generation, w.job)
+        mgr.clear(name)
+
+        def new_job_starts() -> None:
+            w.job.subtask_name = "job-2"  # the printer reports the next job while the light is being set
+
+        w.pre_set = new_job_starts
+        with mon._lock:
+            generation = mon._job_generation
+        mon._maybe_light_on(w.printer, generation)
+        got = [a for a in mgr.get_pending(name) if a["type"] == "light_turned_on"]
+    assert len(got) == 1 and got[0]["payload"]["job_name"] == "job-1", got
+
+
+def test_the_light_decision_reads_the_session_with_the_lock_held():
+    name = "light-lock-printer"
+    real = job_monitor._read_session
+    with world_env() as w:
+        w.prefs[f"{name}:watch_light"] = True
+        mon = monitor(w, name)
+        w.printer.set_light(False)
+        mon._settle_run(mon._job_generation, w.job)
+        seen: list = []
+
+        def recorder(printer_name):
+            seen.append(mon._lock.locked())
+            return real(printer_name)
+
+        with mock.patch.object(job_monitor, "_read_session", side_effect=recorder):
+            with mon._lock:
+                generation = mon._job_generation
+            mon._maybe_light_on(w.printer, generation)
+    assert seen and seen[0] is True, seen
+
+
+def test_a_failure_suspected_payload_carries_the_values_of_its_own_tick():
+    name = "payload-suspect-printer"
+    mgr = notifications.notifications
+    with world_env() as w:
+        w.job.current_layer, w.job.total_layers, w.job.print_percentage = 7, 12, 41
+        mon = monitor(w, name)
+        w.printer.set_light(True)
+        mgr.clear(name)
+        w.detector_answer = []
+        for k in range(30):
+            w.picture = jpeg(60 + k)
+            mon._watch_tick()
+        w.detector_answer = [Box(0.9, 10, 10, 5, 5)]
+        for k in range(30, 40):
+            w.picture = jpeg(60 + k)
+            mon._watch_tick()
+            if any(a["type"] == "failure_suspected" for a in mgr.get_pending(name, clear=False)):
+                break
+        (alert,) = [a for a in mgr.get_pending(name, clear=False) if a["type"] == "failure_suspected"]
+        view = mon.watch_view()
+    p = alert["payload"]
+    assert view["lift"] is not None and view["print_lift"] is not None and view["lift"] != view["print_lift"], view
+    assert p == {
+        "run_id": mon._run_id, "state": "failing", "reason": "", "stage": "", "detail": "",
+        "lift": view["lift"], "print_lift": view["print_lift"], "frame_score": 0.9,
+        "job_name": "job-1", "layer": 7, "total_layers": 12, "progress_pct": 41,
+    }, p
+    assert p["run_id"] != "unsettled"
+
+
+def test_a_watch_lost_payload_carries_the_detail_of_its_own_tick():
+    name = "payload-lost-printer"
+    mgr = notifications.notifications
+    with world_env() as w:
+        w.job.current_layer, w.job.total_layers, w.job.print_percentage = 9, 14, 63
+        mon = monitor(w, name)
+        w.printer.set_light(True)
+        mgr.clear(name)
+        w.detector_answer = [Box(0.6, 10, 10, 5, 5)]
+        for k in range(2):
+            w.picture = jpeg(60 + k)
+            mon._watch_tick()
+        w.detector_answer = detector.DetectorError("rest down for test")
+        for k in range(2, 5):
+            w.picture = jpeg(60 + k)
+            mon._watch_tick()
+        (alert,) = [a for a in mgr.get_pending(name, clear=False) if a["type"] == "watch_lost"]
+        view = mon.watch_view()
+    p = alert["payload"]
+    assert p == {
+        "run_id": mon._run_id, "state": "not_watching", "reason": "detector_down", "stage": "",
+        "detail": "rest down for test", "lift": view["lift"], "print_lift": view["print_lift"],
+        "frame_score": 0.6, "job_name": "job-1", "layer": 9, "total_layers": 14, "progress_pct": 63,
+    }, p
+    assert p["lift"] is not None and p["print_lift"] is not None and p["lift"] != p["print_lift"], p
+
+
+def test_a_stale_watch_carries_no_detail_left_by_an_earlier_miss():
+    name = "stale-detail-printer"
+    mgr = notifications.notifications
+    with world_env() as w:
+        mon = monitor(w, name)
+        with _registered(mon, name):
+            _start_job(w, mon)
+            mgr.clear(name)
+            mgr.check_and_emit(name)
+            with mon._lock:
+                generation = mon._job_generation
+            mon._feed(generation, "missed", "detector_down", detail="rest down for test")
+            assert mon._watch.reading.reason == "waiting", mon._watch.reading
+            mgr.clear(name)
+            w.clock.advance(61.0)
+            mgr.check_and_emit(name)
+            (lost,) = _watch_lost(name)
+    assert lost["payload"]["reason"] == "stale" and lost["payload"]["detail"] == "", lost
+
+
+class _HookedLock:
+    """A monitor lock that runs one hook before it is taken and one after it is let go, so a test can start a
+    new job in exactly the gap between a read and the lock."""
+
+    def __init__(self, inner, before, after) -> None:
+        self.inner, self.before, self.after = inner, before, after
+        self.hooks_run = 0  # each hook runs once, at the first lock use
+
+    def __enter__(self):
+        if self.hooks_run == 0:
+            self.before()
+        self.inner.acquire()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.inner.release()
+        if self.hooks_run == 0:
+            self.hooks_run = 1
+            self.after()
+
+    def locked(self) -> bool:
+        return self.inner.locked()
+
+
+def test_a_feed_alert_names_the_job_its_locked_read_saw_not_one_read_before_the_lock_or_after_it():
+    mgr = notifications.notifications
+    name = "feed-job-printer"
+    with world_env() as w:
+        mon = monitor(w, name)
+        mgr.clear(name)
+        job_2 = SimpleNamespace(**{**vars(w.job), "subtask_name": "job-2"})
+        job_3 = SimpleNamespace(**{**vars(w.job), "subtask_name": "job-3"})
+        real_lock = mon._lock
+
+        def start_job_2() -> None:   # between a read made before the lock and the lock itself
+            w.job = job_2
+
+        def start_job_3() -> None:   # after the lock is let go, before any read made after it
+            w.job = job_3
+
+        with real_lock:
+            generation = mon._job_generation
+        mon._lock = _HookedLock(real_lock, start_job_2, start_job_3)
+        try:
+            mon._feed(generation, "idle", "no_detector")
+        finally:
+            mon._lock = real_lock
+        (alert,) = [a for a in mgr.get_pending(name) if a["type"] == "watch_off"]
+    assert alert["payload"]["job_name"] == "job-2", alert["payload"]

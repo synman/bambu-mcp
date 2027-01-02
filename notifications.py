@@ -2,8 +2,9 @@
 notifications.py — Per-printer state change alert store and push bridge.
 
 Detects high-visibility state transitions (gcode_state, stage, active HMS
-faults, job health verdict) and queues structured alert dicts for consumption by
-the AI agent via get_pending_alerts() or MCP resource subscription.
+faults, a stale failure watch) and queues structured alert dicts for consumption by
+the AI agent via get_pending_alerts() or MCP resource subscription. The failure
+watch's own alerts are raised by camera/job_monitor.py through raise_alert().
 
 Push mechanism:
   session_manager.on_update() calls notifications.check_and_emit(name) on
@@ -57,7 +58,6 @@ _ACTIVE_STATES = {"RUNNING", "PAUSE"}
 MAX_ALERTS        = 50    # max queued alerts per printer
 STAGE_DEBOUNCE_S  = 30.0  # suppress a stage_change into a stage already alerted within window
 HMS_DEBOUNCE_S    = 30.0  # suppress a re-alert for an HMS code already alerted within window
-HEALTH_DEBOUNCE_S = 60.0  # suppress health verdict re-fire within window
 
 
 def _now_iso() -> str:
@@ -108,9 +108,7 @@ class _PrinterAlertState:
         "last_hms_codes",
         "hms_alerted",
         "hms_alert_times",
-        "last_verdict",
         "stage_alert_times",
-        "last_health_time",
         "alerts",
         "lock",
     )
@@ -121,9 +119,7 @@ class _PrinterAlertState:
         self.last_hms_codes: frozenset[str]  = frozenset()  # ACTIVE codes at the last update
         self.hms_alerted: set[str]           = set()  # codes with a raised, not yet cleared alert
         self.hms_alert_times: dict[str, float] = {}  # HMS code -> monotonic time last alerted
-        self.last_verdict: Optional[str]     = None
         self.stage_alert_times: dict[int, float] = {}  # stage code -> monotonic time last alerted
-        self.last_health_time: float         = float("-inf")
         self.alerts: deque[dict]             = deque(maxlen=MAX_ALERTS)
         self.lock: threading.Lock            = threading.Lock()
 
@@ -319,47 +315,6 @@ class NotificationManager:
                 "prev_error_count": len(prev_codes),
             })
 
-    def _check_health(self, ps: _PrinterAlertState, name: str) -> None:
-        """Alert when the monitor's steady verdict changes, or when a job's first one is not clean."""
-        try:
-            from camera import job_monitor
-            result = job_monitor.get_latest_result(name)
-            if not result:
-                return
-            verdict = result.get("stable_verdict")
-            if not verdict:
-                return
-
-            prev = ps.last_verdict
-            if verdict == prev:
-                return
-
-            _RANK = {"clean": 0, "warning": 1, "critical": 2}
-            if verdict not in _RANK:
-                return
-            if prev is None and verdict == "clean":
-                ps.last_verdict = verdict
-                return  # a job that opens clean is not news; one that opens worse is
-
-            now = time.monotonic()
-            if now - ps.last_health_time < HEALTH_DEBOUNCE_S:
-                return
-
-            ps.last_verdict    = verdict
-            ps.last_health_time = now
-
-            payload = {
-                "from_verdict": prev,
-                "to_verdict":   verdict,
-                "score":        result.get("anomaly_score"),
-            }
-            if prev is None or _RANK[verdict] > _RANK[prev]:
-                self._emit(ps, name, "health_escalated", "high",   payload)
-            else:
-                self._emit(ps, name, "health_recovered", "medium", payload)
-        except Exception as exc:
-            log.warning("notifications[%s]: health check failed: %s", name, exc)
-
     # ── Main entry point (called from session_manager.on_update) ─────────────
 
     def check_and_emit(self, name: str) -> None:
@@ -380,14 +335,16 @@ class NotificationManager:
                 self._check_gcode_state(ps, name, state, active_job)
                 self._check_stage(ps, name, active_job)
                 self._check_hms(ps, name, state)
-                now_active = ps.last_gcode_state in _ACTIVE_STATES
-                if now_active and before in _ACTIVE_STATES:
-                    self._check_health(ps, name)
-                elif now_active:
-                    # A new job. The monitor drops the last job's result on this same update, but
-                    # after this runs, so its verdict is not read until the next one.
-                    ps.last_verdict = None
-                    ps.last_health_time = float("-inf")
+                if before in _ACTIVE_STATES:
+                    # Under the alert lock, so take_stale takes the monitor's lock after it, never before.
+                    from camera import job_monitor
+                    try:
+                        stale = job_monitor.take_stale(name)
+                    except Exception as exc:
+                        log.warning("notifications[%s]: stale check failed: %s", name, type(exc).__name__)
+                        stale = []
+                    for kind, severity, payload in stale:
+                        self._emit(ps, name, kind, severity, payload)
         except Exception as exc:
             log.debug("notifications[%s]: check_and_emit error: %s", name, exc)
 
@@ -414,6 +371,20 @@ class NotificationManager:
         with ps.lock:
             ps.alerts.clear()
 
+    def raise_alert(self, name: str, alert_type: str, severity: str, payload: dict) -> None:
+        """Queue and push one alert for a printer. For the job monitor and the spot check.
+
+        Takes the printer's alert lock. Never call it with the alert lock or the monitor's lock held.
+        """
+        ps = self._get_state(name)
+        with ps.lock:
+            self._emit(ps, name, alert_type, severity, payload)
+
 
 # Singleton — imported by server.py, tools/notifications.py, api_server.py
 notifications = NotificationManager()
+
+
+def raise_alert(name: str, alert_type: str, severity: str, payload: dict) -> None:
+    """NotificationManager.raise_alert on the singleton."""
+    notifications.raise_alert(name, alert_type, severity, payload)

@@ -1,152 +1,138 @@
 ---
 name: print-watch
-description: Watching a running print for failure with the server's camera health monitor and the printer's own AI detectors. Covers analyze_active_job, open_job_state, verdict (clean/warning/critical), anomaly and strand scores, success_probability, decision_confidence, false alarms, what to do on a warning, X-Cam detectors (spaghetti, air printing, nozzle clumping, purge chute pile-up, build plate marker, first layer inspection) and their sensitivity, and the pending alert queue. Load when a user says "how is my print", "is it failing", "spaghetti", "did it detach", "check the print health", "watch the print", "why did it warn", "turn off the detector", "any alerts", "what changed", or when a job_started or health_escalated alert arrives.
+description: Watching a running print for failure. Covers the failure watch (state, reason, lift, suspect, failing, not watching, failure_suspected, watch_lost), the printer's own X-Cam detectors and their sensitivity, the alert queue (failure_suspected, watch_lost, watch_off, light_turned_on), the detector settings, and what to do. Load when a user says "how is my print", "is it failing", "spaghetti", "did it detach", "check the print", "watch the print", "why did it warn", "turn off the detector", "any alerts", or when a failure_suspected or watch_lost alert arrives.
 ---
 
 # print-watch: is this print still good?
 
-Sibling skills: `printer-state` (job state, stages, HMS, pause and recovery, temperatures),
-`camera-and-charts` (snapshots, streams, dashboards, chamber light), `printing` (start a print).
+Sibling skills: `printer-state` (job state, stages, HMS, pause, temperatures), `camera-and-charts` (pictures,
+streams, charts, chamber light), `printing` (start a print).
 
-Writes (detectors, pause, stop) need `user_permission=True` and the user's go-ahead.
+Writes (detectors, pause, stop, the light setting) need `user_permission=True` and the user's go-ahead.
 
-## Two separate watchers
+## Two watchers, side by side
 
-| | Server health score | Printer X-Cam detectors |
+| | Failure watch (this server) | Printer's own detectors (firmware) |
 |---|---|---|
-| Runs | in this server, on camera frames | in printer firmware |
-| Can halt the print | No, it only reports | Yes (spaghetti, air printing, clumping, purge chute are set to halt) |
-| Read it with | `analyze_active_job`, `get_monitoring_history`, `get_pending_alerts` | `get_detector_settings`, HMS errors |
-| Inputs | camera signals, material, progress, temps, humidity, settings | its own vision model |
+| Runs on | one camera picture each 10 s, in this server | the printer's own vision |
+| First 5 minutes of a print | Silent: it needs 30 judged pictures first | The only cover then |
+| Can halt the print | No. It only reports | Yes, for the four set to halt (see below) |
+| Read it with | `analyze_active_job`, `open_job_state`, `get_monitoring_series`, `get_pending_alerts` | `get_detector_settings`, `get_hms_errors` |
 
-The server score ignores what the X-Cam detectors have found. It reads only the spaghetti detector's
-on/sensitivity setting, to move its thresholds. Check `get_hms_errors` too.
+The failure watch does not read the printer's detectors. Check both.
 
 ## Which tool
 
 | Need | Tool | Note |
 |---|---|---|
-| Fresh judgement now | `analyze_active_job` | new frame; does not read or feed the monitor |
-| What the monitor has seen over time | `get_monitoring_history` | returns a URL; fetch it, read the `health` key |
-| One health series | `get_monitoring_series` | `success_pct`, `confidence`, `hot_pct`, `strand_score`, `diff_score`, `remaining_min` |
-| Show the human the monitor's images | `open_job_state` | cached; check `timestamp` |
-| Raw frame, no scoring | `get_snapshot` | returns a URL |
-| Show the human live video | `view_stream` | the best confirmation |
-| What changed since last look | `get_pending_alerts` | drains the queue by default |
+| A fresh judgement now | `analyze_active_job(name, categories)` | Takes a new picture and judges it. It reads the watch's state, reason and lift into its answer, and never feeds the watch. |
+| The watch's own reading | `analyze_active_job` (state, reason, lift) | Same call. `open_job_state(name)` shows the last judged picture to a human. |
+| The trend over the print | `get_monitoring_series(name, "frame_score")` or `"lift"` | One point per judged picture. Unjudged ticks leave no point. |
+| Summary of the series | `get_monitoring_history(name)` | Count, min, max, avg and last for `frame_score`, `lift` and `remaining_min`. |
+| A raw frame, no judgement | `get_snapshot(name)` | Returns a URL. |
+| Live video for the human | `view_stream(name)` | The best confirmation. |
+| What changed since the last look | `get_pending_alerts(name)` | Removes what it returns. `clear=False` only peeks. |
 
-`success_pct` in the health series is a fraction (0 to 1), not a percentage.
+Order for "how is my print":
+1. `get_print_progress(name)`: is it printing, and at which stage?
+2. `get_pending_alerts(name, clear=False)`: what changed?
+3. `analyze_active_job(name, categories=["X", "C"])`: the judgement now, with the picture.
+4. `get_monitoring_series(name, "frame_score")`: the trend.
 
-Order for "how is my print": `get_print_progress` (is it printing, which stage), then
-`get_pending_alerts(name, clear=False)`, then `analyze_active_job(name, categories=["X","C"])`,
-then `get_monitoring_history` for the trend.
+`analyze_active_job` returns `picture_jpg` and `raw_jpg` as base64 `data:` URIs. Base64 is not a look at the
+picture. Decode it to an image file and open that file, or use a `get_snapshot` URL. Do not describe a picture
+you have not seen. The tool does not check that the printer is printing. On an idle printer its numbers mean nothing.
 
-`analyze_active_job` returns images as base64 `data:` URIs. A string of base64 is not a look at the
-picture: decode it to an image file you can view, or fetch a `get_snapshot` URL. Do not describe what
-you have not seen. It does not check that a job is running or printing, so on an idle or preheating
-printer its numbers mean nothing.
+## States
 
-## The background monitor
-
-- One per printer, started by the printer's first update. That includes a printer added while the server runs.
-- Works only in gcode_state RUNNING or PAUSE. A loop tick runs about every 10 s.
-- Full analysis every 60 s. A hot-pixel pre-check every 10 s forces one early when at least 6% of the
-  air zone is brighter than 120 (of 255).
-- **Trap:** bright filament or glare can trip the pre-check on every tick. Then analyses are about 10 s
-  apart, so "5 samples" spans under a minute and the 60-record history about 10 minutes, not an hour.
-- Stage gating: in a named activity stage (codes 1-58, 70-77, 245-247: leveling, preheat, filament
-  change, calibration, every pause stage) no frame is analysed. It stores a placeholder with
-  `verdict` "clean", score 0.0, no images and no stable verdict. That "clean" means "not looked".
-  `open_job_state` then answers `no_images`. Codes -1, 0, 100, 255 and unknown codes are analysed.
-- A new job (into RUNNING or PAUSE from IDLE, FINISH, FAILED, SLICING, INIT, PREPARE or unset) clears
-  the cached result, history, verdict window and reference frame. A pause and resume clears nothing.
-- After a print ends the last result stays until the next job starts, so it may describe a finished job.
-  After a server restart a reloaded result has no images.
-- A failed frame capture leaves the previous result in place. Check `timestamp`.
-- **Reference frame** (for `diff_score`): the first analysed frame, kept at most 10 minutes, then
-  replaced by the next frame. So the diff is "change over 0 to 10 minutes", reads 0.0 right after a
-  renewal, and a failure that has stopped moving fades into the reference.
-- `analyze_active_job(store_as_reference=True)` overwrites the monitor's reference too, and that call's
-  `diff_score` is 0.0. Leave it False unless you mean it.
-
-## Reading the numbers
-
-The camera looks at the **air zone**: top 40% of the frame, between 10% and 90% of its width. That was
-calibrated on the H2D front-left camera, where the back edge of the bed sits near 40%. On other models
-the zone may not line up with the space above the bed (inference).
-
-| Field | What it is | What it does not prove |
+| State | Means | Do |
 |---|---|---|
-| `hot_pct` | share of air zone brighter than 120 | not heat; it is visible light. White parts, lamps, glare count |
-| `strand_score` | mean response to line-shaped edges | rails, cables, gantry and part edges are lines too |
-| `diff_score` | mean pixel change from the reference | toolhead motion or a light switch changes it. null = no usable reference or stage suppressed |
-| `anomaly_score` | weighted sum of diff, strand, local variance, edge, hot | not a probability; no object is recognised |
-| `verdict` | this one frame against the thresholds | one frame |
-| `stable_verdict` | most common of the monitor's last 5 verdicts, at least 3; a tie takes the worse | null until 3 samples |
-| `success_probability` | prior for material, printer, progress, settings, scaled by the camera | not a measurement of this part |
-| `decision_confidence` | how much input data there was | says nothing about correctness |
-| `layer_stall_minutes` | minutes the running print has stayed on one layer. 0 when not RUNNING and after a start, resume or layer change. Also in `get_print_progress` | null = no telemetry for 5 minutes, so unknown, not zero. One large layer can take long |
-| `telemetry_age_s` | seconds since the printer last sent telemetry | null = none yet. over 300 = the stall count is unknown and the other state values are old |
+| `not_watching` | No picture is being judged. `reason` says why. | Never report this as "fine". Read the reason in the next table. |
+| `starting` | Fewer than 30 pictures judged in this job. No trend yet. | Rely on the printer's own detectors. Look at the picture yourself. |
+| `clear` | `lift` is under 0.38. The trend reads low. | Report it with the picture's time. Nothing to change. |
+| `suspect` | `lift` is between 0.38 and 0.78, and not far above the print's own normal. | **A look, not an alarm.** Look at the picture now. Check again in a minute or two. Tell the user what you see. |
+| `failing` | `lift` is above 0.78, or well above the print's own normal. Stays here until six calm pictures in a row. | Look now. Show the user (`view_stream` or `open_job_state`). Offer `pause_print` (can resume) or `stop_print` (cannot). Do not call either yourself. |
 
-| Spaghetti detector setting | warning at | critical at |
+## Reasons
+
+`reason` is empty in every state but `not_watching`. While `not_watching`, the reason is:
+
+| Reason | Means | Do |
 |---|---|---|
-| high | 0.06 | 0.15 |
-| medium, or detector off | 0.08 | 0.20 |
-| low | 0.12 | 0.30 |
+| `waiting` | No judgement yet: no job seen, or a new job has just started. | Wait for the next picture. |
+| `no_job` | The printer is not printing. | Nothing to watch. Check `printer-state`. |
+| `paused` | The printer is paused. Pictures are not judged while paused. | Nothing is judged until the print resumes. |
+| `stage` | A preparation or maintenance stage: leveling, heating, filament change, calibration, pause. `stage` holds its name. | Wait for the stage to end. |
+| `no_detector` | No detector is set up on this server. Nothing judges the pictures. | See "No detector set up" below. |
+| `no_camera` | The printer model has no camera. | Use state, progress and HMS errors only. |
+| `no_picture` | A picture could not be taken. `detail` says why. | Check the camera and the connection (`camera-and-charts`). |
+| `too_dark` | The picture is too dark to judge (mean grey under 16). | Check the chamber light. A dark picture is not a clear one. |
+| `same_picture` | The camera sent the same picture twice in a row. | The camera may be frozen. Check the stream. |
+| `light_off` | The chamber light is off, or came on less than 6 s ago. | Turn the light on, or set `watch_light` (see below). |
+| `detector_down` | The detector failed, or the REST server is not running. `detail` says which. | Check the server's port and the detector address. |
+| `stale` | Telemetry arrives, but no picture was judged for over 60 s while RUNNING. | Check the camera and the server. |
 
-The row applies only while the detector is enabled; disabled always uses 0.08 / 0.20.
+A miss shows its reason only after three misses in a row. Before that, the state stays as it was.
 
-### The traps that matter
+## How the reading works
 
-1. **A high `success_probability` does not clear a bad frame.** The camera multiplies a material and
-   progress prior. Late in a print, or with PLA, it stays near 1.0 even on a maximum anomaly score.
-   Judge failure from `verdict`, `anomaly_score` and your own look at the frame.
-2. **`analyze_active_job` always returns `stable_verdict` null**: one frame cannot be steady. Its
-   `success_probability` leaves out the "steady clean" discount (x0.65), so it reads a little lower than the
-   monitor's. Use `verdict`; `open_job_state` has the monitor's steady one.
-3. **Its `decision_confidence` tops out at 0.76** (one sample), 0.685 without print settings. The health
-   panel drawn in the images shows probability x confidence, labelled CLEAN at 0.70, WARN at 0.50,
-   else CRIT. A WARN or CRIT badge there can be low confidence only. It is not `verdict`.
-4. **Print settings move `success_probability`, never `anomaly_score` or `verdict`.** Raft, brim, support, infill,
-   wall loops and first layer height count, read from the sliced file. A file that could not be read counts for
-   nothing, and a setting the file does not carry is taken at its default.
-5. **Early in a print** (under 5% progress) the diff weight is halved and confidence is lower, while
-   the prior is at its highest. First layers need your eyes.
+The long form, with every span and edge, is in [references/scoring.md](references/scoring.md).
 
-Full weights, material rates, humidity and hazard tables: read `references/scoring.md` when you need to
-explain why a number is what it is or what would move it.
+1. The watch judges one picture about every 10 s while the job is RUNNING.
+2. `frame_score` is the sum of the detector's confidences for the boxes on the bed. Boxes off the bed are listed, not counted.
+3. `lift` is a short average of `frame_score` (span 12 pictures) minus this camera's normal.
+4. The camera's normal is the average of pictures read clear or suspect. It is kept across prints. It counts only after 310 pictures; before that it is 0.
+5. `print_lift` is this print's own average minus the same normal. The trend uses both.
+6. Limits 0.38 and 0.78. The first 30 judged pictures give `starting`. Six calm pictures in a row clear a failing reading.
 
-## False alarms, and how to confirm by eye
+## Its limits
 
-Likely causes (inferred from how the signals work): chamber light switched or door opened; toolhead or
-gantry inside the air zone at capture; a tall or bright part reaching into the zone; glare or a lamp;
-thin frame hardware; a dark filament or an open-frame printer making `hot_pct` weak.
+- It knows failure. It does not know the cause.
+- It does not judge surface quality, layer adhesion or dimensions.
+- No percent chance of success exists. Do not invent one.
+- A part hidden by the gantry, or out of the camera's view, is not seen.
+- A printer with no history can miss a middling failure in its first 5 to 7 minutes, because the normal is not yet known.
+- A fixed thing in view that scores high gives one alert in every print.
 
-1. `analyze_active_job(name, categories=["C","D"], quality="standard")`; compare `raw_png` with
-   `annotated_png` and `diff_png`.
-2. Repeat after a minute or two. Motion and glare move or vanish; a real failure stays or grows.
-3. Real failure looks like: a tangle of loose loops on or around the part, the part shifted, tipped or
-   gone, the nozzle moving with nothing coming out under it, a blob growing on the nozzle.
-4. If the frame is too dark, ask to turn on the chamber light (see `camera-and-charts`); wait a few
-   seconds and ignore the first frame after the change.
-5. The camera is at the front-left on H2D. The near edge of the plate and the near-left corner are out
-   of view, and the carriage hides some spots. A clean frame cannot clear what it cannot see.
+## "What is the chance this print works?"
 
-## What to do
+There is no percent. Answer with the state, the reason, the `lift` and the last picture. Say that the watch gives no
+percent. Then say what you saw in the picture.
 
-| Result | Do |
-|---|---|
-| clean | Report it with the frame's age. Nothing to change |
-| warning | Look at the images, run again shortly, check `get_hms_errors`. Tell the user what you see |
-| critical | Look now. Show the user (`view_stream` or `open_job_state`). Offer `pause_print` (can resume) or `stop_print` (cannot) |
-| one object of several failed | Offer `skip_objects` (see `printing`) |
+## No detector set up
 
-Never pause or stop on your own. A verdict is evidence to put in front of the user, not a decision.
-Restarting this server does not touch a running print.
+`no_detector` means the server has no address for the detector. Two settings, by name, in the server's environment:
 
-## Printer X-Cam detectors
+- `BAMBU_MCP_DETECTOR_URL`: the detector's address. Without it, nothing judges the pictures.
+- `BAMBU_MCP_DETECTOR_TOKEN_FILE`: the file that holds the detector's token, when the detector needs one.
 
-Read support per printer from `get_detector_settings` (`supported`); ignore `enabled` and
-`sensitivity` where it is false. Support comes from printer telemetry, so do not guess it from the model.
+These are operator settings. Tell the user. Do not change them yourself. Until they are set, only the printer's own
+detectors watch the print.
+
+## What to do on each alert
+
+- `failure_suspected`: open the picture (`open_job_state` or `analyze_active_job` with `X`), look, and tell the user
+  what you see. Never pause or stop on your own.
+- `watch_lost`: this print is not being judged now. Read the `reason`. Until `watch_restored`, rely on the printer's
+  own detectors and on your own look at the picture.
+- `watch_off`: nothing judges this job. With `no_detector`, see "No detector set up". With `no_camera`, the model has
+  no camera.
+- `light_turned_on`: the server turned the chamber light on, because `<printer>:watch_light` is true. Tell the user.
+  The server does not turn it off again.
+- `failure_cleared`: the trend reads low again, after six calm pictures in a row. Tell the user.
+- `watch_restored`: six judged pictures in a row after a `watch_lost`. The watch judges pictures again; it says nothing about the trend. Tell the user.
+
+### The light setting
+
+`set_user_pref(name, "watch_light", True, user_permission=True)` lets the server turn the chamber light on by itself,
+once per job, when it finds the light off in a running print. Set it only with the user's go-ahead. Without
+`user_permission` set to the boolean true, the server refuses the key with `permission_required` and stores nothing.
+Every other preference key needs no permission.
+
+## The printer's own X-Cam detectors
+
+Read support per printer from `get_detector_settings` (`supported`); ignore `enabled` and `sensitivity` where it is
+false. Support comes from printer telemetry, so do not guess it from the model.
 
 | Detector | Set with | Sensitivity | Watches for |
 |---|---|---|---|
@@ -157,28 +143,27 @@ Read support per printer from `get_detector_settings` (`supported`); ignore `ena
 | build plate marker | `set_buildplate_marker_detection` | none | plate marker, before the print |
 | first layer inspection | `set_first_layer_inspection` | none | scan after layer 1 |
 
-- The four with a sensitivity are sent with halt on. **Omitting `sensitivity` sends "medium"** and
-  overwrites the current level; read it first and pass it back.
+- The four with a sensitivity are sent with halt on. **Omitting `sensitivity` sends "medium"** and overwrites the
+  current level. Read it first and pass it back.
 - A set returns once the command is published. A readback right after echoes your request, not the printer.
-- On firmware that reports no `cfg` field (older X1, P1, A1 style telemetry), the shown level becomes
-  "medium" whenever the printer reports halt on, so it may not be the real level.
-- Mid-print: on H2D, enable and sensitivity changes are accepted while printing, so a detector that
-  keeps false-tripping can be lowered without cancelling. Other models: untested. Plate marker and first
-  layer act near the start, so changing them later likely does nothing for this job (inference).
-- First layer inspection uses the micro lidar: Bambu Studio marks it supported only on X1, X1 Carbon
-  and X1E. It is not listed by `get_detector_settings`; `get_capabilities` shows `has_lidar`, where False
-  means "not confirmed".
-- Older firmware-level versions of blob and air-print checks are `nozzle_blob_detect` and
-  `air_print_detect`, changed with `set_print_option`, no sensitivity.
-- Lowering the spaghetti detector also raises this server's warning and critical thresholds.
-- The bit layout of the detector settings, and which printer reports which detector, are in [references/detectors.md](references/detectors.md); read it before a detector change on a printer you have not used.
+- On firmware that reports no `cfg` field (older X1, P1 and A1 style telemetry), the shown level becomes "medium"
+  whenever the printer reports halt on, so it may not be the real level.
+- Mid-print: on H2D, enable and sensitivity changes are accepted while printing, so a detector that keeps
+  false-tripping can be lowered without cancelling. Other models: untested. Plate marker and first layer act near
+  the start, so changing them later likely does nothing for this job (inference).
+- First layer inspection uses the micro lidar: Bambu Studio marks it supported only on X1, X1 Carbon and X1E. It is
+  not listed by `get_detector_settings`. `get_capabilities` shows `has_lidar`, where False means "not confirmed".
+- Older firmware-level versions of blob and air-print checks are `nozzle_blob_detect` and `air_print_detect`,
+  changed with `set_print_option`, no sensitivity.
+- The bit layout of the detector settings, and which printer reports which detector, are in
+  [references/detectors.md](references/detectors.md). Read it before a detector change on a printer you have not used.
 
 ## Alerts
 
-`get_pending_alerts(name)` returns and **removes** queued alerts. Use `clear=False` to peek. Others can
-drain the same queue, so an empty list is not proof that nothing happened. Poll it; do not count on a
-push alone. The queue holds 50 per printer and is lost on server restart. A client that supports MCP
-subscriptions can listen to `bambu://alerts/<name>`; it is told to re-read when an alert is queued.
+`get_pending_alerts(name)` returns and **removes** queued alerts. Use `clear=False` to peek. Others can drain the same
+queue, so an empty list is not proof that nothing happened. Poll it. Do not count on a push alone. The queue holds 50
+per printer and is lost on server restart. A client that supports MCP subscriptions can listen to
+`bambu://alerts/<name>`; it is told to re-read when an alert is queued.
 
 | type | severity | payload |
 |---|---|---|
@@ -187,18 +172,20 @@ subscriptions can listen to `bambu://alerts/<name>`; it is told to re-read when 
 | job_failed | high | subtask_name, gcode_file, plate_num |
 | job_paused | medium | the same three, stage_id, stage_name |
 | job_resumed | low | subtask_name, gcode_file, plate_num |
-| stage_change | medium | stage and previous stage |
+| stage_change | medium | stage_id, stage_name, prev_stage_id, prev_stage_name |
 | hms_error_new | high | errors: code, description |
 | hms_error_cleared | medium | prev_error_count |
-| health_escalated | high | from_verdict, to_verdict, score |
-| health_recovered | medium | from_verdict, to_verdict, score |
+| failure_suspected | high | run_id, state, reason, stage, detail, lift, print_lift, frame_score, job_name, layer, total_layers, progress_pct |
+| failure_cleared | medium | the same keys as failure_suspected |
+| watch_lost | high | the same keys. `reason` is no_picture, too_dark, same_picture, detector_down, light_off or stale |
+| watch_restored | medium | the same keys |
+| watch_off | low | the same keys. `reason` is no_detector or no_camera |
+| light_turned_on | low | the same keys |
 
 - `job_started` fires when printing starts, after the preparation stages, not when the file is sent.
-- Health alerts follow `stable_verdict`, at most one per 60 s. Each job is judged on its own: its first stable
-  verdict alerts when it is warning or critical, with `from_verdict` null, and is silent when clean.
-- On H2 series the score counts only what rises above a normal frame, so a warning there means something in view
-  changed. Look at the frame before you worry the user.
-- `score` is the latest frame's `anomaly_score`, which can disagree with `to_verdict`.
+- `failure_suspected` fires once, when the trend first reads failing, and does not fire again until the reading has
+  cleared. `failure_cleared` follows six calm pictures in a row.
+- `watch_off` and `light_turned_on` fire once per job.
 - Repeats of one stage or HMS code within 30 s are suppressed. A fault that came back after `hms_error_cleared` and
   stays is raised once those 30 s are over. Only active HMS faults alert.
 - A FAILED state means the last job failed, not that the printer is broken (see `printer-state`).
@@ -207,9 +194,9 @@ subscriptions can listen to `bambu://alerts/<name>`; it is told to re-read when 
 
 | Answer | Meaning and recovery |
 |---|---|
-| `not_connected` | no session for that name; `get_configured_printers`, then `get_session_status` |
-| `no_camera` | model has no camera; use state and HMS only |
-| `stream_failed` | frame capture failed; retry once, then check the camera connection |
-| `analysis_failed` | scoring raised; report `detail`, look at a `get_snapshot` frame instead |
-| `no_result` | monitor has nothing yet: wait |
-| `no_images` | stage gated or reloaded after restart; use `analyze_active_job` |
+| `not_connected` | No session for that name. `get_configured_printers`, then `get_session_status`. |
+| `no_camera` | The model has no camera. Use state and HMS only. |
+| `stream_failed` | The picture could not be taken. Retry once, then check the camera connection. |
+| `invalid_category` | `categories` held a letter other than X, C or P. Nothing was taken. |
+| `no_result` | No picture is judged yet for this printer. The watch judges only while RUNNING. Retry shortly. |
+| `permission_required` | A `watch_light` preference was sent without `user_permission` set to true. Nothing was stored. |

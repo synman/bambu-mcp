@@ -282,10 +282,11 @@ def get_monitoring_history(name: str, raw: bool = False) -> dict:
 
     Also includes gcode_state_durations (time spent in each print state per job).
 
-    Also includes a 'health' key with rolling print health records from the background
+    Also includes a 'health' key with rolling failure-watch records from the background
     monitor. When raw=False, 'health' contains {min,max,avg,last,count} stats for each
-    of 6 fields: success_pct, confidence, hot_pct, strand_score, diff_score,
-    remaining_min. When raw=True, 'health' is the full list of structured records.
+    of 3 fields: frame_score, lift, remaining_min. frame_score is the sum of the detector's
+    confidences on the bed in one picture, lift is how far the last pictures are above this
+    camera's normal; both are no percent. When raw=True, 'health' is the full list of structured records.
     Health records are only present when a print job has been active and the background
     monitor has accumulated data.
 
@@ -310,10 +311,10 @@ def get_monitoring_history(name: str, raw: bool = False) -> dict:
     if data is None:
         log.warning("get_monitoring_history: printer %s not connected", name)
         return _no_printer(name)
-    # Append rolling health-history (structured analysis records).
+    # Append the rolling failure-watch history (structured records).
     from api_server import _HEALTH_FIELDS
     from camera import job_monitor as _jm
-    health_history = _jm.get_health_history(name)
+    health_history = _jm.get_watch_history(name)
     if health_history:
         if raw:
             data["health"] = health_history
@@ -341,9 +342,10 @@ def get_monitoring_series(name: str, field: str) -> dict:
 
     field must be one of: tool, tool_1, bed, chamber, part_fan, aux_fan,
     exhaust_fan, heatbreak_fan (sensor fields), or one of the health fields:
-    success_pct, confidence, hot_pct, strand_score, diff_score, remaining_min.
-    Health fields are sourced from the background print monitor and are only
-    populated during or after an active print job.
+    frame_score, lift, remaining_min. frame_score is the sum of the detector's
+    confidences on the bed in one picture, lift is how far the last pictures are
+    above this camera's normal; both are no percent. Health fields are sourced from
+    the failure watch and are only populated during or after an active print job.
 
     Returns the complete rolling 60-minute data for that field only (~1440 points,
     ~22 KB compressed). Use this instead of get_monitoring_history(raw=True) when
@@ -367,7 +369,7 @@ def get_monitoring_series(name: str, field: str) -> dict:
         if data_collector.get_summary(name) is None:
             log.warning("get_monitoring_series: printer %s not connected (health field)", name)
             return _no_printer(name)
-        history = _jm.get_health_history(name)
+        history = _jm.get_watch_history(name)
         series_data = [{"t": r["ts"], "v": r[field]} for r in history if r.get(field) is not None]
         log.debug("get_monitoring_series: health field %s points=%d for %s", field, len(series_data), name)
         return compress_if_large({"field": field, "series": {"name": field, "data": series_data}})
@@ -792,7 +794,15 @@ def get_user_pref(name: str, key: str) -> dict:
         return {"error": f"Error reading preference: {e}"}
 
 
-def set_user_pref(name: str, key: str, value: str | int | float | bool | None) -> dict:
+_LIGHT_KEY_SUFFIX = ":watch_light"
+
+
+def _pref_refused(full_key: str, user_permission) -> bool:
+    """True when the key turns the chamber light on by itself and the permission is not the boolean true."""
+    return full_key.endswith(_LIGHT_KEY_SUFFIX) and user_permission is not True
+
+
+def set_user_pref(name: str, key: str, value: str | int | float | bool | None, user_permission: bool = False) -> dict:
     """
     Store a sticky preference for a printer.
 
@@ -800,8 +810,12 @@ def set_user_pref(name: str, key: str, value: str | int | float | bool | None) -
     Notes of ``print_file``, ``set_print_speed`` and ``start_ams_dryer`` direct.
 
     Side effects: writes the value to the server's local preference file, replacing any value
-    stored under the same key. Nothing is sent to the printer, so no ``user_permission`` is
-    needed.
+    stored under the same key. Nothing is sent to the printer. One key is different: a key that
+    ends in ``:watch_light`` lets the server turn the chamber light on by itself, once per job,
+    when it finds the light off in a running print. That key is stored only when
+    ``user_permission`` is the boolean true; any other value is refused with
+    ``{"error": "permission_required", ...}`` and nothing is stored. Every other key needs no
+    permission.
 
     Sibling disambiguation: ``set_user_pref`` stores one preference; ``get_user_pref`` reads
     one back.
@@ -811,13 +825,18 @@ def set_user_pref(name: str, key: str, value: str | int | float | bool | None) -
             not checked against the configured printers.
         key: Preference key, for example ``bed_leveling`` or ``ams0:target_temp``.
         value: Value to store: a string, number, boolean or null.
+        user_permission: Must be the boolean true to store a ``:watch_light`` key, and is ignored for any other key.
 
     Returns:
-        ``{"key": "<name>:<key>", "value": <stored value>}`` on success. Error shape:
-        ``{"error": "Error storing preference: <exception>"}``.
+        ``{"key": "<name>:<key>", "value": <stored value>}`` on success. Error shapes:
+        ``{"error": "permission_required", "detail": ...}`` for a ``:watch_light`` key without
+        the boolean true; ``{"error": "Error storing preference: <exception>"}``.
     """
     log.debug("set_user_pref: called for name=%s key=%s value=%r", name, key, value)
     full_key = f"{name}:{key}"
+    if _pref_refused(full_key, user_permission):
+        return {"error": "permission_required",
+                "detail": f"{full_key} turns the chamber light on by itself: store it only with user_permission=true"}
     try:
         from user_prefs import set_pref
         set_pref(full_key, value)

@@ -41,6 +41,7 @@ from typing import Optional
 
 log = logging.getLogger("bambu_mcp." + __name__)
 
+import notifications
 from camera import failure_view, failure_watch
 from camera.status_helpers import build_active_filament
 
@@ -237,6 +238,14 @@ _STAGE_PRINTING_NAME = "printing"
 
 # Confidence accumulation: severity ordering for tie-breaking.
 _VERDICT_SEVERITY: dict[str, int] = {"clean": 0, "warning": 1, "critical": 2}
+
+
+# Severity of each failure-watch alert, as notifications.raise_alert takes it.
+_ALERT_SEVERITY = {
+    "failure_suspected": "high", "watch_lost": "high",
+    "failure_cleared": "medium", "watch_restored": "medium",
+    "watch_off": "low", "light_turned_on": "low",
+}
 
 
 def _stable_verdict(window: deque) -> Optional[str]:
@@ -908,12 +917,13 @@ class _PrinterMonitor:
         import user_prefs
         if user_prefs.get_pref(f"{self.name}:watch_light") is not True:
             return
-        gcode, _job = _read_session(self.name)
         with self._lock:
+            gcode, job = _read_session(self.name)
             if not self._acts_for_locked(generation, gcode) or self._light_run == self._run_id:
                 return
             self._light_run = self._run_id
             self._mark(force=True)
+            payload = self._alert_payload_locked(self._watch.reading, job)  # the job the decision was made for
         self._flush()  # the mark is on disk before the light is touched
         if not self._acts_for(generation):
             return
@@ -922,16 +932,14 @@ class _PrinterMonitor:
         except Exception as exc:
             log.warning("job_monitor[%s]: could not turn the chamber light on: %s", self.name, type(exc).__name__)
             return
-        with self._lock:
-            reading = self._watch.reading
-        self._announce(["light_turned_on"], reading)
+        self._announce(["light_turned_on"], payload)
 
     def _feed(self, generation: int, kind: str, arg, *, stage: str = "", detail: str = "",
               jpeg: Optional[bytes] = None, boxes: Optional[list] = None, size: Optional[tuple] = None) -> None:
         """Give one input to Watch under the lock. Dropped when the job has changed, or when a miss or a judged
         frame arrives while the printer is not RUNNING (the tick table's re-check)."""
-        gcode, job = _read_session(self.name)
         with self._lock:
+            gcode, job = _read_session(self.name)
             if generation != self._job_generation:
                 log.info("job_monitor[%s]: a new job started during the tick — dropping it", self.name)
                 return
@@ -958,7 +966,8 @@ class _PrinterMonitor:
                 self._history.append(self._history_row(reading, kind, arg, boxes, job))
             if before != "failing" and reading.state == "failing":
                 self._mark(force=True)
-        self._announce(alerts, reading)
+            payload = self._alert_payload_locked(reading, job)
+        self._announce(alerts, payload)
 
     def _take_judged_locked(self, reading, score: float, jpeg: bytes, boxes: list, size: tuple, job) -> None:
         self._seq += 1
@@ -1064,11 +1073,45 @@ class _PrinterMonitor:
         return {"camera": {"mean": mean, "count": count}, "last": self._last,
                 "run": self._run_record, "light_run": self._light_run}
 
-    def _announce(self, kinds: list[str], reading) -> None:
-        """Alerts are announced after the lock is let go. For now each is logged at warning level."""
+    def _announce(self, kinds: list[str], payload: dict) -> None:
+        """Raise each alert, in order, with the lock let go. An error is logged and stops nothing."""
         for kind in kinds:
-            log.warning("job_monitor[%s]: %s — state=%s reason=%s lift=%s",
-                        self.name, kind, reading.state, reading.reason, reading.lift)
+            try:
+                notifications.raise_alert(self.name, kind, _ALERT_SEVERITY[kind], payload)
+            except Exception as exc:
+                log.warning("job_monitor[%s]: %s not raised: %s", self.name, kind, type(exc).__name__)
+
+    def _alert_payload_locked(self, reading, job) -> dict:
+        """The payload of every failure-watch alert. Built with the lock held, so it is the job and the reading
+        of the tick that raised the alert."""
+        return {
+            "run_id": self._run_id or "unsettled",
+            "state": reading.state, "reason": reading.reason, "stage": reading.stage, "detail": self._detail,
+            "lift": reading.lift, "print_lift": reading.print_lift, "frame_score": self._frame_score,
+            "job_name": _job_name(job),
+            "layer": getattr(job, "current_layer", None), "total_layers": getattr(job, "total_layers", None),
+            "progress_pct": getattr(job, "print_percentage", None),
+        }
+
+    def _stale_locked(self, gcode: str, reading, now: float) -> bool:
+        """The stale rule: a RUNNING print whose watch is watching or waiting for a job, and has judged nothing
+        for STALE_AFTER_S. Lock held."""
+        return (gcode == "RUNNING" and (reading.state in failure_watch.WATCHING or reading.reason == "waiting")
+                and now - self._age_ref_locked() > STALE_AFTER_S)
+
+    def take_stale(self) -> list[tuple[str, str, dict]]:
+        """Call the watch stale when the stale rule holds. Returns its alerts as (kind, severity, payload) for the
+        caller to queue; raises nothing itself."""
+        with self._lock:
+            gcode, job = _read_session(self.name)
+            if not self._stale_locked(gcode, self._watch.reading, self._clock()):
+                return []
+            reading, kinds = self._watch.stale()
+            self._detail = ""
+            self._history.append(self._history_row(reading, "stale", None, None, job))
+            self._health_maybe_locked(gcode)
+            payload = self._alert_payload_locked(reading, job)
+        return [(kind, _ALERT_SEVERITY[kind], payload) for kind in kinds]
 
     def _age_ref_locked(self) -> float:
         """The latest of the last judged frame, the job's start, the last idle input and the monitor's start."""
@@ -1082,8 +1125,7 @@ class _PrinterMonitor:
         with self._lock:
             reading = self._watch.reading
             state, reason = reading.state, reading.reason
-            if gcode == "RUNNING" and (state in failure_watch.WATCHING or reason == "waiting") \
-                    and now - self._age_ref_locked() > STALE_AFTER_S:
+            if self._stale_locked(gcode, reading, now):
                 state, reason = "not_watching", "stale"  # in this answer only: Watch is not told
             last = dict(self._last) if self._last is not None else None
             if last is not None:
@@ -1182,6 +1224,12 @@ def get_watch(printer_name: str) -> Optional[dict]:
     """The failure watch's reading for a printer, or None for an unknown printer."""
     m = _monitors.get(printer_name)
     return m.watch_view() if m else None
+
+
+def take_stale(printer_name: str) -> list[tuple[str, str, dict]]:
+    """The alerts a stale failure watch raises now, as (kind, severity, payload); [] when none or unknown."""
+    m = _monitors.get(printer_name)
+    return m.take_stale() if m else []
 
 
 def get_watch_history(printer_name: str) -> list[dict]:

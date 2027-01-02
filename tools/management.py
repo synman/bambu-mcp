@@ -116,7 +116,7 @@ def add_printer(
     Notes:
         The success string means a session was launched, not that the printer is reachable: an
         unreachable ip still returns it, with the session left in QUIT and no automatic retry.
-        Confirm with ``get_printer_connection_status``. Telemetry collection and the job health
+        Confirm with ``get_printer_connection_status``. Telemetry collection and the failure watch
         monitor start on the printer's first update, so until it has answered once the monitoring
         and chart tools report it as not connected.
     """

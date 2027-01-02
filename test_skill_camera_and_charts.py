@@ -125,26 +125,31 @@ def test_stream_lifetime_and_routes():
     _says(f"the relay has {mse_relay._START_TIMEOUT:.0f} s to start")
     assert 'idle_stop=protocol == "rtsps"' in inspect.getsource(camera.start_stream)
     served = inspect.getsource(mjpeg_server._StreamHandler.do_GET)
-    for route in ("snapshot", "status", "stats", "job_state", "thumbnail", "layout"):
+    for route in ("snapshot", "status", "stats", "thumbnail", "layout", "job_state", "failure_picture"):
         assert f'"/{route}"' in served and f"`{route}`" in _text(), route
+    assert "FAILURE WATCH" in _text() and "FAILURE WATCH" in inspect.getsource(mjpeg_server)
+    _says("`job_state` (the failure watch's reading, its history and the printer's detectors, JSON)")
+    _says("`failure_picture` (its last judged picture as JPEG; 204 while there is none)")
     assert '("", allocated_port)' in inspect.getsource(mjpeg_server.MJPEGServer.start)
     _says("listens on all network interfaces with no authentication")
 
 
 def test_history_fields_and_window():
     ref = _text("references/history.md")
-    telemetry = ref.split("Telemetry (", 1)[1].split("Health (", 1)[0]
+    telemetry = ref.split("Telemetry (", 1)[1].split("Failure watch (", 1)[0]
     fields = set()
     for first_cell in re.findall(r"^\| (`[^|]+) \|", telemetry, re.M):
         fields |= _ticked(first_cell)
     assert fields == set(data_collector.PrinterDataCollector.COLLECTION_NAMES), fields
-    health = ref.split("Health (", 1)[1].split("Names are exact", 1)[0]
-    assert _ticked(health) == set(api_server._HEALTH_FIELDS)
+    health = ref.split("Failure watch (", 1)[1].split("Names are exact", 1)[0]
+    watch_fields = set()
+    for first_cell in re.findall(r"^\| (`[^|]+) \|", health, re.M):
+        watch_fields |= _ticked(first_cell)
+    assert watch_fields == set(api_server._HEALTH_FIELDS), watch_fields
     minutes = data_collector._RETENTION_SECONDS // 60
     _says(f"rolling {minutes} minutes", "references/history.md")
-    cap = re.search(r"_health_history: deque = deque\(maxlen=(\d+)\)", inspect.getsource(job_monitor)).group(1)
-    _says(f"at most the {cap} newest analysis records", "references/history.md")
-    _says(f"about every {job_monitor.ANALYZE_INTERVAL} s", "references/history.md")
+    assert job_monitor.HISTORY_ROWS == 360
+    _says(f"at most its {job_monitor.HISTORY_ROWS} newest records", "references/history.md")
 
 
 def test_ports():
@@ -190,10 +195,18 @@ def test_dashboard_refresh_and_admin_gate():
 
 def test_error_names():
     src = inspect.getsource(url_factory) + inspect.getsource(camera)
-    for err in ("not_connected", "invalid_resolution", "invalid_quality", "invalid_field",
-                "no_camera", "stream_failed", "no_result", "no_images"):
+    for err in ("not_connected", "invalid_resolution", "invalid_quality", "invalid_category",
+                "no_camera", "stream_failed", "no_result"):
         assert f'"{err}"' in src, err
         assert err in _text() + _text("references/history.md"), err
+
+
+def test_every_tool_named_in_the_camera_skill_is_registered():
+    from tools._registry import ANNOTATIONS
+    verbs = r"(?:get|set|open|view|start|stop|render|analyze)_[a-z0-9_]+"
+    named = set(re.findall(rf"`({verbs})[`(]", _text() + _text("references/history.md")))
+    assert len(named) > 8
+    assert not named - set(ANNOTATIONS), named - set(ANNOTATIONS)
 
 
 if __name__ == "__main__":

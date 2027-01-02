@@ -62,7 +62,7 @@ def _cycle_bpm_log_level() -> None:
 # ── MCP server ─────────────────────────────────────────────────────────────
 # Version of record. Bumped by hand with every change to a serving file; hooks/version_bump_gate.py
 # blocks a commit that skips it, and pyproject.toml must read the same string (test_version.py).
-__version__ = "1.29.0"
+__version__ = "1.30.0"
 
 _SERVE_SKILLS_VAR = "BAMBU_MCP_SERVE_SKILLS"
 _INSTRUCTIONS_HEAD = (
@@ -162,7 +162,7 @@ def _bambu_system_context_prompt() -> str:
 
 # ── Lifecycle ──────────────────────────────────────────────────────────────────
 def _startup() -> None:
-    """Wire telemetry and the job health monitor, then start a session per configured printer."""
+    """Wire telemetry and the failure watch, then start a session per configured printer."""
     try:
         from session_manager import session_manager
         from data_collector import data_collector

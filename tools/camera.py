@@ -11,8 +11,8 @@ Tools:
   start_stream(name, port?) — start the camera relay + local stream page, return URL
   stop_stream(name)         — stop the stream page and relay for this printer
   view_stream(name)         — start stream + open in system default browser
-  open_job_state(name)      — open latest background monitor diagnostic images in viewer
-  analyze_active_job(name)  — AI-facing: capture + analyze, return data_uri assets
+  open_job_state(name)      — open the failure watch's last judged picture in the viewer
+  analyze_active_job(name, categories) — fresh picture, the detector's judgement and the watch's reading
 """
 
 from __future__ import annotations
@@ -692,402 +692,259 @@ def stop_stream(name: str) -> dict:
     return {"stopped": stopped, "name": name}
 
 
-def analyze_active_job(
-    name: str,
-    store_as_reference: bool = False,
-    quality: str = "auto",
-    categories: list = None,
-) -> dict:
-    """Capture the live camera frame and produce a full active job state report.
+_REPORT_CATEGORIES = ("X", "C", "P")
 
-    WHEN to use: proactively during an active print, to assess print health (anomaly and strand scores, failure probability, verdict) from a fresh camera frame on the AI agent's own behalf; do not wait for the user to ask. The agent is the consumer of the returned image assets.
 
-    Sibling disambiguation: ``open_job_state`` shows the latest cached background-monitor images to the human in a viewer and neither captures nor analyzes; ``get_snapshot`` returns a URL for one raw still frame with no analysis; ``analyze_active_job`` captures a new frame, analyzes it and returns the report with ``data_uri`` image assets.
+def _data_uri(kind: str, data: bytes) -> str:
+    return f"data:{kind};base64," + base64.b64encode(data).decode("ascii")
+
+
+def _judge_frame(printer, jpeg: bytes, size: tuple[int, int]) -> tuple[float | None, list | None, str | None]:
+    """The detector's judgement of one picture: (frame score, boxes, frame error). A detector that fails is
+    a text in the report, never a failed tool."""
+    from camera import detector, failure_view, job_monitor
+    import api_server
+    import public_url
+    if not detector.configured():
+        return None, None, "no detector is set up"
+    port = api_server.get_port()
+    if port == 0:
+        return None, None, "the REST server is not running"
+    try:
+        boxes = detector.detect(jpeg, public_url.base(port))
+    except detector.DetectorError as exc:
+        return None, None, str(exc)
+    except Exception as exc:
+        log.warning("analyze_active_job: detector call failed: %s", type(exc).__name__)
+        return None, None, f"the detector call failed ({type(exc).__name__})"
+    score, marked = failure_view.marked(boxes, job_monitor._model_name(printer), size)
+    return score, marked, None
+
+
+def _monitor_fields(name: str, state, job) -> dict:
+    """The monitor's reading and its job. Without a monitor, the reading is the default one and the job is the
+    session's."""
+    from camera import job_monitor
+    watch = job_monitor.get_watch(name)
+    if watch is None:
+        return {
+            "state": "not_watching", "reason": "waiting", "stage": None, "detail": None, "judged": 0,
+            "lift": None, "print_lift": None, "run_id": None, "last": None,
+            "job_name": job_monitor._job_name(job), "gcode_state": state.gcode_state or "",
+            "layer": getattr(job, "current_layer", None), "total_layers": getattr(job, "total_layers", None),
+            "progress_pct": getattr(job, "print_percentage", None),
+            "remaining_min": getattr(job, "remaining_minutes", None),
+            "layer_stall_minutes": None, "telemetry_age_s": None,
+        }
+    last = watch["last"]
+    if last is not None and last["past"]:
+        last = {k: v for k, v in last.items() if k != "boxes"}
+    else:
+        last = None
+    return {
+        **{k: watch[k] for k in ("state", "reason", "stage", "detail", "judged", "lift", "print_lift", "run_id")},
+        "job_name": watch["job_name"], "gcode_state": watch["gcode_state"], "layer": watch["layer"],
+        "total_layers": watch["total_layers"], "progress_pct": watch["progress_pct"],
+        "remaining_min": watch["remaining_min"], "layer_stall_minutes": watch["layer_stall_minutes"],
+        "telemetry_age_s": watch["telemetry_age_s"], "last": last,
+    }
+
+
+def _picture_x(jpeg: bytes, boxes: list | None) -> str | None:
+    from camera import failure_view
+    try:
+        drawn = failure_view.boxed_jpeg(jpeg, boxes or [])
+    except ValueError as exc:
+        log.warning("analyze_active_job: picture_jpg could not be made: %s", type(exc).__name__)
+        return None
+    return _data_uri("image/jpeg", drawn)
+
+
+def _plate_pictures(name: str, job) -> dict[str, str | None]:
+    """The job's plate thumbnail and layout. Fetched only when category P is asked for."""
+    from tools.files import get_plate_thumbnail, get_plate_topview
+    pictures: dict[str, str | None] = {"project_thumbnail_png": None, "project_layout_png": None}
+    if not (job and job.gcode_file):
+        log.info("analyze_active_job: project pictures not made for %s: no job file", name)
+        return pictures
+    project_info = getattr(job, "project_info", None)
+    plate_num = getattr(project_info, "plate_num", None) or getattr(job, "plate_num", 1) or 1
+    file_path = (getattr(project_info, "id", None) or "").strip() or job.gcode_file
+    if not file_path.endswith(".3mf"):
+        log.info("analyze_active_job: project pictures not made for %s: not a .3mf file", name)
+        return pictures
+    for key, fetch in (("project_thumbnail_png", get_plate_thumbnail), ("project_layout_png", get_plate_topview)):
+        try:
+            pictures[key] = fetch(name, file_path, plate_num=plate_num, quality="standard").get("data_uri")
+        except Exception as exc:
+            log.warning("analyze_active_job: %s could not be fetched: %s", key, type(exc).__name__)
+            continue
+        if pictures[key] is None:
+            log.warning("analyze_active_job: %s could not be made", key)
+    return pictures
+
+
+def analyze_active_job(name: str, categories: list | None = None) -> dict:
+    """Take one fresh picture of the printer's camera, have the failure detector judge it, and report that
+    together with the failure watch's own reading of the print.
+
+    WHEN to use: when you want to see how the print is going now, from the picture the camera takes this instant.
+    Use it during a print, on your own initiative, and describe what you see to the user.
+
+    Sibling disambiguation: ``get_snapshot`` returns a URL for one raw still frame with no judgement;
+    ``open_job_state`` shows the watch's last judged picture to a human in a viewer and captures nothing.
+    This tool never feeds the failure watch and never sends anything to the printer.
+
+    What the states mean. ``state`` is the watch's state: ``starting`` while it has judged fewer than 30
+    frames of the job, ``clear`` when the trend reads low, ``suspect`` when the trend reads high but not
+    yet for long enough to call a failure, ``failing`` when the trend has stayed high, and ``not_watching``
+    when no frame is being judged, with ``reason`` saying why (``waiting``, ``no_picture``, ``too_dark``,
+    ``same_picture``, ``detector_down``, ``light_off``, ``no_job``, ``paused``, ``stage``, ``no_detector``,
+    ``no_camera`` or ``stale``). ``suspect`` is a look and not an alarm: it means the picture is worth a
+    second look. Only ``failing`` is the watch's alarm.
+
+    The number. ``frame_score`` is the detector's sum of confidences over the boxes that sit on the bed. It
+    is not a percent, and it has no fixed scale. ``boxes`` lists every box the detector drew, each with
+    ``on_bed``; a box off the bed is listed but is not in ``frame_score``.
+
+    What is not seen. A part hidden by the gantry, or out of the camera's view, is not seen and is not
+    judged. The detector knows failure only: it does not judge surface quality, layer adhesion or
+    dimensions.
 
     Args:
         name: Printer name (as returned by ``get_configured_printers``).
-        store_as_reference: When True, stores the captured frame as the per-printer diff baseline. That baseline is SHARED with the background monitor (which stores one itself when none exists, so a reference usually already exists during a print), is evicted after 10 minutes, and is dropped when a new job starts (a change into RUNNING or PAUSE from IDLE, FINISH, FAILED, SLICING, INIT or PREPARE), so a job never diffs against the previous job's frame. The same call then compares the frame with itself, so ``diff_score`` is 0.0 and ``diff_png`` is a self-diff; later calls produce a real diff. Default False.
-        quality: Output resolution: "auto" (default) scales with verdict severity (clean=preview, warning=standard, critical=full); "preview" is 320×180, ~5 KB per asset; "standard" is 640×360, ~16 KB per asset; "full" is the original camera resolution.
-        categories: List of category letters selecting which image assets are returned (case-insensitive); default None means ["X"], the composite only. Pass several letters to include more. See Notes for the categories and their sizes.
+        categories: Which pictures to return, by letter, upper or lower case. Default ``["X"]``.
+            X: ``picture_jpg``, the fresh picture with its boxes drawn (the plain picture when there are no boxes).
+            C: ``raw_jpg``, the camera's own JPEG, unchanged.
+            P: ``project_thumbnail_png`` and ``project_layout_png``, the job's plate pictures, fetched only for P.
 
     Returns:
-        On success a dict of scalar fields: ``verdict``, ``stable_verdict``, ``success_probability``, ``decision_confidence``, ``factor_contributions``, ``anomaly_score``, ``hot_pct``, ``strand_score``, ``diff_score`` (null with no live reference, and during stages where the diff signal is suppressed), ``reference_age_s`` (null without a reference), ``quality``, ``layer``, ``total_layers``, ``progress_pct`` and ``timestamp``, plus one data URI per requested category: X adds ``job_state_composite_jpg`` (JPEG); P adds ``project_thumbnail_png`` and ``project_layout_png``; C adds ``raw_png`` and ``diff_png``; D adds ``air_zone_png``, ``mask_png``, ``annotated_png``, ``heat_png``, ``edge_png`` and ``factors_radar_png``; H adds ``health_panel_png``. Asset values are null when that image was not produced. ``stable_verdict`` is always null: one frame cannot be steady. The monitor's is in ``open_job_state``. ``decision_confidence`` is computed for a single sample, and ``success_probability`` takes no credit for a steady clean run, so neither equals the background monitor's value for the same frame. ``decision_confidence`` is null if its own computation raises, and it loses its 0.25 camera-data weight while the job is in a preparation or maintenance stage (bed leveling, preheating, filament change, calibration, a pause: any stage ``get_job_info`` names in ``stage_id``), although the frame is still analyzed. ``success_probability`` and ``factor_contributions`` are always set on success.
-        Errors are dicts: ``{"error": "Printer '<name>' not connected"}`` or ``{"error": "not_connected", "detail": "Printer hostname is not set"}`` from the printer lookup; ``{"error": "no_camera", "detail": "This printer model does not have a camera"}``; ``{"error": "not_connected"}`` when the printer has no MQTT state; ``{"error": "stream_failed", "detail": str}`` when the frame capture fails; ``{"error": "analysis_failed", "detail": str}`` when the analyzer raises, or when the failure-probability computation raises (``detail`` then begins "failure probability computation failed"). This tool does not check gcode_state itself and never returns ``no_active_job``.
+        On success: ``state``, ``reason``, ``stage``, ``detail``, ``judged``, ``lift``, ``print_lift`` and
+        ``run_id`` from the watch; ``frame_score``, ``boxes``, ``frame_width``, ``frame_height`` and
+        ``frame_error`` from the fresh picture (``frame_score`` and ``boxes`` are null when it could not be
+        judged, and ``frame_error`` then says why: ``no detector is set up``, the detector's own error text, or
+        ``the detector call failed``); ``job_name``, ``gcode_state``, ``layer``, ``total_layers``,
+        ``progress_pct``, ``remaining_min``, ``layer_stall_minutes`` and ``telemetry_age_s``; ``printer_detectors``,
+        one text per supported detector: ``off``, ``on``, or ``on, <sensitivity>`` (low, medium or high); ``last``, the watch's last judged
+        frame without its boxes, only when that frame is from an earlier run (else null); ``timestamp``, when
+        the picture was taken, ISO 8601 UTC; and one key per picture asked for, each a ``data:`` URI, or null
+        when it could not be made (logged).
+        Errors: ``{"error": "invalid_category", "detail": "use X, C or P"}`` before any picture is taken;
+        ``{"error": "Printer '<name>' not connected"}``; ``{"error": "not_connected"}`` when the printer has no
+        MQTT state; ``{"error": "no_camera", ...}`` for a model without a camera; ``{"error": "stream_failed",
+        "detail": str}`` when the frame capture fails. A detector that fails is never an error of this tool.
 
     Notes:
-        Categories:
-          P — Project Identity  : project_thumbnail_png, project_layout_png
-          C — Live Camera       : raw_png, diff_png (when reference stored)
-          D — Anomaly Detection : air_zone_png, mask_png, annotated_png, heat_png, edge_png
-          H — Print Health      : health_panel_png
-          X — Composite         : job_state_composite_jpg (default primary output)
+        A picture is returned as a base64 ``data:`` URI. That text is not a look at the picture: to see it, decode
+        it to a file and open that file.
 
-        Spaghetti / strand detection is the anomaly sub-module (Category D). It is one
-        lens within the larger report, not the deliverable itself.
-
-        Verdict thresholds apply to ``anomaly_score`` (the weighted composite of diff, strand,
-        local-variance, edge and hot-pixel terms), not to ``strand_score``.
-        They are defaults that move with the printer's xcam spaghetti-detector sensitivity:
-        with the detector enabled, high = 0.06 / 0.15 and low = 0.12 / 0.30; medium or detector
-        disabled = 0.08 / 0.20 (clean below warn, warning between, critical at or above crit).
-
-        Every call also fetches the running job's plate thumbnail and layout (this may download
-        the .3mf over FTPS and write the local metadata cache), and the analyzer builds every
-        image asset regardless of ``categories``. ``categories`` only limits which assets are
-        RETURNED; it does not reduce the work done.
-
-        Estimated sizes at standard quality:
-          X only  (default) : ~25 KB total   — composite image (camera + overlays + health strip)
-          H                 : ~8 KB          — health strip
-          C                 : ~35 KB         — raw + diff frames
-          D                 : ~80 KB         — all anomaly detection images
-          P                 : ~20 KB         — project thumbnail + layout
-          all               : ~160 KB total
-
-        The composite (X) is encoded as JPEG for efficiency. All other assets are PNG.
-        The composite (job_state_composite_jpg) is an AI-analysis artifact — the AI agent
-        consumes it to describe print health. To open it for human viewing, call open_job_state().
-
-        Background monitor: a health monitor daemon runs automatically during active prints,
-        capturing frames about every 60 seconds and computing anomaly scores, print health
-        verdicts, and temperature trends. It runs independently of this tool: this tool does
-        NOT read the monitor's cache, and every call returns only the analysis of the frame it
-        just captured. Call this tool proactively during prints to describe health to the user;
-        do not wait for explicit requests. The monitor skips camera analysis while the job is in
-        a preparation or maintenance stage (bed leveling, preheating, filament change,
-        calibration, a pause: any stage ``get_job_info`` names in ``stage_id``), because no
-        filament has been deposited yet, and stores an image-less "stage_gated" result instead.
-        It resets its timers, cached result, health history and diff reference frame when a job
-        starts (a change into RUNNING or PAUSE from IDLE, FINISH, FAILED, SLICING, INIT or PREPARE;
-        a pause and resume inside a job resets nothing), so its first result lands on the next loop
-        tick (about 10 seconds) after that transition, and that result is the
-        stage-gated placeholder while the printer is still preparing; the first analysis, with
-        images and a health record, lands on the first tick after the stage ends, not 60 seconds
-        later, and then about every 60 seconds. A tick produces no analysis when no camera frame
-        can be captured. Use open_job_state() to open the latest cached result for human viewing
-        without re-analyzing.
-
-        This tool returns raw base64 image data URIs which may exceed the CLI inline
-        display limit. If output is truncated, call get_server_info
-        (GET /api/server_info) to retrieve the api_port, then use bash/curl
-        to call GET http://localhost:{api_port}/api/analyze_active_job?printer={name}
-        directly — this is pre-authorized and requires no human permission.
+        This tool returns base64 image text which may exceed the CLI inline display limit. If the output is
+        truncated, call get_server_info (GET /api/server_info) to retrieve the api_port, then use bash/curl to call
+        GET http://localhost:{api_port}/api/analyze_active_job?printer={name} directly. This is pre-authorized and
+        requires no human permission.
     """
-    import base64
-    from datetime import datetime, timezone
+    cats = {c.upper() for c in (categories if categories is not None else ["X"])}
+    if not cats <= set(_REPORT_CATEGORIES):
+        return {"error": "invalid_category", "detail": "use X, C or P"}
 
-    if categories is None:
-        categories = ["X"]
-    cats = set(c.upper() for c in categories)
-
-    log.info("analyze_active_job: called for %s store_ref=%s quality=%s cats=%s",
-             name, store_as_reference, quality, sorted(cats))
+    log.info("analyze_active_job: called for %s cats=%s", name, sorted(cats))
     printer, err = _get_printer_checked(name)
     if err:
         return err
-    protocol = get_protocol(printer)
-    if protocol == "none":
+    if get_protocol(printer) == "none":
         return {"error": "no_camera", "detail": "This printer model does not have a camera"}
-
-    state  = session_manager.get_state(name)
-    job    = session_manager.get_job(name)
-    config = session_manager.get_config(name)
-
+    state = session_manager.get_state(name)
     if state is None:
         return {"error": "not_connected"}
+    job = session_manager.get_job(name)
 
-    # Capture live frame
     try:
-        frame_jpeg = _capture_jpeg(printer)
+        jpeg = _capture_jpeg(printer)
     except Exception as e:
         log.error("analyze_active_job: capture failed for %s: %s", name, e, exc_info=True)
         return {"error": "stream_failed", "detail": str(e)}
+    taken = datetime.now(timezone.utc).isoformat()
 
-    # Store as reference if requested
-    if store_as_reference:
-        from camera.job_analyzer import store_reference
-        store_reference(name, frame_jpeg)
-        log.info("analyze_active_job: stored reference frame for %s", name)
-
-    # Retrieve existing reference
-    from camera.job_analyzer import get_reference, analyze as _analyze_job
-    ref_jpeg, ref_age = get_reference(name)
-
-    # Build printer context dict for the analyzer
-    status = _build_status(name)
-    nozzle = status.get("nozzle_temp", 0)
-    nozzles = status.get("nozzles", [])
-    if nozzles:
-        nozzle = nozzles[0].get("temp", 0)
-        nozzle_target = nozzles[0].get("target", 0)
-    else:
-        nozzle = state.active_nozzle_temp if state else 0
-        nozzle_target = state.active_nozzle_temp_target if state else 0
-
-    climate = state.climate if state else None
-
-    # Collect HMS errors
-    hms_errors = [
-        {"code": e.get("code", ""), "msg": e.get("msg", ""), "is_critical": True}
-        for e in _active_hms(state.hms_errors or [])
-    ]
-
-    # Detector settings
-    detectors = {}
-    if config:
-        detectors = {
-            "spaghetti_detector": {
-                "enabled": getattr(config, "spaghetti_detector", False),
-                "sensitivity": getattr(config, "spaghetti_detector_sensitivity", "medium"),
-            },
-            "nozzleclumping_detector": {
-                "enabled": getattr(config, "nozzleclumping_detector", False),
-            },
-            "airprinting_detector": {
-                "enabled": getattr(config, "airprinting_detector", False),
-            },
-        }
-
-    # Additional context for material-aware scoring
-    _printer_obj = session_manager.get_printer(name)
-    _model = getattr(getattr(_printer_obj, "config", None), "printer_model", None)
-    try:
-        from bpm.bambutools import getPrinterSeriesByModel
-        _series = getPrinterSeriesByModel(_model).name if _model else "UNKNOWN"
-    except Exception as exc:
-        log.debug("printer series unknown: %s", type(exc).__name__)
-        _series = "UNKNOWN"
-    _active_nozzle = getattr(state, "active_nozzle", None) if state else None
-    _speed_raw = getattr(_printer_obj, "speed_level", 0) if _printer_obj else 0
-    _speed_name = getattr(_speed_raw, "name", str(_speed_raw)).upper()
-    _caps = getattr(getattr(_printer_obj, "config", None), "capabilities", None) if _printer_obj else None
-    _job_obj = session_manager.get_job(name)
-
-    printer_context = {
-        "job_name":              (job.subtask_name or job.gcode_file or "") if job else "",
-        "gcode_state":           state.gcode_state if state else "IDLE",
-        "layer":                 job.current_layer if job else 0,
-        "total_layers":          job.total_layers  if job else 0,
-        "progress_pct":          job.print_percentage if job else 0,
-        "remaining_minutes":     job.remaining_minutes if job else 0,
-        "nozzle_temp":           nozzle,
-        "nozzle_target":         nozzle_target,
-        "bed_temp":              climate.bed_temp        if climate else 0,
-        "bed_target":            climate.bed_temp_target if climate else 0,
-        "chamber_temp":          climate.chamber_temp    if climate else 0,
-        "part_fan_pct":          climate.part_cooling_fan_speed_percent if climate else 0,
-        "aux_fan_pct":           climate.aux_fan_speed_percent          if climate else 0,
-        "exhaust_fan_pct":       climate.exhaust_fan_speed_percent      if climate else 0,
-        "ams_humidity":          status.get("ams_humidity_index", 0),
-        "hms_errors":            hms_errors,
-        "detectors":             detectors,
-        # Material-aware scoring context
-        "active_filament":       status.get("active_filament"),
-        "stage_id":              getattr(_job_obj, "stage_id", 255) if _job_obj else 255,
-        "printer_series":        _series,
-        "nozzle_diameter_mm":    getattr(_active_nozzle, "diameter_mm", 0.4) if _active_nozzle else 0.4,
-        "nozzle_flow_type":      getattr(getattr(_active_nozzle, "flow", None), "name", "STANDARD") if _active_nozzle else "STANDARD",
-        "speed_level":           _speed_name,
-        "is_chamber_light_on":   getattr(_printer_obj, "light_state", False) if _printer_obj else False,
-        "is_chamber_door_open":  getattr(climate, "is_chamber_door_open", False) if climate else False,
-        "is_chamber_lid_open":   getattr(climate, "is_chamber_lid_open", False) if climate else False,
-        "has_chamber":           getattr(_caps, "has_chamber_temp", False) if _caps else False,
-        "print_settings":        getattr(getattr(_job_obj, "project_info", None), "metadata", {}).get("slicer_settings", {}),
-    }
-
-    # Fetch project info (thumbnail + layout) for the active job
-    project_thumbnail_uri: str | None = None
-    project_layout_uri: str | None = None
-    if job and job.gcode_file:
-        try:
-            from tools.files import get_plate_thumbnail, get_plate_topview
-            project_info = getattr(job, "project_info", None)
-            plate_num = getattr(project_info, "plate_num", None) or getattr(job, "plate_num", 1) or 1
-            file_path = (getattr(project_info, "id", None) or "").strip() or job.gcode_file
-            if file_path.endswith(".3mf"):
-                thumb = get_plate_thumbnail(name, file_path, plate_num=plate_num, quality="standard")
-                if "data_uri" in thumb:
-                    project_thumbnail_uri = thumb["data_uri"]
-                topview = get_plate_topview(name, file_path, plate_num=plate_num, quality="standard")
-                if "data_uri" in topview:
-                    project_layout_uri = topview["data_uri"]
-        except Exception as e:
-            log.debug("analyze_active_job: could not fetch project info for %s: %s", name, e)
-
-    # Run analysis
-    try:
-        report = _analyze_job(
-            frame_jpeg,
-            printer_context,
-            reference_jpeg=ref_jpeg,
-            reference_age_s=ref_age,
-            quality=quality,
-            project_thumbnail_uri=project_thumbnail_uri,
-            project_layout_uri=project_layout_uri,
-        )
-    except Exception as e:
-        log.error("analyze_active_job: analysis failed for %s: %s", name, e, exc_info=True)
-        return {"error": "analysis_failed", "detail": str(e)}
-
-    # Compute Bayesian success_probability (correct path — same model as background monitor).
-    from camera.job_analyzer import compute_failure_probability, compute_decision_confidence
-    try:
-        _fp, _factors = compute_failure_probability(
-            report.score, report.thresh_warn, report.thresh_crit,
-            printer_context, stable_verdict=None,
-        )
-        _success_prob: float = round(1.0 - _fp, 4)
-    except Exception as e:
-        log.error("analyze_active_job: failure probability failed for %s: %s", name, e, exc_info=True)
-        return {"error": "analysis_failed", "detail": f"failure probability computation failed: {e}"}
-    _decision_conf: float | None = None
-    try:
-        _decision_conf = compute_decision_confidence(
-            len(report.confidence_window), report.stage_gated, printer_context
-        )
-    except Exception as e:
-        log.debug("analyze_active_job: decision_confidence error for %s: %s", name, e)
-
-    def _png_uri(data: bytes | None) -> str | None:
-        if not data:
-            return None
-        return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
-
-    def _jpg_uri(data: bytes | None) -> str | None:
-        if not data:
-            return None
-        try:
-            from PIL import Image as _PILImage
-            import io as _io
-            img = _PILImage.open(_io.BytesIO(data)).convert("RGB")
-            buf = _io.BytesIO()
-            q = {"preview": 70, "standard": 78, "full": 85}.get(report.quality, 78)
-            img.save(buf, format="JPEG", quality=q, optimize=True)
-            return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-        except Exception as exc:
-            log.debug("JPEG conversion failed; sending PNG: %s", type(exc).__name__)
-            return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
-
+    size = _jpeg_dimensions(jpeg)
+    frame_score, boxes, frame_error = _judge_frame(printer, jpeg, size)
+    from tools.detectors import _detector_texts
+    detectors = _detector_texts(name)
+    if detectors is None:
+        log.warning("analyze_active_job: detector settings unavailable for %s", name)
+        detectors = {}
     result = {
-        "verdict":               report.verdict,
-        "stable_verdict":        None,  # one frame cannot be steady; open_job_state has the monitor's
-        "success_probability":   _success_prob,
-        "decision_confidence":   _decision_conf,
-        "factor_contributions":  _factors,
-        "anomaly_score":          round(report.score, 4),
-        "hot_pct":               round(report.hot_pct, 4),
-        "strand_score":          round(report.strand_score, 4),
-        "diff_score":            round(report.diff_score, 4) if report.diff_score is not None else None,
-        "reference_age_s":       round(report.reference_age_s, 1) if report.reference_age_s is not None else None,
-        "quality":               report.quality,
-        "layer":                 printer_context["layer"],
-        "total_layers":          printer_context["total_layers"],
-        "progress_pct":          printer_context["progress_pct"],
-        "timestamp":             datetime.now(timezone.utc).isoformat(),
+        **_monitor_fields(name, state, job),
+        "frame_score": frame_score, "boxes": boxes,
+        "frame_width": size[0], "frame_height": size[1], "frame_error": frame_error,
+        "printer_detectors": detectors,
+        "timestamp": taken,
     }
-
     if "X" in cats:
-        result["job_state_composite_jpg"] = _jpg_uri(report.job_state_composite_png)
-    if "P" in cats:
-        result["project_thumbnail_png"] = _png_uri(report.project_thumbnail_png)
-        result["project_layout_png"]    = _png_uri(report.project_layout_png)
+        result["picture_jpg"] = _picture_x(jpeg, boxes)
     if "C" in cats:
-        result["raw_png"]  = _png_uri(report.raw_png)
-        result["diff_png"] = _png_uri(report.diff_png)
-    if "D" in cats:
-        result["air_zone_png"]      = _png_uri(report.air_zone_png)
-        result["mask_png"]          = _png_uri(report.mask_png)
-        result["annotated_png"]     = _png_uri(report.annotated_png)
-        result["heat_png"]          = _png_uri(report.heat_png)
-        result["edge_png"]          = _png_uri(report.edge_png)
-        result["factors_radar_png"] = _png_uri(getattr(report, "factors_radar_png", None))
-    if "H" in cats:
-        result["health_panel_png"] = _png_uri(report.health_panel_png)
-
+        result["raw_jpg"] = _data_uri("image/jpeg", jpeg)
+    if "P" in cats:
+        result.update(_plate_pictures(name, job))
     return result
 
 
 def open_job_state(name: str) -> dict:
-    """Open the latest background monitor job state images in the system default viewer.
+    """Show the failure watch's last judged picture to the human, in the desktop viewer.
 
-    WHEN to use: when the human user wants to *see* the current print health diagnostic output — anomaly detection overlays, health panel and composite — without re-analyzing.
+    WHEN to use: when the human wants to see the picture the print's watch last judged, without taking a new
+    picture. This captures nothing and judges nothing.
 
-    Sibling disambiguation: this is the human-facing counterpart to ``analyze_active_job``: ``analyze_active_job`` captures a new frame and returns ``data_uri`` assets for the AI agent to analyze; ``open_job_state`` writes the already-cached monitor images to disk and opens them for the human. ``view_stream`` shows the live camera feed instead of cached diagnostics.
+    Sibling disambiguation: ``analyze_active_job`` takes a fresh picture and returns its judgement to the agent;
+    ``open_job_state`` writes the watch's last judged picture to a file and opens it for the human.
 
     Args:
         name: Printer name (as returned by ``get_configured_printers``).
 
     Returns:
-        On success ``{"opened": int, "composite_path": str | None, "paths": [str], "verdict", "stable_verdict", "score", "layer", "total_layers", "progress_pct", "timestamp"}``, where ``paths`` lists the image files written and opened and the other fields are copied from the cached monitor result; ``score`` is that result's ``anomaly_score``.
-        Errors are dicts: ``{"error": "no_result", "detail": ...}`` when the printer has no cached monitor result (no monitor, or no result yet for the current job); ``{"error": "no_images", "detail": "Monitor result contains no image assets"}`` when the cached result carries no image data URIs, which is also what a stage-gated result returns (the monitor stores an image-less placeholder while the job is in a preparation or maintenance stage such as bed leveling or preheating) and what a result reloaded from disk after a daemon restart returns, because reloaded results have their image assets stripped. This tool does not check printer connectivity itself and never returns ``not_connected``.
+        On success ``{"opened": int, "urls": [str], "paths": [str], "state", "reason", "lift", "frame_score",
+        "judged_at", "job_name", "past"}``: ``state``, ``reason`` and ``lift`` from the watch, and ``frame_score``,
+        ``judged_at``, ``job_name`` and ``past`` from its last judged frame. ``opened`` is 0 when there is no
+        desktop; then ``urls`` holds the link to the file.
+        Errors: ``{"error": "no_result", "detail": ...}`` when the watch has judged no picture yet (the picture may
+        be from an earlier job: check ``past``); ``{"error": "unsafe_output_path", "detail": ...}`` when the file
+        path resolves outside /tmp or is a symbolic link (nothing written); ``{"error": "write_failed", "detail":
+        str}`` when the file cannot be written for any other reason, such as a full disk (no desktop launch).
 
     Notes:
-        Reads the most recent result from the background print health monitor cache, saves each image asset to ``/tmp/bambu_job_state_{name}_{label}.png`` (overwriting any earlier file of that name) and launches the macOS ``open`` command on each file, composite first.
-
-        The cached result persists after a print ends and is cleared only when a new job starts, so the images opened may belong to the PREVIOUS job; check the returned ``timestamp``.
-
-        A server with no desktop opens nothing: ``opened`` is 0 and ``urls`` holds a link to each image. Give those to the human.
-
-        Images opened (only those actually carried by the latest result are written and opened):
-          - composite  : full 3-panel diagnostic view (camera + overlays + health strip)
-          - annotated  : camera frame with anomaly detection markup
-          - health     : narrow health strip (verdict, score, hot_pct, stable_verdict)
-          - raw        : unprocessed camera frame for comparison
-
-        The ``score`` field is the monitor result's ``anomaly_score``, the weighted composite that ``verdict`` is thresholded on, the same figure ``analyze_active_job`` returns as ``anomaly_score``.
+        The file is ``/tmp/bambu_job_state_<name>.jpg``, created readable by its owner only, with the name made
+        file-safe and cut to fit the same way as the dashboard file; a long name gets a digest of the exact name.
     """
-    import base64
     import subprocess
-
-    log.debug("open_job_state: called for %s", name)
     from camera import job_monitor
 
-    result = job_monitor.get_latest_result(name)
-    if result is None:
-        return {"error": "no_result", "detail": "Background monitor has not yet produced a result for this job — it runs a tick about every 10s while the job is RUNNING or PAUSE, so retry shortly"}
-
-    image_fields = [
-        ("job_state_composite_png", "composite"),
-        ("annotated_png",           "annotated"),
-        ("health_panel_png",        "health"),
-        ("raw_png",                 "raw"),
-    ]
-
-    opened_paths = []
-    composite_path = None
-    for field, label in image_fields:
-        uri = result.get(field)
-        if not uri or not isinstance(uri, str) or not uri.startswith("data:"):
-            continue
-        _, b64 = uri.split(",", 1)
-        path = f"/tmp/bambu_job_state_{name}_{label}.png"
-        with open(path, "wb") as f:
-            f.write(base64.b64decode(b64))
-        opened_paths.append(path)
-        if label == "composite":
-            composite_path = path
-
-    if not opened_paths:
-        return {"error": "no_images", "detail": "Monitor result contains no image assets"}
-
-    # Open composite first (primary view), then remaining assets
+    log.debug("open_job_state: called for %s", name)
+    picture = job_monitor.get_watch_picture(name)
+    if picture is None:
+        return {"error": "no_result",
+                "detail": "The failure watch has not judged a picture for this printer yet. It judges one about "
+                          "every 10 s while the job is RUNNING, so retry shortly."}
+    watch = job_monitor.get_watch(name) or {}
+    last = watch.get("last") or {}
+    from tools.charts import _dir_child, _leaf_name, _write_private
+    out = _dir_child(_leaf_name("bambu_job_state_", name, ".jpg"))
+    if out is None:
+        return {"error": "unsafe_output_path",
+                "detail": f"the picture file for printer {name!r} would resolve outside /tmp (a symlink at the target "
+                          f"path?); nothing was written"}
+    err = _write_private(out, picture, f"the picture file for printer {name!r}")
+    if err is not None:
+        return err
+    path = str(out)
     desktop = public_url.has_desktop()
     if desktop:
-        for path in opened_paths:
-            subprocess.Popen(["open", path])
-
+        subprocess.Popen(["open", path])
     return {
-        "opened": len(opened_paths) if desktop else 0,
-        "urls": [public_url.generated_url(path) for path in opened_paths],
-        "composite_path": composite_path,
-        "paths": opened_paths,
-        "verdict": result.get("verdict"),
-        "stable_verdict": result.get("stable_verdict"),
-        "score": result.get("anomaly_score"),
-        "layer": result.get("layer"),
-        "total_layers": result.get("total_layers"),
-        "progress_pct": result.get("progress_pct"),
-        "timestamp": result.get("timestamp"),
+        "opened": 1 if desktop else 0,
+        "urls": [public_url.generated_url(path)],
+        "paths": [path],
+        "state": watch.get("state"), "reason": watch.get("reason"), "lift": watch.get("lift"),
+        "frame_score": last.get("frame_score"), "judged_at": last.get("judged_at"),
+        "job_name": last.get("job_name"), "past": last.get("past"),
     }
 
 

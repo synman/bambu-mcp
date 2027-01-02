@@ -303,8 +303,9 @@ Session-level operations: MQTT connection management, firmware version, telemetr
 - get_monitoring_series(name, field) — full time-series for ONE field (e.g. "tool", "bed", "chamber")
   Preferred over raw=True when you only need one metric. May return gzip+base64 compressed response.
   Fields: tool, tool_1 (H2D second nozzle), tool_target, tool_1_target, bed, bed_target, chamber, chamber_target,
-  part_fan, aux_fan, exhaust_fan, heatbreak_fan, and the health fields success_pct, confidence, hot_pct,
-  strand_score, diff_score, remaining_min. Any other value is rejected with {error: "invalid_field"}.
+  part_fan, aux_fan, exhaust_fan, heatbreak_fan, and the health fields frame_score (the sum of the detector's
+  confidences on the bed in one picture), lift (how far the last pictures are above this camera's normal; both
+  are no percent) and remaining_min. Any other value is rejected with {error: "invalid_field"}.
 - set_print_options(name, auto_recovery?, sound?) — REQUIRE user_permission=True
 - rename_printer(name, new_name) — change printer's firmware display name; REQUIRE user_permission=True
 
@@ -344,7 +345,7 @@ Load a skill by name, or read it with get_skill(name) when your client does not 
 - printing: get a file onto the printer, plates, spool and nozzle mapping, print options, checks after start
 - printer-state: job states, stage codes, faults, pauses and recovery, temperatures, fans, connection
 - filament: AMS models and tray ids, load, unload, drying, K values, nozzles
-- print-watch: health score, verdicts, false alarms, the printer's own detectors, alerts
+- print-watch: the failure watch (state, reason, lift, suspect, failing, not_watching, failure_suspected, watch_lost), the printer's own detectors, the alert queue
 - camera-and-charts: snapshots, live view, light, dashboards, compressed replies
 - flow-tile-judge: flow calibration tiles and the max flow tower
 - purge-tune: how much filament a multicolor print wastes at each change, and how to cut it with no color bleed

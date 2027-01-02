@@ -11,8 +11,10 @@ import hashlib
 import io
 import json
 import logging
+import math
 import os
 import re
+import textwrap
 import threading
 import time
 import webbrowser
@@ -28,8 +30,10 @@ import matplotlib.dates as mdates
 import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.figure import Figure
 
 import public_url
+from camera import failure_watch
 from tools.url_factory import _q
 
 log = logging.getLogger("bambu_mcp." + __name__)
@@ -80,27 +84,58 @@ _MAX_LEAF_BYTES = 200
 _UNSAFE_FILENAME_CHARS = re.compile(r"[/\\%\x00-\x1f\x7f\ud800-\udfff]")
 
 
-def _chart_file_path(name: str) -> Path | None:
-    """The static dashboard file for a printer name, or None when it would not stay inside _CHARTS_DIR.
+def _leaf_name(prefix: str, name: str, suffix: str) -> str:
+    """The file name for a printer name: ``prefix``, the name, ``suffix``.
 
-    Only the characters in _UNSAFE_FILENAME_CHARS are percent-encoded; spaces, non-ASCII and everything
-    else are kept, so an ordinary name gives the same file name as it always did. A name whose file name
-    would exceed _MAX_LEAF_BYTES UTF-8 bytes is cut to fit and given "-<first 12 hex of the SHA-256 of the
-    exact name>" before ".html", so two long names sharing a head still get different file names. The path
-    is then resolved and must be a direct child of the resolved directory: a symlink planted at the target
+    Only the characters in _UNSAFE_FILENAME_CHARS are percent-encoded; spaces, non-ASCII and everything else are
+    kept. A name that would make the file name longer than _MAX_LEAF_BYTES UTF-8 bytes is cut to fit and given
+    "-<first 12 hex of the SHA-256 of the exact name>" before the suffix, so two long names sharing a head still
+    get different file names.
+    """
+    stem = prefix + _UNSAFE_FILENAME_CHARS.sub(lambda m: f"%{ord(m.group()):02X}", name)
+    if len((stem + suffix).encode()) > _MAX_LEAF_BYTES:
+        digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+        room = _MAX_LEAF_BYTES - len(f"-{digest}{suffix}")
+        stem = stem.encode()[:room].decode(errors="ignore") + "-" + digest
+    return stem + suffix
+
+
+def _dir_child(leaf: str) -> Path | None:
+    """The path of a file name directly inside _CHARTS_DIR, or None when it would not stay there.
+
+    The path is resolved and must be a direct child of the resolved directory: a symlink planted at the target
     resolves elsewhere and is refused instead of followed.
     """
-    stem = "bambu-charts-" + _UNSAFE_FILENAME_CHARS.sub(lambda m: f"%{ord(m.group()):02X}", name)
-    if len((stem + ".html").encode()) > _MAX_LEAF_BYTES:
-        digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:12]
-        room = _MAX_LEAF_BYTES - len(f"-{digest}.html")
-        stem = stem.encode()[:room].decode(errors="ignore") + "-" + digest
-    out = _CHARTS_DIR / (stem + ".html")
+    out = _CHARTS_DIR / leaf
     try:
         return out if out.resolve().parent == _CHARTS_DIR.resolve() else None
     except (OSError, RuntimeError) as exc:  # unresolvable target (e.g. a symlink loop)
         log.warning("chart file path could not be resolved: %s", type(exc).__name__)
         return None
+
+
+def _chart_file_path(name: str) -> Path | None:
+    """The static dashboard file for a printer name, or None when it would not stay inside _CHARTS_DIR."""
+    return _dir_child(_leaf_name("bambu-charts-", name, ".html"))
+
+
+def _write_private(out: Path, data: bytes, what: str) -> dict | None:
+    """Write data to out, created readable by its owner only, never through a symbolic link.
+
+    None when written. Otherwise the error dict: ``unsafe_output_path`` when out is a symbolic link (logged at
+    warning), else ``write_failed`` (logged at warning). ``what`` names the file in the messages.
+    """
+    try:
+        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+    except OSError as e:
+        if e.errno == errno.ELOOP or out.is_symlink():   # O_NOFOLLOW refused a symlink planted after the check
+            log.warning("%s is a symbolic link; nothing written", what)
+            return {"error": "unsafe_output_path", "detail": f"{what} is a symbolic link; nothing was written"}
+        log.warning("%s cannot be written: %s", what, type(e).__name__)
+        return {"error": "write_failed", "detail": str(e)}
+    return None
 
 
 def _style(ax, title: str = "") -> None:
@@ -267,101 +302,179 @@ def _row_fans(data: dict, events: list | None = None) -> str:
     return _svg(fig)
 
 
-def _row_health(health_history: list) -> str:
-    fig, (ax_sig, ax_tl) = plt.subplots(1, 2, figsize=(16, 3.4), facecolor=_BG)
-    fig.subplots_adjust(wspace=0.14)
+_ARMS = ("SCORE", "LIFT", "RISE", "SUREST BOX", "LASTING")
+_ARM_TEXT = {
+    "SCORE": "How much tangle the last picture shows",
+    "LIFT": "How far the last few pictures are above this camera's normal",
+    "RISE": "How fast it got worse within this print",
+    "SUREST BOX": "How sure the detector is of its best find",
+    "LASTING": "How long it has gone on",
+}
+_DRIVER_CAPTION = "What pushes the reading toward failing. The detector knows failure, not its cause."
 
-    # Anomaly signals
-    _style(ax_sig, "Anomaly Signals")
-    if health_history:
-        ts = _to_dt([r["ts"] for r in health_history])
-        hot  = [r.get("hot_pct") or 0   for r in health_history]
-        st   = [r.get("strand_score") or 0 for r in health_history]
-        diff = [r.get("diff_score") or 0   for r in health_history]
-        ax_sig.plot(ts, hot,  color=_RED,   linewidth=1.0, label="Hot px %")
-        ax_sig.plot(ts, st,   color=_AMBER, linewidth=1.0, label="Strand")
-        ax_sig.plot(ts, diff, color=_BLUE,  linewidth=0.8, alpha=0.7, label="Diff")
-        ax_sig.set_ylim(-0.02, 1.05)
-        _legend(ax_sig, None)
-        ax_sig.legend(fontsize=6, facecolor=_PANEL, labelcolor=_TEXT, edgecolor=_BORDER)
-        _apply_time_axis(ax_sig)
+
+def _driver_arms(watch: dict | None, history: list) -> dict | None:
+    """The five failure drivers of the watch's last judged picture, each from 0 to 1 and cut off at 1.
+
+    None for no shape.
+
+    The limits are the watch's own (failure_watch.LOW, HIGH and RATIO, and START_FRAMES for the streak). None when
+    there is no watch or no last picture, when the last picture's state is not clear, suspect or failing, when the
+    printer is RUNNING or PAUSE while the watch is not_watching or starting, or when the history holds no judged row
+    of the last picture's run. Rows that judged nothing are passed over; rows of another run are ignored.
+    """
+    last = (watch or {}).get("last")
+    if not watch or not last:
+        return None
+    if last.get("state") not in ("clear", "suspect", "failing"):
+        return None
+    if watch.get("gcode_state") in ("RUNNING", "PAUSE") and watch.get("state") in ("not_watching", "starting"):
+        return None
+    run = last.get("run_id")
+    own = [r for r in history if r.get("run_id") == run]
+    if not any(r.get("frame_score") is not None for r in own):
+        return None
+    lift = last.get("lift") or 0.0
+    print_lift = last.get("print_lift") or 0.0
+    if lift < failure_watch.LOW:
+        rise = 0.0
+    elif print_lift <= 0:
+        rise = 1.0
     else:
-        _no_data(ax_sig, "No health data yet\n(starts once the print is past its preparation stages)")
-
-    # Health timeline
-    _style(ax_tl, "Print Health Timeline")
-    if health_history:
-        ts   = _to_dt([r["ts"] for r in health_history])
-        suc  = [r.get("success_pct") or 0 for r in health_history]
-        conf = [r.get("confidence") or 0  for r in health_history]
-        ax_tl.plot(ts, suc,  color=_GREEN, linewidth=1.2, label="Success %")
-        ax_tl.plot(ts, conf, color=_BLUE,  linewidth=0.8, linestyle="--",
-                   alpha=0.7, label="Confidence")
-        ax_tl.set_ylim(-0.02, 1.05)
-        ax_tl.set_ylabel("Probability", fontsize=7)
-        rem_pts = [(r["ts"], r["remaining_min"]) for r in health_history
-                   if r.get("remaining_min") is not None]
-        if rem_pts:
-            ax2 = ax_tl.twinx()
-            ax2.plot(_to_dt([x[0] for x in rem_pts]), [x[1] for x in rem_pts],
-                     color=_AMBER, linewidth=0.8, linestyle=":", alpha=0.85)
-            ax2.set_ylabel("Remaining (min)", color=_AMBER, fontsize=7)
-            ax2.tick_params(colors=_AMBER, labelsize=7)
-            ax2.spines["right"].set_edgecolor(_AMBER)
-            for sp in ("top","left","bottom"):
-                ax2.spines[sp].set_visible(False)
-        ax_tl.legend(fontsize=6, facecolor=_PANEL, labelcolor=_TEXT,
-                     edgecolor=_BORDER, loc="lower left")
-        _apply_time_axis(ax_tl)
-    else:
-        _no_data(ax_tl, "No health data yet\n(starts once the print is past its preparation stages)")
-
-    return _svg(fig)
+        rise = lift / (failure_watch.RATIO * print_lift)
+    surest = max((b["confidence"] for b in last["boxes"] if b["on_bed"]), default=0.0)
+    streak = 0
+    for row in reversed(own):
+        if row.get("frame_score") is None:
+            continue
+        if row.get("lift") is None or row["lift"] < failure_watch.LOW:
+            break
+        streak += 1
+    return {
+        "SCORE": min(1.0, (last.get("frame_score") or 0.0) / failure_watch.HIGH),
+        "LIFT": min(1.0, max(0.0, lift) / failure_watch.HIGH),
+        "RISE": min(1.0, rise),
+        "SUREST BOX": min(1.0, surest),
+        "LASTING": min(1.0, streak / failure_watch.START_FRAMES),
+    }
 
 
-def _row_analysis(factors: dict, durations: dict) -> str:
-    # 3-column layout: [radar | legend table | pie]
+def _num(value) -> float:
+    """A stored number, or NaN where the tick judged nothing, so a line breaks there instead of dropping to zero."""
+    return np.nan if value is None else float(value)
+
+
+def _local_time(iso: str | None) -> str:
+    """An ISO 8601 time in the server's local time, with its zone label."""
+    try:
+        return datetime.fromisoformat(iso).astimezone().strftime("%m/%d/%Y %I:%M %p %Z")
+    except (TypeError, ValueError) as exc:
+        log.warning("failure drivers: judged time is not a time: %s", type(exc).__name__)
+        return "time unknown"
+
+
+def _health_title(watch: dict | None) -> str:
+    """The Failure Reading title says the watch's state in words, and its reason after it when there is one."""
+    if not watch:
+        return "Failure Reading. Now: none"
+    reason = watch.get("reason") or ""
+    return f"Failure Reading. Now: {watch.get('state') or 'none'}" + (f" ({reason})" if reason else "")
+
+
+def _draw_health(history: list, watch: dict | None) -> Figure:
+    """The Failure Reading figure: frame score and lift on the left, time left in minutes on its own right axis."""
+    fig, ax = plt.subplots(figsize=(16, 3.4), facecolor=_BG)
+    _style(ax, _health_title(watch))
+    if not history:
+        state = (watch or {}).get("state") or "none"
+        reason = (watch or {}).get("reason") or "none"
+        _no_data(ax, f"No reading yet\nState: {state}. Reason: {reason}.")
+        return fig
+    ts = _to_dt([r["ts"] for r in history])
+    frame = [_num(r.get("frame_score")) for r in history]
+    lift = [_num(r.get("lift")) for r in history]
+    left = [v for v in frame + lift if not np.isnan(v)]
+    ax.plot(ts, frame, color=_RED, linewidth=1.0, label="Frame score")
+    ax.plot(ts, lift, color=_BLUE, linewidth=1.0, label="Lift")
+    ax.set_ylim(min([0.0] + left) - 0.02, max([1.0] + [v * 1.05 for v in left]))
+    for level, word in ((failure_watch.LOW, "suspect"), (failure_watch.HIGH, "failing")):
+        ax.axhline(level, color=_MUTED, linestyle="--", linewidth=0.5)
+        ax.text(1.0, level, word, transform=ax.get_yaxis_transform(), ha="right", va="bottom",
+                fontsize=6, color=_MUTED)
+    ax_time = ax.twinx()
+    ax_time.plot(ts, [_num(r.get("remaining_min")) for r in history], color=_AMBER, linewidth=0.8,
+                 linestyle=":", label="Time left (min)")
+    ax_time.set_ylabel("Time left (min)", color=_AMBER, fontsize=7)
+    ax_time.tick_params(colors=_AMBER, labelsize=7)
+    ax_time.spines["right"].set_edgecolor(_AMBER)
+    handles, labels = ax.get_legend_handles_labels()
+    more, more_labels = ax_time.get_legend_handles_labels()
+    ax_time.legend(handles + more, labels + more_labels, fontsize=6, facecolor=_PANEL, labelcolor=_TEXT,
+                   edgecolor=_BORDER, loc="upper left", framealpha=1.0)  # on the right axis, drawn over its line
+    _apply_time_axis(ax)
+    return fig
+
+
+def _row_health(history: list, watch: dict | None = None) -> str:
+    return _svg(_draw_health(history, watch))
+
+
+def _draw_radar(ax, arms: dict) -> None:
+    """The five failure drivers on polar axes: rings at 0.25 steps, the outer ring named limit."""
+    angles = [2 * math.pi * i / len(_ARMS) for i in range(len(_ARMS))]
+    values = [arms[name] for name in _ARMS]
+    ax.set_theta_offset(math.pi / 2)
+    ax.set_theta_direction(-1)
+    ax.set_ylim(0, 1)
+    ax.set_yticks([0.25, 0.5, 0.75, 1.0])
+    ax.set_yticklabels(["0.25", "0.5", "0.75", "limit"], fontsize=6, color=_MUTED)
+    ax.set_xticks(angles)
+    ax.set_xticklabels(_ARMS, fontsize=7, color=_TEXT)
+    ax.grid(color=_BORDER, linewidth=0.5)
+    ax.plot(angles + angles[:1], values + values[:1], color=_BLUE, linewidth=1.2)
+    ax.fill(angles + angles[:1], values + values[:1], color=_BLUE, alpha=0.25)
+
+
+def _row_analysis(watch: dict | None, history: list, durations: dict) -> str:
+    return _svg(_draw_analysis(watch, history, durations))
+
+
+def _draw_analysis(watch: dict | None, history: list, durations: dict) -> Figure:
+    """The Failure drivers figure: the spider chart, its legend table, and the print state pie."""
+    # 3-column layout: [spider | legend table | pie]
     fig = plt.figure(figsize=(16, 4.6), facecolor=_BG)
     gs = fig.add_gridspec(1, 3, width_ratios=[2.6, 3.8, 3.6], wspace=0.18,
                           left=0.02, right=0.98, top=0.90, bottom=0.06)
-    ax_radar  = fig.add_subplot(gs[0])
+    ax_radar = fig.add_subplot(gs[0], projection="polar")
     ax_legend = fig.add_subplot(gs[1])
-    ax_pie    = fig.add_subplot(gs[2])
+    ax_pie = fig.add_subplot(gs[2])
 
-    # ── Radar image ──────────────────────────────────────────────────────────
-    _style(ax_radar, "Failure Driver Analysis")
-    ax_radar.axis("off")
-    try:
-        import PIL.Image
-        from camera.job_analyzer import _build_radar_png
-        radar_factors = factors if factors else {
-            k: 0.5 for k in ("material", "platform", "progress", "anomaly",
-                              "thermal", "humidity", "stability", "settings")
-        }
-        png_bytes = _build_radar_png(radar_factors, size=340)
-        img = PIL.Image.open(io.BytesIO(png_bytes))
-        ax_radar.imshow(img)
-        ax_radar.set_facecolor(_PANEL)
-    except Exception as e:
-        log.debug("open_charts: radar embed failed: %s", e)
-        _no_data(ax_radar, "No radar data")
+    # ── Spider chart ─────────────────────────────────────────────────────────
+    _style(ax_radar, "Failure drivers")
+    arms = _driver_arms(watch, history)
+    if arms is None:
+        state = (watch or {}).get("state") or "none"
+        reason = (watch or {}).get("reason") or "none"
+        ax_radar.set_axis_off()
+        ax_radar.text(0.5, 0.5, f"No shape to draw\nState: {state}. Reason: {reason}.", transform=ax_radar.transAxes,
+                      ha="center", va="center", color=_MUTED, fontsize=8)
+    else:
+        _draw_radar(ax_radar, arms)
+        last = watch["last"]
+        lines = []
+        if last.get("past"):
+            lines.append(f"past: {last.get('job_name') or 'unknown job'}, {_local_time(last.get('judged_at'))}")
+        lines.append(_DRIVER_CAPTION)
+        ax_radar.text(0.5, -0.16, "\n".join(lines), transform=ax_radar.transAxes, ha="center", va="top",
+                      color=_MUTED, fontsize=6, wrap=True)
 
     # ── Legend table ──────────────────────────────────────────────────────────
     _style(ax_legend, "")
     ax_legend.axis("off")
-    legend_rows = [
-        ("MATERIAL",  "Base failure rate by filament type (PLA=low, PC/PA=high)"),
-        ("PLATFORM",  "Printer series risk modifier (H2D=best, A1=worst)"),
-        ("PROGRESS",  "Survival curve — most failures occur before 15% progress"),
-        ("ANOMALY",   "Camera AI signal: spaghetti / air-printing detection score"),
-        ("THERMAL",   "Env risk: door open, nozzle/bed drift, chamber mismatch"),
-        ("HUMIDITY",  "Hygroscopic penalty — filament type × AMS moisture index"),
-        ("STABILITY", "Signal consistency — sustained clean lowers risk score"),
-        ("SETTINGS",  "Slicer config risk: brim, infill density, wall count, supports"),
-    ]
     tbl = ax_legend.table(
-        cellText=legend_rows,
-        colLabels=["Factor", "What it measures"],
+        cellText=[(name, textwrap.fill(_ARM_TEXT[name], 60)) for name in _ARMS],
+        colLabels=["Arm", "What it shows"],
+        colWidths=[0.16, 0.84],
         cellLoc="left",
         loc="center",
         bbox=[0.0, 0.0, 1.0, 1.0],
@@ -395,7 +508,7 @@ def _row_analysis(factors: dict, durations: dict) -> str:
     else:
         _no_data(ax_pie, "No state duration data yet")
 
-    return _svg(fig)
+    return fig
 
 
 def _row_calibration() -> str:
@@ -506,14 +619,14 @@ def _row_ams(printer_name: str) -> str:
 
 # ── Main tool ─────────────────────────────────────────────────────────────────
 
-def _draw_rows(name, series_data, is_h2d, events, health_history, factors, durations) -> list[str]:
+def _draw_rows(name, series_data, is_h2d, events, history, watch, durations) -> list[str]:
     """The six dashboard rows as SVG, drawn under the pyplot lock."""
     with _DRAW:
         return [
             _row_temps(series_data, is_h2d, events),
             _row_fans(series_data, events),
-            _row_health(health_history),
-            _row_analysis(factors, durations),
+            _row_health(history, watch),
+            _row_analysis(watch, history, durations),
             _row_calibration(),
             _row_ams(name),
         ]
@@ -523,14 +636,13 @@ def open_charts(name: str) -> dict:
     """Generate and open a responsive telemetry dashboard for the named printer.
 
     WHEN to use: the human user wants to see the printer's rolling telemetry (temperatures,
-    fans, print health, failure drivers) as charts in a browser tab. The dashboard also
+    fans, the failure reading, failure drivers) as charts in a browser tab. The dashboard also
     carries a fixed H2D camera-calibration drawing and an AMS filament panel with the loaded
     spools' remaining percentage (see Notes).
 
     Sibling disambiguation: ``render_charts_html`` returns the same dashboard HTML as a
     string and opens nothing; ``render_charts_panels`` returns only the SVG panels.
-    ``open_job_state`` opens the background monitor's health images (camera composite,
-    annotated frame), not these time-series charts. ``get_monitoring_series`` returns a URL
+    ``open_job_state`` opens the failure watch's last judged picture, not these time-series charts. ``get_monitoring_series`` returns a URL
     to the raw JSON series for one field, which the caller then fetches, rather than a
     rendered dashboard.
 
@@ -580,8 +692,8 @@ def open_charts(name: str) -> dict:
           1. Temperature history — two side-by-side panels: nozzle(s), and bed and chamber
              together
           2. Fan speeds — all 4 fans as a full-width step chart
-          3. Anomaly signals + print health timeline (side by side)
-          4. Failure driver spider chart + legend  |  print state pie
+          3. Failure Reading: frame score, lift and time left in minutes over time, in one plot
+          4. Failure drivers: spider chart + legend  |  print state pie
           5. Camera calibration corner status — a FIXED reference drawing of the H2D camera
              calibration constants with a hardcoded calibration caption; not per-printer, not
              telemetry, and identical for every printer including non-H2D models
@@ -598,25 +710,21 @@ def open_charts(name: str) -> dict:
         "Nozzle" series is shown.
 
         History and resets: temperature, fan and event series cover the last 60 minutes and
-        are held in memory only, so they start empty at server start. The health and anomaly
-        panels hold the most recent 60 analysis records (roughly an hour) and are cleared when
-        the monitor sees a new job start (a change into RUNNING or PAUSE from an idle state).
+        are held in memory only, so they start empty at server start. The Failure Reading panel
+        holds the most recent 360 records (roughly an hour) and is cleared when the monitor sees
+        a new job start (a change into RUNNING or PAUSE from an idle state).
         The print-state pie shows time spent in each gcode_state for the current
         job, including idle time, and resets only when a new job name is seen.
 
-        Health timeline and anomaly data come from the background print monitor, which skips
-        camera analysis while the job is in a preparation or maintenance stage (bed leveling,
-        preheating, filament change, calibration, a pause). Records begin on the monitor's
-        first tick (ticks run about every 10 s) after the printer is RUNNING or PAUSE and out
-        of those stages, not 60 s later, and then about every 60 s. Nothing is recorded while
-        the printer is idle, while the job is in one of those stages, when no camera frame can
-        be captured, or when the failure-probability model returns no value.
+        The Failure Reading and Failure drivers panels come from the failure watch. It judges one
+        picture about every 10 s while the printer is RUNNING: not while it is PAUSE, idle, or in a
+        preparation or maintenance stage (bed leveling, preheating, filament change, calibration). A
+        tick that judged nothing leaves a gap in the reading, never a zero.
 
-        Failure driver radar: with no analysis result yet, or while the monitor's latest
-        result is a stage-gated placeholder (neither carries ``factor_contributions``), the
-        radar renders a placeholder with every factor at 0.5, a uniform polygon that looks
-        like measured data but is not. Only a radar drawn from a real ``factor_contributions``
-        result reflects measured risk.
+        Failure drivers: five arms from the watch's last judged picture (see ``_driver_arms``). With no
+        shape, the panel says the state and the reason in words instead. A shape from an earlier job is
+        captioned ``past: <job name>, <time>`` in the server's local time. Every shape carries the caption that
+        the detector knows failure, not its cause.
     """
     log.debug("open_charts: called for name=%s", name)
 
@@ -629,16 +737,10 @@ def open_charts(name: str) -> dict:
         return {"error": "unsafe_output_path",
                 "detail": f"the dashboard file for printer {name!r} would resolve outside {_CHARTS_DIR} "
                           f"(a symlink at the target path?); nothing was written"}
-    try:
-        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:  # a lone surrogate prints as "?"
-            fh.write(html)
-    except OSError as e:
-        if e.errno == errno.ELOOP or out.is_symlink():   # O_NOFOLLOW refused a symlink planted after the check
-            return {"error": "unsafe_output_path",
-                    "detail": f"the dashboard file for printer {name!r} is a symbolic link; nothing was written"}
-        log.warning("open_charts: cannot write %s: %s", out, e)
-        return {"error": "write_failed", "detail": str(e)}
+    # a lone surrogate is written as "?"
+    err = _write_private(out, html.encode("utf-8", "replace"), f"the dashboard file for printer {name!r}")
+    if err is not None:
+        return err
 
     # Prefer the HTTP URL so the browser auto-refreshes live data every 30s;
     # fall back to the static file:// URL if the API server is not running.
@@ -774,9 +876,8 @@ def render_charts_html(name: str) -> str | dict:
         return {"error": "not_connected"}
 
     series_data = raw_data.get("collections") or raw_data
-    health_history = _jm.get_health_history(name)
-    latest_result  = _jm.get_latest_result(name)
-    factors        = (latest_result or {}).get("factor_contributions") or {}
+    history        = _jm.get_watch_history(name)
+    watch          = _jm.get_watch(name)
     durations      = raw_data.get("gcode_state_durations") or {}
     events         = raw_data.get("events") or []
 
@@ -784,10 +885,10 @@ def render_charts_html(name: str) -> str | dict:
     is_h2d = any(p.get("v", 0) != 0 for p in tool_1_data)
 
     section_titles = [
-        "Temperature History", "Fan Speeds", "Anomaly &amp; Health",
-        "Failure Analysis", "Camera Calibration", "AMS Filament",
+        "Temperature History", "Fan Speeds", "Failure Reading",
+        "Failure drivers", "Camera Calibration", "AMS Filament",
     ]
-    svgs = _draw_rows(name, series_data, is_h2d, events, health_history, factors, durations)
+    svgs = _draw_rows(name, series_data, is_h2d, events, history, watch, durations)
     return _assemble_html(name, svgs, section_titles)
 
 
@@ -807,8 +908,8 @@ def render_charts_panels(name: str) -> dict:
 
     Returns:
         ``{"panels": [svg, ...], "ts": "YYYY-MM-DD HH:MM:SS"}`` on success. ``panels`` holds
-        six inline SVG strings in dashboard order: temperatures, fans, anomaly and health,
-        failure analysis, camera calibration (a fixed H2D reference drawing), AMS filament.
+        six inline SVG strings in dashboard order: temperatures, fans, Failure Reading,
+        Failure drivers, camera calibration (a fixed H2D reference drawing), AMS filament.
         ``panels[5]`` draws the loaded spools, or the "No AMS spool data" placeholder SVG when
         none is loaded. The payload is
         VERY LARGE (six inline SVG strings; several hundred KB is typical, estimated rather
@@ -832,14 +933,13 @@ def render_charts_panels(name: str) -> dict:
         return {"error": f"Printer '{name}' not connected"}
 
     series_data = raw_data.get("collections") or raw_data
-    health_history = _jm.get_health_history(name)
-    latest_result  = _jm.get_latest_result(name)
-    factors        = (latest_result or {}).get("factor_contributions") or {}
+    history        = _jm.get_watch_history(name)
+    watch          = _jm.get_watch(name)
     durations      = raw_data.get("gcode_state_durations") or {}
     events         = raw_data.get("events") or []
 
     tool_1_data = series_data.get("tool_1", {}).get("data", [])
     is_h2d = any(p.get("v", 0) != 0 for p in tool_1_data)
 
-    panels = _draw_rows(name, series_data, is_h2d, events, health_history, factors, durations)
+    panels = _draw_rows(name, series_data, is_h2d, events, history, watch, durations)
     return {"panels": panels, "ts": time.strftime("%Y-%m-%d %H:%M:%S")}
