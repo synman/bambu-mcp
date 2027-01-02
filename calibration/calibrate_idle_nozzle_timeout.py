@@ -7,7 +7,6 @@ target to 38°C when no print is active (gcode_state: IDLE, FINISH, or FAILED).
 
 This timeout is critical for camera calibration scripts that heat nozzles while IDLE:
   - corner_calibration.py (detect_nozzle_heat_toggle) — up to 135s exposure
-  - nozzle_compare.py — up to 120s exposure
 Both can exceed the ~170s estimated timeout; the dual-layer keepalive in heat_and_wait()
 must use the calibrated value.
 

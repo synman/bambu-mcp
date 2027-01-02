@@ -209,6 +209,14 @@ def test_every_tool_named_in_the_camera_skill_is_registered():
     assert not named - set(ANNOTATIONS), named - set(ANNOTATIONS)
 
 
+def test_the_skill_says_the_chart_titles_of_an_ended_job_and_the_plate_view():
+    _says("Failure Reading. Past job: <job name>. Now: <state>")
+    _says("Failure drivers. Past job")
+    _says("Failure drivers. Now: <state>")
+    _says("view of the plate")
+    _says("No camera fit for this printer")
+
+
 if __name__ == "__main__":
     import traceback
 

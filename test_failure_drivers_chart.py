@@ -446,9 +446,116 @@ def test_the_failure_reading_title_says_the_state_in_words_and_the_reason_when_t
             charts.plt.close(fig)
 
 
+def _ended_last(job_name="job-1", **over):
+    return _last(past=True, job_name=job_name, **over)
+
+
+def test_the_failure_reading_title_names_the_ended_job_only_when_rows_of_it_are_drawn():
+    rows = [_row(frame=0.2, lift=0.1, remaining=20.0)]
+    ended = _watch(_ended_last(), gcode="IDLE", state="not_watching", reason="no_job")
+    cases = [
+        (ended, rows, "Failure Reading. Past job: job-1. Now: not_watching (no_job)"),
+        (ended, [], "Failure Reading. Now: not_watching (no_job)"),
+        (_watch(_last(), gcode="RUNNING", state="failing"), rows, "Failure Reading. Now: failing"),
+        (_watch(_ended_last(job_name=None), gcode="IDLE", state="not_watching", reason="no_job"), rows,
+         "Failure Reading. Past job: unknown job. Now: not_watching (no_job)"),
+        (_watch(_ended_last("n" * 61), gcode="IDLE", state="not_watching", reason="no_job"), rows,
+         "Failure Reading. Past job: " + "n" * 60 + ". Now: not_watching (no_job)"),
+    ]
+    for watch, history, title in cases:
+        fig = charts._draw_health(history, watch)
+        try:
+            assert fig.axes[0].get_title() == title, (fig.axes[0].get_title(), title)
+        finally:
+            charts.plt.close(fig)
+
+
+def test_the_failure_drivers_title_says_past_job_or_the_state_in_words():
+    rows = [_row(frame=0.5, lift=0.5)]
+    cases = [
+        (_watch(_ended_last(), gcode="IDLE", state="not_watching"), rows, "Failure drivers. Past job"),
+        (_watch(_last(), gcode="RUNNING", state="failing"), rows, "Failure drivers. Now: failing"),
+        (_watch(None, gcode="IDLE", state="not_watching", reason="waiting"), [], "Failure drivers. Now: not_watching"),
+        (None, [], "Failure drivers. Now: none"),
+        (_watch(_ended_last(), gcode="IDLE", state="not_watching"), [], "Failure drivers. Now: not_watching"),
+    ]
+    for watch, history, title in cases:
+        fig = charts._draw_analysis(watch, history, {})
+        try:
+            assert fig.axes[0].get_title() == title, (fig.axes[0].get_title(), title)
+        finally:
+            charts.plt.close(fig)
+
+
+def test_the_state_pie_says_this_session_only_beside_a_past_shape():
+    rows = [_row(frame=0.5, lift=0.5)]
+    cases = [
+        (_watch(_ended_last(), gcode="IDLE", state="not_watching"), rows, "Print State Durations. This session"),
+        (_watch(_last(), gcode="RUNNING", state="failing"), rows, "Print State Durations"),
+        (_watch(_ended_last(), gcode="IDLE", state="not_watching"), [], "Print State Durations"),
+    ]
+    for watch, history, title in cases:
+        fig = charts._draw_analysis(watch, history, {})
+        try:
+            assert fig.axes[2].get_title() == title, (fig.axes[2].get_title(), title)
+        finally:
+            charts.plt.close(fig)
+
+
+def test_a_low_shape_has_a_dot_at_each_of_its_five_arm_values():
+    watch = _watch(_last(frame_score=0.05, lift=0.05, print_lift=0.2, state="clear"), gcode="RUNNING", state="clear")
+    history = [_row(frame=0.05, lift=0.05)]
+    arms = charts._driver_arms(watch, history)
+    assert arms is not None and max(arms.values()) < 0.2, arms
+    fig = charts._draw_analysis(watch, history, {})
+    try:
+        dots = [line for line in fig.axes[0].get_lines() if line.get_marker() == "o"]
+        assert len(dots) == 1, len(dots)
+        assert list(dots[0].get_ydata()) == [arms[name] for name in charts._ARMS], (dots[0].get_ydata(), arms)
+    finally:
+        charts.plt.close(fig)
+
+
+def test_the_failure_reading_legend_is_one_row_under_the_plot_and_clear_of_the_clock_times():
+    history = [_row(frame=0.2, lift=0.1, remaining=20.0, ts=1000.0),
+               _row(frame=0.4, lift=0.3, remaining=10.0, ts=1600.0)]
+    fig = charts._draw_health(history, None)
+    try:
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        plot = fig.axes[0].get_window_extent(renderer)
+        legend = fig.axes[1].get_legend()
+        box = legend.get_window_extent(renderer)
+        assert _shared_area(box, plot) == 0, (box, plot)
+        texts = legend.get_texts()
+        assert [t.get_text() for t in texts] == ["Frame score", "Lift", "Time left (min)"], texts
+        assert len({round(t.get_window_extent(renderer).y0) for t in texts}) == 1, "the legend is not one row"
+        clock = [t.get_window_extent(renderer) for t in fig.axes[0].get_xticklabels() if t.get_text()]
+        assert clock, "no clock times drawn"
+        for label in clock:
+            assert _shared_area(box, label) == 0, (box, label)
+        assert box.y1 < min(label.y0 for label in clock), "the legend is not under the clock times"
+    finally:
+        charts.plt.close(fig)
+
+
+def _shared_area(a, b) -> float:
+    w = min(a.x1, b.x1) - max(a.x0, b.x0)
+    h = min(a.y1, b.y1) - max(a.y0, b.y0)
+    return max(0.0, w) * max(0.0, h)
+
+
+def test_the_failure_reading_left_axis_is_named_score_and_lift():
+    fig = charts._draw_health([_row(frame=0.2, lift=0.1, remaining=20.0)], None)
+    try:
+        assert fig.axes[0].get_ylabel() == "Score and lift", fig.axes[0].get_ylabel()
+    finally:
+        charts.plt.close(fig)
+
+
 def test_the_dashboard_passes_the_watch_to_the_failure_reading_panel():
     watch = _watch(None, gcode="IDLE", state="not_watching", reason="waiting")
-    panels = charts._draw_rows(NAME, {}, False, [], [], watch, {})
+    panels = charts._draw_rows(NAME, {}, False, [], [], watch, {}, "Bambu Lab H2D")
     svg = _svg_text(panels[2])
     assert "No reading yet" in svg and "not_watching" in svg and "waiting" in svg, svg[:200]
 

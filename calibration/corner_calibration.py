@@ -8,7 +8,6 @@ Prerequisites:
 - H2D printer IDLE (gcode_state != RUNNING/PREPARE)
 - Bed empty (user confirmed)
 - bambu-mcp server running on localhost
-- ~/.bambu-mcp/calibration/H2D.json present (prior 4-corner calibration)
 
 Sequence per point:
   1. Move nozzle to world XY at Z_CLEARANCE (10mm)
@@ -56,8 +55,11 @@ import json
 import time
 import sys
 import os
-import re
-from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from camera import plate_view  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -163,8 +165,6 @@ HARD_EXCLUDE = {
 # R175 (527,427) and F345 (511,513) were hardcoded from buggy runs where T1 was never
 # made the active tool. After fix: heat_halo with guard < 30px ACCEPT now handles these.
 FIXED_POINTS: dict = {}
-
-CAL_JSON_PATH = os.path.expanduser("~/.bambu-mcp/calibration/H2D.json")
 
 SNAPSHOT_RESOLUTION = "720p"   # native ~1s/snap; 720p is faster
 SNAPSHOT_QUALITY = 75
@@ -967,112 +967,24 @@ def solve_projection_3point(world_pts: np.ndarray, pixel_pts: np.ndarray,
         "singular_values": S.tolist(),
     }
 
-# ---------------------------------------------------------------------------
-# coord_transform.py auto-update
-# ---------------------------------------------------------------------------
-
-# World-space coordinates of the 4 canonical plate corners (mm).
-# These match the FL/FR/NR/NL keys used in coord_transform.py SHELL dict.
-#   FL = far-left  = back-left  = (5,   315)
-#   FR = far-right = back-right = (345, 315)  ← corner of the PLATE (camera is front-left)
-#   NR = near-right= front-right= (345, 5)
-#   NL = near-left = front-left = (5,   5)   ← typically below camera frame
-_CORNER_WORLD = {
-    "FL": (5,   315),
-    "FR": (345, 315),
-    "NR": (345, 5),
-    "NL": (5,   5),
-}
-
-def _project(H: list, wx: float, wy: float) -> tuple:
-    """Project world point (wx, wy) through H to pixel (px, py)."""
-    h = H
-    v0 = h[0][0]*wx + h[0][1]*wy + h[0][2]
-    v1 = h[1][0]*wx + h[1][1]*wy + h[1][2]
-    v2 = h[2][0]*wx + h[2][1]*wy + h[2][2]
-    return (round(v0 / v2), round(v1 / v2))
-
-
-def update_coord_transform(dlt_result: dict) -> bool:
-    """
-    Project the 4 canonical plate corners through the new H matrix and patch
-    the SHELL dict + docstring header in camera/coord_transform.py.
-
-    Returns True on success, False if the file could not be updated (e.g.
-    pattern not found — does not raise so calibration can still be saved).
-    """
-    coord_path = os.path.join(os.path.dirname(__file__), "coord_transform.py")
-    if not os.path.exists(coord_path):
-        # Fall back to production location when running from session-state dir
-        coord_path = os.path.expanduser("~/bambu-mcp/camera/coord_transform.py")
-    if not os.path.exists(coord_path):
-        print(f"⚠️  update_coord_transform: coord_transform.py not found, skipping")
-        return False
-
-    H = dlt_result.get("H")
-    if H is None:
-        print("⚠️  update_coord_transform: no H matrix in dlt_result, skipping")
-        return False
-
-    # Project each corner through H
-    new_shell = {k: _project(H, *xy) for k, xy in _CORNER_WORLD.items()}
-
-    # Build the new SHELL line
-    shell_line = (
-        f'SHELL  = {{"FL": {new_shell["FL"]},   '
-        f'"NL": {new_shell["NL"]}, '
-        f'"NR": {new_shell["NR"]},  '
-        f'"FR": {new_shell["FR"]}}}'
-    )
-
-    # Build the new docstring calibration line
-    date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    reproj   = dlt_result.get("reprojection_error_px", "?")
-    n_pts    = dlt_result.get("n_points", "?")
-    cal_line = (
-        f"SHELL corners calibrated {date_str} at Z=2, "
-        f"chamber light OFF, N={n_pts} points, reproj={reproj}px."
-    )
-
-    content = open(coord_path).read()
-
-    # Replace SHELL = {...} — use re.DOTALL so '.' spans newlines if dict ever
-    # becomes multi-line.  [^}]* would also work but explicit DOTALL is clearer.
-    new_content = re.sub(
-        r'SHELL\s*=\s*\{[^}]*\}',
-        shell_line,
-        content,
-        count=1,
-        flags=re.DOTALL,
-    )
-    if new_content == content:
-        print("⚠️  update_coord_transform: SHELL pattern not matched — coord_transform.py unchanged")
-        return False
-
-    # Replace the calibration datestamp comment in the docstring
-    new_content = re.sub(
-        r'SHELL corners calibrated [^\n]+',
-        cal_line,
-        new_content,
-        count=1,
-    )
-
-    # Update the ORIGIN comment to reflect the new NL pixel
-    new_content = re.sub(
-        r'(ORIGIN = SHELL\["NL"\]\s+#\s*)\([^)]+\)',
-        lambda m: m.group(1) + str(new_shell["NL"]),
-        new_content,
-    )
-
-    open(coord_path, "w").write(new_content)
-    print(f"✅ coord_transform.py updated: SHELL={new_shell}")
-    print(f"   Path: {coord_path}")
-    return True
-
 
 # ---------------------------------------------------------------------------
 # Main calibration sequence
 # ---------------------------------------------------------------------------
+
+def expected_nozzle_pixels(points, frame_w: int, frame_h: int) -> dict:
+    """Where the camera should show the nozzle at each (name, x, y), from the lens fit, in this frame's pixels.
+
+    A hint for the search, not a measurement: the fit was made with the bed about 99 mm down.
+    """
+    view = plate_view.view("Bambu Lab H2D")
+    pic_w, pic_h = view.picture
+    out = {}
+    for name, wx, wy in points:
+        u, v = view.project(wx, wy, 0.0, Z_CAPTURE)
+        out[name] = (int(u * frame_w / pic_w), int(v * frame_h / pic_h))
+    return out
+
 
 def run_calibration(supplement: bool = False):
     os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -1142,39 +1054,11 @@ def run_calibration(supplement: bool = False):
     frame_w, frame_h = home_frame.size
     print(f"    Saved home reference ({frame_w}x{frame_h})")
 
-    # Load prior calibration H and project all points to get expected pixels.
     # The expected pixels guide local-crop detection (search_radius applies around them).
-    # If no prior calibration, fall back to linear interpolation from bed corners.
-    NATIVE_W, NATIVE_H = 1280, 720   # prior H was fitted at 720p (1280×720)
-    scale_x, scale_y = frame_w / NATIVE_W, frame_h / NATIVE_H
-    expected_pixels = {}  # name → (scaled_px, scaled_py)
-
-    if os.path.exists(CAL_JSON_PATH):
-        with open(CAL_JSON_PATH) as f:
-            cal_data = json.load(f)
-        H_prior = np.array(cal_data["dlt"]["H"])
-        print(f"\n    Loaded prior calibration: {CAL_JSON_PATH}")
-        print(f"    Projecting {len(active_points)} probe points through prior H:")
-        for name, wx, wy in active_points:
-            v = H_prior @ np.array([wx, wy, 1.0])
-            native_px, native_py = v[0] / v[2], v[1] / v[2]
-            scaled_px = int(native_px * scale_x)
-            scaled_py = int(native_py * scale_y)
-            expected_pixels[name] = (scaled_px, scaled_py)
-            print(f"      {name}: world=({wx},{wy}) → native=({native_px:.0f},{native_py:.0f})"
-                  f" → scaled=({scaled_px},{scaled_py})")
-    else:
-        print(f"\n    ⚠️  No prior calibration at {CAL_JSON_PATH}")
-        print("    Falling back to rough linear interpolation for expected pixels.")
-        # Rough affine: back row maps to ~y=200, front row ~y=450; X maps linearly
-        # This is a very rough approximation — detection may fall back to full frame
-        for name, wx, wy in active_points:
-            t_x = (wx - 5) / 340.0
-            t_y = (wy - 40) / 275.0
-            raw_px = 54 + t_x * 624              # B005.x=54, B345.x=678 (720p)
-            raw_py = 452 - t_y * (452 - 197)     # F005.y=452, B005.y=197 (720p, inverted)
-            expected_pixels[name] = (int(raw_px), int(raw_py))
-            print(f"      {name}: world=({wx},{wy}) → rough=({int(raw_px)},{int(raw_py)})")
+    expected_pixels = expected_nozzle_pixels(active_points, frame_w, frame_h)
+    print(f"\n    Lens fit: where {len(active_points)} probe points should show:")
+    for name, wx, wy in active_points:
+        print(f"      {name}: world=({wx},{wy}) → expected={expected_pixels[name]}")
 
     # Step 2: Visit each perimeter point (active_points only; results pre-loaded in supplement mode)
     back_row_detected_y: list = []  # running pixel-Y values for back-row points (wy==BACK_ROW_WORLD_Y)
@@ -1260,14 +1144,12 @@ def run_calibration(supplement: bool = False):
                 print(f"      Repeatability: pos_stddev={pos_stddev:.1f}px ✓")
 
         # Back-row Y consistency guard: detection should land within BACK_ROW_Y_TOL px of the
-        # prior-H expected Y for this specific world point.  Per-point comparison is correct
-        # because perspective means expected Y increases monotonically left→right across the
-        # back row (e.g. B005→204, B090→215, B260→251, B345→283 at 720p).  The old running-mean
-        # approach fired false positives on right-side points whose expected Y is legitimately
-        # higher than the left-side mean.
+        # expected Y for this specific world point.  Per-point comparison is correct because
+        # perspective means expected Y changes steadily along the back row.  The old running-mean
+        # approach fired false positives on points far from the row's mean.
         force_heat_halo = False
         if wy == BACK_ROW_WORLD_Y and best_conf > 0.01 and expected is not None:
-            expected_back_y = expected[1]  # prior H projected Y for this specific world point
+            expected_back_y = expected[1]  # the lens fit's Y for this specific world point
             y_deviation = abs(best_cy - expected_back_y)
             if y_deviation > BACK_ROW_Y_TOL:
                 print(f"  ⚠️  Back-row Y consistency: Y={best_cy:.1f}px deviates {y_deviation:.1f}px "
@@ -1492,16 +1374,6 @@ def run_calibration(supplement: bool = False):
     with open(json_path, "w") as f:
         json.dump(output, f, indent=2)
     print(f"\nResults saved: {json_path}")
-
-    # Persist if DLT succeeded
-    if dlt_result and dlt_result.get("success"):
-        cal_dir = os.path.expanduser("~/.bambu-mcp/calibration")
-        os.makedirs(cal_dir, exist_ok=True)
-        cal_path = os.path.join(cal_dir, "H2D.json")
-        with open(cal_path, "w") as f:
-            json.dump(output, f, indent=2)
-        print(f"Calibration persisted: {cal_path}")
-        update_coord_transform(dlt_result)
 
     # Summary
     print(f"\n{'=' * 60}")

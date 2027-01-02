@@ -31,9 +31,10 @@ import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
 
 import public_url
-from camera import failure_watch
+from camera import bed_area, failure_watch, plate_view
 from tools.url_factory import _q
 
 log = logging.getLogger("bambu_mcp." + __name__)
@@ -373,18 +374,29 @@ def _local_time(iso: str | None) -> str:
         return "time unknown"
 
 
-def _health_title(watch: dict | None) -> str:
-    """The Failure Reading title says the watch's state in words, and its reason after it when there is one."""
+def _ended(watch: dict | None) -> bool:
+    """True when the watch's last judged picture is from a job that has ended."""
+    return bool(((watch or {}).get("last") or {}).get("past"))
+
+
+def _job_name(watch: dict | None) -> str:
+    """The last judged picture's job name for a title, cut to 60 characters; "unknown job" when there is none."""
+    return (((watch or {}).get("last") or {}).get("job_name") or "unknown job")[:60]
+
+
+def _health_title(watch: dict | None, has_rows: bool) -> str:
+    """The Failure Reading title: the state in words, the reason after it, and the ended job when rows are drawn."""
     if not watch:
         return "Failure Reading. Now: none"
     reason = watch.get("reason") or ""
-    return f"Failure Reading. Now: {watch.get('state') or 'none'}" + (f" ({reason})" if reason else "")
+    past = f"Past job: {_job_name(watch)}. " if has_rows and _ended(watch) else ""
+    return f"Failure Reading. {past}Now: {watch.get('state') or 'none'}" + (f" ({reason})" if reason else "")
 
 
 def _draw_health(history: list, watch: dict | None) -> Figure:
     """The Failure Reading figure: frame score and lift on the left, time left in minutes on its own right axis."""
     fig, ax = plt.subplots(figsize=(16, 3.4), facecolor=_BG)
-    _style(ax, _health_title(watch))
+    _style(ax, _health_title(watch, bool(history)))
     if not history:
         state = (watch or {}).get("state") or "none"
         reason = (watch or {}).get("reason") or "none"
@@ -397,6 +409,7 @@ def _draw_health(history: list, watch: dict | None) -> Figure:
     ax.plot(ts, frame, color=_RED, linewidth=1.0, label="Frame score")
     ax.plot(ts, lift, color=_BLUE, linewidth=1.0, label="Lift")
     ax.set_ylim(min([0.0] + left) - 0.02, max([1.0] + [v * 1.05 for v in left]))
+    ax.set_ylabel("Score and lift", fontsize=7)
     for level, word in ((failure_watch.LOW, "suspect"), (failure_watch.HIGH, "failing")):
         ax.axhline(level, color=_MUTED, linestyle="--", linewidth=0.5)
         ax.text(1.0, level, word, transform=ax.get_yaxis_transform(), ha="right", va="bottom",
@@ -409,8 +422,9 @@ def _draw_health(history: list, watch: dict | None) -> Figure:
     ax_time.spines["right"].set_edgecolor(_AMBER)
     handles, labels = ax.get_legend_handles_labels()
     more, more_labels = ax_time.get_legend_handles_labels()
+    # One row under the time axis, clear of the clock times and of the plot.
     ax_time.legend(handles + more, labels + more_labels, fontsize=6, facecolor=_PANEL, labelcolor=_TEXT,
-                   edgecolor=_BORDER, loc="upper left", framealpha=1.0)  # on the right axis, drawn over its line
+                   edgecolor=_BORDER, loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=3, framealpha=1.0)
     _apply_time_axis(ax)
     return fig
 
@@ -433,10 +447,23 @@ def _draw_radar(ax, arms: dict) -> None:
     ax.grid(color=_BORDER, linewidth=0.5)
     ax.plot(angles + angles[:1], values + values[:1], color=_BLUE, linewidth=1.2)
     ax.fill(angles + angles[:1], values + values[:1], color=_BLUE, alpha=0.25)
+    ax.plot(angles, values, linestyle="none", marker="o", markersize=3, color=_BLUE)
 
 
 def _row_analysis(watch: dict | None, history: list, durations: dict) -> str:
     return _svg(_draw_analysis(watch, history, durations))
+
+
+def _drivers_past(watch: dict | None, drawn: bool) -> bool:
+    """True when the Failure drivers panel draws a shape from an ended job."""
+    return bool(drawn and _ended(watch))
+
+
+def _drivers_title(watch: dict | None, drawn: bool) -> str:
+    """The Failure drivers title: the ended job when a shape from it is drawn, else the watch's state in words."""
+    if _drivers_past(watch, drawn):
+        return "Failure drivers. Past job"
+    return f"Failure drivers. Now: {(watch or {}).get('state') or 'none'}"
 
 
 def _draw_analysis(watch: dict | None, history: list, durations: dict) -> Figure:
@@ -450,8 +477,8 @@ def _draw_analysis(watch: dict | None, history: list, durations: dict) -> Figure
     ax_pie = fig.add_subplot(gs[2])
 
     # ── Spider chart ─────────────────────────────────────────────────────────
-    _style(ax_radar, "Failure drivers")
     arms = _driver_arms(watch, history)
+    _style(ax_radar, _drivers_title(watch, arms is not None))
     if arms is None:
         state = (watch or {}).get("state") or "none"
         reason = (watch or {}).get("reason") or "none"
@@ -491,7 +518,9 @@ def _draw_analysis(watch: dict | None, history: list, durations: dict) -> Figure
         cell.set_edgecolor(_BORDER)
 
     # ── Print state pie ───────────────────────────────────────────────────────
-    _style(ax_pie, "Print State Durations")
+    # The pie counts every job since the server started, so it is never titled as the past job's.
+    past = _drivers_past(watch, arms is not None)
+    _style(ax_pie, "Print State Durations. This session" if past else "Print State Durations")
     if durations:
         labels = list(durations.keys())
         sizes  = list(durations.values())
@@ -511,63 +540,91 @@ def _draw_analysis(watch: dict | None, history: list, durations: dict) -> Figure
     return fig
 
 
-def _row_calibration() -> str:
+_PLATE_POINTS = 40      # points along each side of the plate outline
+# the plate's corners as seen from the front door: (name, fraction of width, fraction of depth)
+_PLATE_CORNERS = (("Front-left", 0.0, 0.0), ("Front-right", 1.0, 0.0),
+                  ("Back-right", 1.0, 1.0), ("Back-left", 0.0, 1.0))
+_FIT_LINE = "Lens fit of 2026-12-24. Median error 0.5 to 1.9 px."
+_IN_VIEW = "in view"
+_HIDDEN = "hidden behind a part of the printer"
+_OUTSIDE = "outside the picture"
+
+
+def _plate_outline(width: float, depth: float) -> list[tuple[float, float]]:
+    """Points around the plate in mm, _PLATE_POINTS to a side, closed back on the first."""
+    corners = [(0.0, 0.0), (width, 0.0), (width, depth), (0.0, depth)]
+    pts = []
+    for (ax_x, ax_y), (bx, by) in zip(corners, corners[1:] + corners[:1]):
+        for t in np.linspace(0.0, 1.0, _PLATE_POINTS, endpoint=False):
+            pts.append((ax_x + (bx - ax_x) * t, ax_y + (by - ax_y) * t))
+    return pts + pts[:1]
+
+
+def _corner_state(view: plate_view.View, x: float, y: float, u: float, v: float) -> str:
+    """In view when the fit shows the corner; else hidden when its pixel is in the picture, else outside it."""
+    if view.shows(x, y, view.gap0):
+        return _IN_VIEW
+    width, height = view.picture
+    return _HIDDEN if 0 <= u <= width and 0 <= v <= height else _OUTSIDE
+
+
+def _plate_line(ax, view: plate_view.View, width: float, depth: float, gap: float, color: str):
+    """The plate's outline at one bed height, as a solid line."""
+    pts = [view.project(x, y, 0.0, gap) for x, y in _plate_outline(width, depth)]
+    return ax.plot([u for u, _ in pts], [v for _, v in pts], color=color, linewidth=0.8)[0]
+
+
+def _draw_calibration(model: str | None) -> Figure:
+    """The plate as this model's camera sees it: the lens fit, the plate at two bed heights, the detector's area."""
     fig, ax = plt.subplots(1, 1, figsize=(16, 3.8), facecolor=_BG)
-    _style(ax, "H2D Camera Calibration — Corner Registration Status")
+    fig.subplots_adjust(left=0.04, right=0.6, top=0.9, bottom=0.08)
+    _style(ax, "Camera view of the plate")
+    outline = bed_area.area(model)
+    if outline is None:
+        _no_data(ax, "No camera fit for this printer")
+        return fig
+    view = plate_view.view(model)
+    width, depth, travel = bed_area.PLATES[model]
+    pic_w, pic_h = view.picture
+    ax.set_xlim(0, pic_w)
+    ax.set_ylim(pic_h, 0)
+    ax.set_aspect("equal")
+    ax.apply_aspect()   # the names are placed against the plot's final box
+    edge = ax.add_patch(mpatches.Rectangle((0, 0), pic_w, pic_h, fill=False, edgecolor=_MUTED, linewidth=0.8,
+                                           zorder=2.6, clip_on=False))   # above the border of the plot, under the names
+    near = _plate_line(ax, view, width, depth, view.gap0, _BLUE)
+    far = _plate_line(ax, view, width, depth, travel, _AMBER)
+    area_pts = outline + outline[:1]
+    area, = ax.plot([u for u, _ in area_pts], [v for _, v in area_pts], color=_MUTED, linewidth=0.6, linestyle="--")
+    in_view = Line2D([], [], marker="o", linestyle="none", color=_GREEN, markersize=5, markerfacecolor=_GREEN)
+    hidden = Line2D([], [], marker="o", linestyle="none", color=_GREEN, markersize=5, markerfacecolor="none")
+    text_rows = []
+    for label, fx, fy in _PLATE_CORNERS:
+        x, y = fx * width, fy * depth
+        u, v = view.project(x, y, 0.0, view.gap0)
+        state = _corner_state(view, x, y, u, v)
+        if 0 <= u <= pic_w and 0 <= v <= pic_h:
+            ax.plot([u], [v], marker="o", linestyle="none", markersize=5, color=_GREEN,
+                    markerfacecolor=_GREEN if state == _IN_VIEW else "none")
+            # the name stands beside its dot, on the side of the plate's middle
+            left = view.project(width / 2, depth / 2, 0.0, view.gap0)[0] < u
+            ax.annotate(label, xy=(u, v), xytext=(-7 if left else 7, 0), textcoords="offset points",
+                        ha="right" if left else "left", va="center", fontsize=6, color=_TEXT,
+                        bbox=dict(facecolor=_PANEL, edgecolor="none", pad=1.5))
+        text_rows.append(f"{label} ({round(u)}, {round(v)}) px, {state}")
+    items = [(near, f"Plate, bed {round(view.gap0)} mm down"), (far, f"Plate, bed {round(travel)} mm down"),
+             (area, "Where a detector box counts"), (edge, "Edge of the picture"),
+             (in_view, "Plate corner in view"), (hidden, "Plate corner hidden")]
+    _legend(ax, [h for h, _ in items], labels=[s for _, s in items], loc="upper left",
+            bbox_to_anchor=(1.02, 1.0), borderaxespad=0.0)
+    for i, line in enumerate(text_rows + [_FIT_LINE]):
+        ax.text(1.02, 0.55 - 0.08 * i, line, transform=ax.transAxes, clip_on=False, color=_MUTED,
+                fontsize=6.5, va="top")
+    return fig
 
-    try:
-        from camera.coord_transform import SHELL, SYNBOT, OFFSETS
-    except ImportError as exc:
-        log.debug("camera calibration data not importable: %s", type(exc).__name__)
-        _no_data(ax, "Calibration data not available")
-        return _svg(fig)
 
-    # Show the 4 corners in SHELL pixel space.
-    # NL/NR are in-frame; FL/FR are extrapolated outside the camera frame.
-    corner_labels = {"FL": "Far-Left", "NL": "Near-Left", "NR": "Near-Right", "FR": "Far-Right"}
-    in_frame = {"NL", "NR"}
-
-    for corner, (sx, sy) in SHELL.items():
-        color = _GREEN if corner in in_frame else _MUTED
-        marker = "o" if corner in in_frame else "x"
-        ms = 60 if corner in in_frame else 40
-        ax.scatter([sx], [sy], color=color, marker=marker, s=ms, zorder=5)
-        suffix = "" if corner in in_frame else "\n(extrapolated)"
-        dist = OFFSETS.get(corner, {}).get("dist", 0)
-        ax.annotate(
-            f"{corner}: {corner_labels[corner]}{suffix}\nΔ={dist:.0f}px raw",
-            xy=(sx, sy),
-            xytext=(sx + 40, sy + 40),
-            fontsize=6,
-            color=color,
-            arrowprops=dict(arrowstyle="-", color=color, lw=0.6),
-        )
-
-    # Draw approximate frame boundary (clip to visible corners ± margin)
-    in_xs = [SHELL[k][0] for k in in_frame]
-    in_ys = [SHELL[k][1] for k in in_frame]
-    margin = 150
-    ax.set_xlim(min(in_xs) - margin, max(in_xs) + margin)
-    ax.set_ylim(min(in_ys) - margin, max(in_ys) + margin)
-
-    ax.set_xlabel("X (SHELL px)", fontsize=7)
-    ax.set_ylabel("Y (SHELL px)", fontsize=7)
-
-    # Metadata annotation
-    ax.text(
-        0.5, 0.02,
-        "Reprojection error: 8.62 px  ·  N=5 inliers  ·  Calibrated 2026-03-13  ·  Z=2mm  ·  Chamber light OFF",
-        transform=ax.transAxes, ha="center", va="bottom",
-        color=_MUTED, fontsize=6.5, style="italic",
-    )
-
-    handles = [
-        mpatches.Patch(color=_GREEN, label="In-frame corners (NL, NR)"),
-        mpatches.Patch(color=_MUTED, label="Extrapolated corners (FL, FR)"),
-    ]
-    _legend(ax, handles)
-
-    return _svg(fig)
+def _row_calibration(model: str | None) -> str:
+    return _svg(_draw_calibration(model))
 
 
 def _spool_rgb(color) -> tuple:
@@ -619,7 +676,7 @@ def _row_ams(printer_name: str) -> str:
 
 # ── Main tool ─────────────────────────────────────────────────────────────────
 
-def _draw_rows(name, series_data, is_h2d, events, history, watch, durations) -> list[str]:
+def _draw_rows(name, series_data, is_h2d, events, history, watch, durations, model: str) -> list[str]:
     """The six dashboard rows as SVG, drawn under the pyplot lock."""
     with _DRAW:
         return [
@@ -627,7 +684,7 @@ def _draw_rows(name, series_data, is_h2d, events, history, watch, durations) -> 
             _row_fans(series_data, events),
             _row_health(history, watch),
             _row_analysis(watch, history, durations),
-            _row_calibration(),
+            _row_calibration(model),
             _row_ams(name),
         ]
 
@@ -637,8 +694,8 @@ def open_charts(name: str) -> dict:
 
     WHEN to use: the human user wants to see the printer's rolling telemetry (temperatures,
     fans, the failure reading, failure drivers) as charts in a browser tab. The dashboard also
-    carries a fixed H2D camera-calibration drawing and an AMS filament panel with the loaded
-    spools' remaining percentage (see Notes).
+    carries the camera's view of the plate, from the lens fit for the printer's model, and an AMS
+    filament panel with the loaded spools' remaining percentage (see Notes).
 
     Sibling disambiguation: ``render_charts_html`` returns the same dashboard HTML as a
     string and opens nothing; ``render_charts_panels`` returns only the SVG panels.
@@ -694,9 +751,9 @@ def open_charts(name: str) -> dict:
           2. Fan speeds — all 4 fans as a full-width step chart
           3. Failure Reading: frame score, lift and time left in minutes over time, in one plot
           4. Failure drivers: spider chart + legend  |  print state pie
-          5. Camera calibration corner status — a FIXED reference drawing of the H2D camera
-             calibration constants with a hardcoded calibration caption; not per-printer, not
-             telemetry, and identical for every printer including non-H2D models
+          5. Camera view of the plate — the plate as this printer's camera sees it, from the lens fit
+             for its model, with the detector's area on it. A printer with no fit gets the words
+             "No camera fit for this printer" instead. Not telemetry.
           6. AMS filament remaining bars — one bar per loaded spool from ``get_spool_info``
              (slots and holders that hold no filament are skipped), coloured with the spool
              colour and labelled with its remaining percentage, or "n/a" when the tray
@@ -854,8 +911,8 @@ def render_charts_html(name: str) -> str | dict:
     Returns:
         A ``str`` containing a complete HTML document (six inline-SVG chart sections plus a
         30 s auto-refresh script). The AMS Filament section draws the loaded spools, or a "No
-        AMS spool data" placeholder when none is loaded; the calibration section is a fixed
-        H2D reference drawing (see ``open_charts`` Notes). The document is VERY LARGE (six inline
+        AMS spool data" placeholder when none is loaded; the camera section is the plate as this
+        printer's camera sees it (see ``open_charts`` Notes). The document is VERY LARGE (six inline
         SVGs from 16-inch-wide figures carrying up to an hour of plotted points; several
         hundred KB is typical, estimated rather than measured), so it suits the
         ``/api/charts`` HTTP route or a human-facing consumer; an agent should call
@@ -869,6 +926,7 @@ def render_charts_html(name: str) -> str | dict:
         ``open_charts`` Notes.
     """
     from data_collector import data_collector
+    from session_manager import session_manager
     from camera import job_monitor as _jm
 
     raw_data = data_collector.get_all_data(name)
@@ -888,7 +946,8 @@ def render_charts_html(name: str) -> str | dict:
         "Temperature History", "Fan Speeds", "Failure Reading",
         "Failure drivers", "Camera Calibration", "AMS Filament",
     ]
-    svgs = _draw_rows(name, series_data, is_h2d, events, history, watch, durations)
+    printer = session_manager.get_printer(name)
+    svgs = _draw_rows(name, series_data, is_h2d, events, history, watch, durations, _jm._model_name(printer))
     return _assemble_html(name, svgs, section_titles)
 
 
@@ -909,7 +968,7 @@ def render_charts_panels(name: str) -> dict:
     Returns:
         ``{"panels": [svg, ...], "ts": "YYYY-MM-DD HH:MM:SS"}`` on success. ``panels`` holds
         six inline SVG strings in dashboard order: temperatures, fans, Failure Reading,
-        Failure drivers, camera calibration (a fixed H2D reference drawing), AMS filament.
+        Failure drivers, camera view of the plate (per printer model), AMS filament.
         ``panels[5]`` draws the loaded spools, or the "No AMS spool data" placeholder SVG when
         none is loaded. The payload is
         VERY LARGE (six inline SVG strings; several hundred KB is typical, estimated rather
@@ -926,6 +985,7 @@ def render_charts_panels(name: str) -> dict:
         ``open_charts`` Notes.
     """
     from data_collector import data_collector
+    from session_manager import session_manager
     from camera import job_monitor as _jm
 
     raw_data = data_collector.get_all_data(name)
@@ -941,5 +1001,6 @@ def render_charts_panels(name: str) -> dict:
     tool_1_data = series_data.get("tool_1", {}).get("data", [])
     is_h2d = any(p.get("v", 0) != 0 for p in tool_1_data)
 
-    panels = _draw_rows(name, series_data, is_h2d, events, history, watch, durations)
+    printer = session_manager.get_printer(name)
+    panels = _draw_rows(name, series_data, is_h2d, events, history, watch, durations, _jm._model_name(printer))
     return {"panels": panels, "ts": time.strftime("%Y-%m-%d %H:%M:%S")}

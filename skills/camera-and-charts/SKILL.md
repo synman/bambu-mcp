@@ -184,12 +184,20 @@ For a `.3mf` on the printer's SD card (`file_path` is its full SD path).
 ## Charts and history
 
 `open_charts(name)` builds a dashboard: temperatures, fans, **Failure Reading**, **Failure drivers**, camera
-calibration drawing and AMS remaining. It returns `url` (live, refreshes every 30 s) and `output_path`. Give the user the `url`.
+view of the plate and AMS remaining. The plate is drawn from the lens fit for the printer's model, and says
+`No camera fit for this printer` when there is none. It returns `url` (live, refreshes every 30 s) and
+`output_path`. Give the user the `url`.
 
-- **Failure Reading** plots `frame_score`, `lift` and the time left in minutes over time. A gap is a tick that judged
-  nothing. The title reads `Failure Reading. Now: <state>`, with ` (<reason>)` after it when there is a reason, and `Now: none` with no watch.
+- **Failure Reading** plots `frame_score`, `lift` and the time left in minutes over time. A gap is a tick that
+  judged nothing. The title reads `Failure Reading. Now: <state>`, with ` (<reason>)` after it when there is a
+  reason, and `Now: none` with no watch. When the last judged picture is from an ended job and rows are drawn, it
+  reads `Failure Reading. Past job: <job name>. Now: <state>`, the job name cut at 60 characters.
 - **Failure drivers** is a five-arm spider chart of the last judged picture: SCORE, LIFT, RISE, SUREST BOX and
-  LASTING. Beside it is the print state pie. With no shape, the panel says the state and the reason in words. Do not call `render_charts_html` or `render_charts_panels` yourself: each is several hundred KB of SVG.
+  LASTING. Beside it is the print state pie, titled `Print State Durations. This session` beside a past shape
+  because it counts every job since the server started. The drivers title reads `Failure drivers. Past job` for a
+  shape from an ended job, and `Failure drivers. Now: <state>` otherwise (`Now: none` with no watch). With no
+  shape, the panel says the state and the reason in words. Do not call `render_charts_html` or
+  `render_charts_panels` yourself: each is several hundred KB of SVG.
 
 For numbers, start with the summary, then pull one field. Fields, limits and traps:
 [references/history.md](references/history.md), read it before you interpret a series.
