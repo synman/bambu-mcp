@@ -19,7 +19,7 @@ Service details:
 Lifecycle:
   Auto-started by server.py _startup() when the MCP server initialises.
   start(port)  — launch in a background non-daemon thread; returns the bound port.
-  stop()       — shut down the wsgiref server and release the thread.
+  stop()       — shut down the REST server and release the thread.
   is_running() — True when the server thread is alive.
   get_url()    — returns "http://localhost:{port}".
   get_port()   — returns the currently bound port integer (0 if not running).
@@ -46,6 +46,7 @@ from html import escape as _html_escape
 from http import HTTPStatus
 from io import BytesIO
 from pathlib import Path
+from urllib.parse import unquote
 
 import admin_gate
 import logs
@@ -2872,6 +2873,27 @@ def _build_app():
             log.error("snapshot: error: %s", e, exc_info=True)
             return jsonify({"status": "error", "message": str(e)}), 500
 
+    @app.route("/api/detector_frame")
+    def detector_frame():
+        """Hand the failure detector the one frame it was sent the address of, once.
+
+        Query parameters:
+          key: the random key in the address the detector was given (required)
+
+        It needs no admin token, since the detector cannot send one: the random key is the guard, and a
+        key opens its frame once. A HEAD request answers 200 without a body and leaves the frame held.
+        """
+        from camera import detector
+        key = request.args.get("key", "")
+        if request.method == "HEAD":  # Flask runs the GET view for HEAD, so a probe must not take the frame
+            return (Response(status=200, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+                    if detector.held(key)
+                    else _err("no such frame", HTTPStatus.NOT_FOUND))
+        jpeg = detector.take(key)
+        if jpeg is None:
+            return _err("no such frame", HTTPStatus.NOT_FOUND)
+        return Response(jpeg, mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
+
     @app.route("/api/stream_url")
     def stream_url():
         """Return camera stream URL information for a printer.
@@ -3296,6 +3318,80 @@ def is_answering() -> bool:
         return False
 
 
+DETECTOR_FRAME_ROUTE = "/api/detector_frame"
+
+
+def _redact_key(text: str) -> str:
+    """Hide the one-use key in a text that names the frame route. Any other text stays as it is."""
+    if DETECTOR_FRAME_ROUTE not in unquote(text):
+        return text
+    return re.sub(r'key=[^\s&"\']*', "key=<redacted>", text)
+
+
+def bind_api_server(host: str, port: int, app):
+    """Bind the REST server on host:port and return it, not yet serving; start() serves it.
+
+    One non-frame request is in the app at a time. Its turn runs from the call of the app to the last byte
+    of its answer, and is given back however that ends. The detector frame route takes no turn, whatever
+    the method: the detector must fetch its frame while a slow request holds the turn. A client that has
+    connected and sent nothing holds no turn. Each connection runs in a daemon thread, so shutdown()
+    returns at once with a request waiting or running.
+    """
+    import socketserver
+    from urllib.parse import urlsplit
+    from wsgiref.simple_server import ServerHandler, WSGIRequestHandler, WSGIServer
+
+    turn = threading.Lock()
+
+    class _Server(socketserver.ThreadingMixIn, WSGIServer):
+        daemon_threads = True
+
+    class _Handler(WSGIRequestHandler):
+        def handle(self):
+            # The request line and headers are read before any turn, as wsgiref's own handle() reads them.
+            self.raw_requestline = self.rfile.readline(65537)
+            if len(self.raw_requestline) > 65536:
+                self.requestline = self.request_version = self.command = ""
+                self.send_error(414)
+                return
+            if not self.parse_request():
+                return
+            if unquote(urlsplit(self.path).path) == DETECTOR_FRAME_ROUTE:  # any method: Flask refuses the rest with 405
+                self._answer()
+                return
+            with turn:
+                self._answer()
+
+        def _answer(self):
+            handler = ServerHandler(self.rfile, self.wfile, self.get_stderr(), self.get_environ(), multithread=False)
+            handler.request_handler = self
+            handler.run(self.server.get_app())
+
+        def _redacted(self, args):
+            """Each text argument is judged by its own words, so a refused request line is covered too."""
+            return tuple(_redact_key(a) if isinstance(a, str) else a for a in args)
+
+        def log_message(self, fmt, *args):
+            template = "http: " + fmt  # the server's own format; args stay lazy
+            log.debug(template, *self._redacted(args))
+
+        def log_error(self, fmt, *args):
+            template = "http error: " + fmt  # the server's own format; args stay lazy
+            log.warning(template, *self._redacted(args))
+
+        def get_stderr(self):
+            import io
+            class _LogWriter(io.RawIOBase):
+                def write(self, text):  # wsgiref and Flask write text only
+                    log.warning("wsgiref stderr: %s", text.rstrip())
+                    return len(text)
+            return _LogWriter()
+
+    server = _Server((host, port), _Handler)
+    server.set_app(app)
+    return server
+
+
 def start(port: int | None = None, log_level_setter=None) -> int:
     """
     Start the bambu-mcp-api HTTP server in a background non-daemon thread.
@@ -3303,7 +3399,7 @@ def start(port: int | None = None, log_level_setter=None) -> int:
     If the server is already running, returns the current port immediately without
     starting a second instance. On first call, builds the Flask app, allocates a
     port from the shared ephemeral pool (IANA RFC 6335 range 49152–65535), binds a
-    wsgiref WSGI server to 0.0.0.0:{port} before it returns, and starts the serve_forever
+    REST server (bind_api_server) to 0.0.0.0:{port} before it returns, and starts the serve_forever
     loop in a named thread ("bambu-mcp-api"). A port that another process took after the
     pool's check is skipped and the next pool port is tried.
 
@@ -3348,8 +3444,6 @@ def start(port: int | None = None, log_level_setter=None) -> int:
         raise RuntimeError("bambu-mcp-api: Flask unavailable")
 
     import logging as _logging
-    from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
-    from wsgiref.simple_server import make_server as _make_server
     _logging.getLogger("werkzeug").setLevel(_logging.WARNING)
     _app = _flask_app  # capture reference at start time
 
@@ -3365,21 +3459,6 @@ def start(port: int | None = None, log_level_setter=None) -> int:
                 log.debug("wsgi: could not start the 500 response: %s", type(err).__name__)
             return [b"Internal Server Error"]
 
-    class _QuietHandler(WSGIRequestHandler):
-        def log_message(self, fmt, *args):
-            template = "http: " + fmt  # the server's own format; args stay lazy
-            log.debug(template, *args)
-        def log_error(self, fmt, *args):
-            template = "http error: " + fmt  # the server's own format; args stay lazy
-            log.warning(template, *args)
-        def get_stderr(self):
-            import io
-            class _LogWriter(io.RawIOBase):
-                def write(self, b):
-                    log.warning("wsgiref stderr: %s", b.decode("utf-8", "replace").rstrip())
-                    return len(b)
-            return _LogWriter()
-
     # Bind here, not on the server thread: the pool only probes a port, so another process can take
     # it before the bind. A port that will not bind stays claimed while the next one is tried.
     from port_pool import port_pool as _pp
@@ -3388,8 +3467,7 @@ def start(port: int | None = None, log_level_setter=None) -> int:
         while True:
             _port = _pp.allocate(preferred=port)
             try:
-                bound = _make_server("0.0.0.0", _port, _safe_app,
-                                     server_class=WSGIServer, handler_class=_QuietHandler)
+                bound = bind_api_server("0.0.0.0", _port, _safe_app)
                 break
             except OSError as exc:
                 log.warning("start: port %d would not bind (%s); trying the next", _port, type(exc).__name__)
