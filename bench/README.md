@@ -42,6 +42,21 @@ started again counts each photo once, by its last line; a photo whose last line 
 
 ## Result
 
-| Result |
-|---|
-| not run yet |
+Run on 2027-01-02 against the detector image `ghcr.io/thespaghettidetective/obico-ml-api-cpu`, tag
+`2026.12.28-g49d1f0d6`: 830 photos, no errors. Every part of the pass line is met.
+
+| Photos | At 0.38 | At 0.78 |
+|---|---|---|
+| SKZ failures caught | 177 of 308 (57.5%) | 120 of 308 (39.0%) |
+| SKZ good photos called failing | 1 of 280 (0.4%) | 1 of 280 (0.4%) |
+| Javiai failures caught | 26 of 48 (54.2%) | 21 of 48 (43.8%) |
+| Javiai good photos called failing | 0 of 18 | 0 of 18 |
+| Good photos of our own two printers called failing | 0 of 120 | 0 of 120 |
+| SKZ failed prints caught in at least one photo | 35 of 41 (85.4%) | 30 of 41 (73.2%) |
+
+- The size of the tangle decides. At 0.38 it caught 67 of 181 failures (37.0%) where the tangle covers under 2% of
+  the picture, 93 of 107 (86.9%) at 2 to 8%, and 17 of 20 (85.0%) over 8%.
+- Crops of the picture add catches and false calls. With the crops beside the full picture, SKZ goes to 213 of 308
+  (69.2%) caught and 4 of 280 (1.4%) false. The server judges the full picture only.
+- Against an earlier run of the same detector, 7 SKZ failures changed side at 0.38.
+- It says nothing about our own printers failing: no such photo was in the run.
