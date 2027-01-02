@@ -127,6 +127,8 @@ detectors watch the print.
 - `spot_unsettled`: this printer cannot settle it. Look at the spot yourself from another bed height or light.
 - `failure_cleared`: the trend reads low again, after six calm pictures in a row. Tell the user.
 - `watch_restored`: six judged pictures in a row after a `watch_lost`. The watch judges pictures again; it says nothing about the trend. Tell the user.
+- After a server restart in the middle of a print, a loss or a failure that still holds is told again, and one that no
+  longer holds is taken back.
 
 ### The light setting
 

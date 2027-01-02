@@ -419,6 +419,16 @@ def test_no_old_field_or_name_is_left_in_the_skills():
         assert old not in skills, old
 
 
+def test_both_pages_say_what_a_restart_in_the_middle_of_a_print_does():
+    says(TEXT, "a loss or a failure that still holds is told again, and one that no longer holds is taken back")
+    says(SCORING_TEXT, "`watch_restored` after six judged pictures in a row, `failure_cleared` after six calm ones, "
+                       f"the first of them the {fw.START_FRAMES}th of the new count")
+    assert fw.RUN_FRAMES == 6
+    says(SCORING_TEXT, "while the latch is set or while a failure told before a restart is still to be taken back")
+    says(SCORING_TEXT, "whether a loss or a failure was told and not yet taken back")
+    says(" ".join((ROOT / "PRIVACY.md").read_text().split()), "the run and which warnings were told about it")
+
+
 if __name__ == "__main__":
     import traceback
 

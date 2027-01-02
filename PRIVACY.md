@@ -19,9 +19,10 @@ Most state goes in `~/.bambu-mcp`:
   holds the watch's state and reason, its lift and frame score, the run ID, a
   time stamp, the layer stall in minutes and the age of the telemetry.
 - The failure watch of each printer: `failure_watch_<printer>.json`, which holds
-  the camera average, the last judged reading and the run, and
-  `failure_watch_<printer>.jpg`, the last judged picture with its boxes drawn on
-  it. The picture stays until the next judged picture of that printer replaces it.
+  the camera average, the last judged reading, the run and which warnings were
+  told about it, and `failure_watch_<printer>.jpg`, the last judged picture with
+  its boxes drawn on it. The picture stays until the next judged picture of that
+  printer replaces it.
 - Plate images for the stream page: `plate_thumb_<printer>.png` and
   `plate_layout_<printer>.png`.
 - The daemon's port and process ID: `daemon.port` and `daemon.pid`. These are

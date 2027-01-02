@@ -109,12 +109,23 @@ def _read_memory(printer_name: str) -> dict:
         log.warning("job_monitor: memory file for %s is not a JSON object", printer_name)
         return {}
     camera, last, run, light_run = data.get("camera"), data.get("last"), data.get("run"), data.get("light_run")
+    told = data.get("told")
     return {
         "camera": (camera["mean"], camera["count"]) if _has_keys(camera, ("mean", "count")) else None,
         "last": last if _has_keys(last, _LAST_KEYS) and isinstance(last["boxes"], list) else None,
         "run": run if _valid_run(run) else None,
         "light_run": light_run if isinstance(light_run, str) else None,
+        "told": told if _valid_told(told) else None,
     }
+
+
+def _untold(run: Optional[str]) -> dict:
+    return {"run": run, "lost": False, "failing": False}
+
+
+def _valid_told(told) -> bool:
+    return (_has_keys(told, ("run", "lost", "failing")) and isinstance(told["run"], str)
+            and isinstance(told["lost"], bool) and isinstance(told["failing"], bool))
 
 
 def _read_session(printer_name: str) -> tuple[str, object]:
@@ -196,6 +207,13 @@ _ALERT_SEVERITY = {
 }
 
 
+# The alerts that say something bad, and the ones that take it back: the part of the memory file's `told` each sets.
+_TOLD = {
+    "watch_lost": ("lost", True), "watch_restored": ("lost", False),
+    "failure_suspected": ("failing", True), "failure_cleared": ("failing", False),
+}
+
+
 class _PrinterMonitor:
     """Tracks one printer's job state and runs the failure watch."""
 
@@ -220,6 +238,7 @@ class _PrinterMonitor:
         self._last: Optional[dict] = memory.get("last")
         self._run_record: Optional[dict] = memory.get("run")
         self._light_run: Optional[str] = memory.get("light_run")
+        self._told: dict = memory.get("told") or _untold(None)
         self._run_id: Optional[str] = None
         self._name_waits = 0
         self._job_open = False
@@ -466,6 +485,10 @@ class _PrinterMonitor:
                 name = "unnamed"
             self._run_record = _match_run(self._run_record, name, start)
             self._run_id = self._run_record["id"]
+            told = self._told if self._told["run"] == self._run_id else _untold(self._run_id)
+            # A loss told before the run had its id is this run's loss too.
+            self._told = {**told, "lost": told["lost"] or self._watch.lost}
+            self._watch.owe(self._told["lost"], self._told["failing"])
             self._job_open = True
             self._mark(force=True)
             return True
@@ -556,6 +579,7 @@ class _PrinterMonitor:
                 self._history.append(self._history_row(reading, kind, arg, boxes, job))
             if before != "failing" and reading.state == "failing":
                 self._mark(force=True)
+            self._note_told_locked(alerts)
             payload = self._alert_payload_locked(reading, job)
         self._announce(alerts, payload)
 
@@ -660,7 +684,16 @@ class _PrinterMonitor:
     def _memory_locked(self) -> dict:
         mean, count = self._watch.camera
         return {"camera": {"mean": mean, "count": count}, "last": self._last,
-                "run": self._run_record, "light_run": self._light_run}
+                "run": self._run_record, "light_run": self._light_run, "told": self._told}
+
+    def _note_told_locked(self, kinds: list[str]) -> None:
+        """Keep on disk which bad news of this run has not been taken back, for a server that starts again.
+        Before the run has its id there is nothing to keep it under: _settle_run reads it from Watch then."""
+        for kind in kinds:
+            if kind in _TOLD and self._run_id is not None:
+                part, still = _TOLD[kind]
+                self._told = {**self._told, part: still}
+                self._mark(force=True)
 
     def _announce(self, kinds: list[str], payload: dict) -> None:
         """Raise each alert, in order, with the lock let go. An error is logged and stops nothing."""
@@ -696,10 +729,12 @@ class _PrinterMonitor:
             if not self._stale_locked(gcode, self._watch.reading, self._clock()):
                 return []
             reading, kinds = self._watch.stale()
+            self._note_told_locked(kinds)
             self._detail = ""
             self._history.append(self._history_row(reading, "stale", None, None, job))
             self._health_maybe_locked(gcode)
             payload = self._alert_payload_locked(reading, job)
+        self._flush(only_forced=True)  # the ticks may be stuck, so no later tick can be trusted to write it
         return [(kind, _ALERT_SEVERITY[kind], payload) for kind in kinds]
 
     def _age_ref_locked(self) -> float:

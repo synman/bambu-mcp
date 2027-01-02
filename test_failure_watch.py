@@ -415,6 +415,7 @@ class _Model:
         self.short, self.print_mean, self.print_count, self.n = 0.0, 0.0, 0, 0
         self.misses, self.low, self.good = 0, 0, 0
         self.latch = self.lost = self.off = False
+        self.owed_back = self.owed_clear = False
         self.lift = self.print_lift = None
         self.state, self.reason, self.stage = "not_watching", "waiting", ""
         return []
@@ -462,9 +463,9 @@ class _Model:
         self.lift = self.short - camera_in_use
         self.print_lift = self.print_mean - camera_in_use
         alerts = []
-        if self.lost and self.good == 6:
+        if (self.lost or self.owed_back) and self.good == 6:
             alerts.append("watch_restored")
-            self.lost = False
+            self.lost = self.owed_back = False
         if self.n < 30:
             state = "starting"
         elif self.latch:
@@ -477,12 +478,17 @@ class _Model:
                 state = "failing"
         elif self.lift > 0.78 or (0.38 <= self.lift <= 0.78 and self.lift > 3.8 * self.print_lift):
             state = "failing"
-            self.latch, self.low = True, 0
+            self.latch, self.low, self.owed_clear = True, 0, False
             alerts.append("failure_suspected")
         elif self.lift < 0.38:
             state = "clear"
         else:
             state = "suspect"
+        if self.owed_clear and self.n >= 30:
+            self.low = self.low + 1 if self.lift < 0.38 else 0
+            if self.low == 6:
+                self.owed_clear, self.low = False, 0
+                alerts.append("failure_cleared")
         if state in ("clear", "suspect"):
             self.camera_count += 1
             self.camera_mean += (score - self.camera_mean) / min(7200, self.camera_count)
@@ -519,7 +525,7 @@ def _run_seed(seed, seen):
     camera_mean = rng.choice([0.0, 0.2, 0.5, 0.9, rng.uniform(0.0, 1.5)])
     camera_count = rng.choice([0, 5, 309, 310, 400, rng.randint(0, 1000)])
     watch, model, run = Watch(camera_mean, camera_count), _Model(camera_mean, camera_count), [0.0, 0]
-    latch_open = lost_open = False
+    latch_open = lost_open = owed_back = owed_clear = False
     off_count = 0
     for _ in range(INPUTS):
         kind = _next_input(rng, run)
@@ -534,8 +540,12 @@ def _run_seed(seed, seen):
             got, want_alerts = watch.stale(), model.stale()
         else:
             got, want_alerts = watch.new_job(), model.new_job()
-            latch_open = lost_open = False
+            latch_open = lost_open = owed_back = owed_clear = False
             off_count = 0
+            if rng.random() < 0.5:  # the same job after a restart: what was told of it is owed
+                owed_back, owed_clear = rng.random() < 0.5, rng.random() < 0.5
+                watch.owe(owed_back, owed_clear)
+                model.owed_back, model.owed_clear = owed_back, owed_clear
         reading, alerts = got
         assert alerts == want_alerts, (kind, alerts, want_alerts)
         want = model.reading()
@@ -552,16 +562,18 @@ def _run_seed(seed, seen):
             seen["alerts"].add(alert)
             if alert == "failure_suspected":
                 assert not latch_open, "two failure_suspected with no failure_cleared between"
-                latch_open = True
+                latch_open, owed_clear = True, False
             elif alert == "failure_cleared":
-                assert latch_open
-                latch_open = False
+                assert latch_open or owed_clear
+                seen["owed"].update({"clear"} if owed_clear else ())
+                latch_open = owed_clear = False
             elif alert == "watch_lost":
                 assert not lost_open, "two watch_lost with no watch_restored between"
                 lost_open = True
             elif alert == "watch_restored":
-                assert lost_open
-                lost_open = False
+                assert lost_open or owed_back
+                seen["owed"].update({"back"} if owed_back and not lost_open else ())
+                lost_open = owed_back = False
             elif alert == "watch_off":
                 off_count += 1
                 assert off_count <= 1, "watch_off more than once in one job"
@@ -573,7 +585,7 @@ def _run_seed(seed, seen):
 
 
 def test_fuzz_keeps_the_invariants():
-    seen = {"states": set(), "reasons": set(), "alerts": set()}
+    seen = {"states": set(), "reasons": set(), "alerts": set(), "owed": set()}
     failing = []
     for seed in range(SEEDS):
         try:
@@ -585,6 +597,7 @@ def test_fuzz_keeps_the_invariants():
     assert seen["states"] == ALL_STATES
     assert seen["reasons"] == ALL_REASONS
     assert seen["alerts"] == ALL_ALERTS
+    assert seen["owed"] == {"back", "clear"}, "the fuzz never took back what was told before a restart"
 
 
 def test_a_new_job_clears_the_short_average():
@@ -666,6 +679,95 @@ def test_a_new_job_clears_the_low_run():
     assert _feed(watch, [2.5]) == ["failure_suspected"]
     assert _feed(watch, [0.0] * 5) == [] and watch.reading.state == "failing"  # five low frames in job two
     assert watch.judged(0.0)[1] == ["failure_cleared"]  # the sixth
+
+
+# A server that starts again in the middle of a print: what was told before is taken back once it is no longer true
+
+def _raised_at(watch, scores):
+    """The alerts of a run of judged frames, each with the number of the frame that raised it."""
+    return [(n, alert) for n, score in enumerate(scores, 1) for alert in watch.judged(score)[1]]
+
+
+def test_a_loss_told_before_a_restart_is_taken_back_once_on_the_sixth_good_frame():
+    watch = Watch()
+    watch.owe(True, False)
+    assert _raised_at(watch, [0.0] * 50) == [(6, "watch_restored")]
+
+
+def test_a_failure_told_before_a_restart_is_taken_back_once_after_six_low_frames_with_a_verdict():
+    watch = Watch()
+    watch.owe(False, True)
+    assert _raised_at(watch, [0.0] * 50) == [(35, "failure_cleared")]  # a verdict needs 30 frames
+
+
+def test_nothing_owed_takes_nothing_back():
+    watch = Watch()
+    watch.owe(False, False)
+    assert _raised_at(watch, [0.0] * 50) == []
+
+
+def test_an_owed_failure_shows_the_verdict_of_now():
+    watch = Watch()
+    watch.owe(False, True)
+    _feed(watch, [0.0] * 30)
+    assert watch.reading.state == "clear"
+    watch = Watch()
+    watch.owe(False, True)
+    _feed(watch, [0.5] * 60)
+    assert watch.reading.state == "suspect"
+
+
+def test_a_frame_that_is_not_low_starts_the_count_of_an_owed_failure_again():
+    watch = Watch()
+    watch.owe(False, True)
+    _feed(watch, [0.5] * 40)
+    _until(watch, 0.0, lambda r: r.lift < fw.LOW)  # the first low frame
+    assert _feed(watch, [0.0] * 3) == []  # four
+    _until(watch, 0.9, lambda r: r.state == "suspect")
+    _until(watch, 0.0, lambda r: r.lift < fw.LOW)  # the first again
+    assert _feed(watch, [0.0] * 4) == []
+    assert watch.judged(0.0)[1] == ["failure_cleared"]  # the sixth
+
+
+def test_a_failure_that_still_holds_after_a_restart_is_told_again_and_taken_back_once():
+    watch = Watch()
+    watch.owe(False, True)
+    assert _raised_at(watch, [1.5] * 30) == [(30, "failure_suspected")]
+    assert _feed(watch, [0.0] * 60) == ["failure_cleared"]
+
+
+def test_low_frames_counted_for_a_debt_do_not_shorten_the_next_failures_low_run():
+    watch = Watch()
+    watch.owe(False, True)
+    assert _feed(watch, [0.0] * 33) == []  # four low frames counted for the debt
+    assert watch.judged(2.5)[1] == ["failure_suspected"]
+    assert _feed(watch, [0.0] * 5) == [] and watch.reading.state == "failing"
+    assert watch.judged(0.0)[1] == ["failure_cleared"]
+
+
+def test_a_loss_that_still_holds_after_a_restart_is_told_again_and_taken_back_once():
+    watch = Watch()
+    watch.owe(True, False)
+    assert [watch.missed("no_picture")[1] for _ in range(3)] == [[], [], ["watch_lost"]]
+    assert _raised_at(watch, [0.0] * 20) == [(6, "watch_restored")]
+
+
+def test_a_new_job_owes_nothing():
+    watch = Watch()
+    watch.owe(True, True)
+    watch.new_job()
+    assert _raised_at(watch, [0.0] * 50) == []
+
+
+def test_lost_is_true_from_the_loss_to_the_sixth_good_frame():
+    watch = Watch()
+    assert watch.lost is False
+    watch.stale()
+    assert watch.lost is True
+    _feed(watch, [0.0] * 5)
+    assert watch.lost is True
+    watch.judged(0.0)
+    assert watch.lost is False
 
 
 if __name__ == "__main__":

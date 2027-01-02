@@ -645,6 +645,15 @@ def test_a_broken_memory_file_of_each_kind_is_none_and_keeps_the_others():
             {"camera": {"mean": 50.0, "count": 400}, "last": "broken", "run": run}))
         mon = monitor(w)
         assert mon._watch.camera == (50.0, 400) and mon._last is None and mon._run_record == run
+    good = {"run": "1-a", "lost": True, "failing": False}
+    for told in ("x", None, {}, {**good, "run": None}, {**good, "lost": 1}, {**good, "failing": "no"},
+                 {"run": "1-a", "lost": True}, good):
+        with world_env() as w:
+            job_monitor._memory_path("engine-printer").write_text(json.dumps(
+                {"camera": {"mean": 50.0, "count": 400}, "told": told}))
+            mon = monitor(w)
+            assert mon._told == (good if told is good else job_monitor._untold(None)), told
+            assert mon._watch.camera == (50.0, 400)
 
 
 # ── Boxed picture ─────────────────────────────────────────────────────────────
@@ -1966,6 +1975,115 @@ def test_a_feed_alert_names_the_job_its_locked_read_saw_not_one_read_before_the_
             mon._lock = real_lock
         (alert,) = [a for a in mgr.get_pending(name) if a["type"] == "watch_off"]
     assert alert["payload"]["job_name"] == "job-2", alert["payload"]
+
+
+# ── A server that starts again in the middle of a print ───────────────────────
+
+@contextlib.contextmanager
+def _told_env():
+    """A world whose announced alerts are kept, in order, in the list given beside it."""
+    kinds: list = []
+    with world_env() as w, mock.patch.object(notifications, "raise_alert", lambda n, kind, s, p: kinds.append(kind)), \
+            mock.patch.object(bed_area, "on_bed", lambda *a: True):
+        w.job.wall_start_time = 1234
+        yield w, kinds
+
+
+def _frames(w, mon, count: int) -> None:
+    """Good ticks, 1 s apart, each with a picture of its own: nothing but a forced write reaches the disk."""
+    for _ in range(count):
+        w.clock.advance(1.0)
+        w.frame_no = getattr(w, "frame_no", 0) + 1
+        w.picture = jpeg(40 + w.frame_no % 150, w.frame_no)
+        mon._watch_tick()
+
+
+def _lose(w, mon) -> None:
+    w.no_printer = True
+    for _ in range(3):
+        mon._watch_tick()
+    w.no_printer = False
+
+
+def _told_on_disk() -> dict:
+    return json.loads(job_monitor._memory_path("engine-printer").read_text())["told"]
+
+
+def test_a_loss_told_before_a_restart_is_taken_back_once_after_it():
+    with _told_env() as (w, kinds):
+        mon = monitor(w)
+        _lose(w, mon)
+        assert kinds == ["watch_lost"] and _told_on_disk() == {"run": "1234-job-1", "lost": True, "failing": False}
+        mon = monitor(w)
+        _frames(w, mon, 5)
+        assert kinds == ["watch_lost"]
+        _frames(w, mon, 1)
+        assert kinds == ["watch_lost", "watch_restored"] and _told_on_disk()["lost"] is False
+        _frames(w, monitor(w), 10)  # a second restart has nothing left to take back
+        assert kinds == ["watch_lost", "watch_restored"]
+
+
+def test_a_failure_told_before_a_restart_is_taken_back_once_after_it():
+    with _told_env() as (w, kinds):
+        mon = monitor(w)
+        w.detector_answer = [Box(1.5, 30, 20, 10, 10)]
+        _frames(w, mon, 30)
+        assert kinds == ["failure_suspected"] and _told_on_disk() == {"run": "1234-job-1", "lost": False, "failing": True}
+        w.detector_answer = []
+        mon = monitor(w)
+        _frames(w, mon, 34)
+        assert kinds == ["failure_suspected"] and mon._watch.reading.state == "clear"
+        _frames(w, mon, 1)
+        assert kinds == ["failure_suspected", "failure_cleared"] and _told_on_disk()["failing"] is False
+        _frames(w, monitor(w), 50)
+        assert kinds == ["failure_suspected", "failure_cleared"]
+
+
+def test_another_job_after_a_restart_takes_nothing_back():
+    with _told_env() as (w, kinds):
+        mon = monitor(w)
+        _lose(w, mon)
+        w.job.subtask_name, w.job.wall_start_time = "job-2", 5678
+        mon = monitor(w)
+        _frames(w, mon, 50)
+        assert kinds == ["watch_lost"] and _told_on_disk() == {"run": "5678-job-2", "lost": False, "failing": False}
+
+
+def test_the_same_job_seen_as_started_again_in_one_server_takes_back_what_was_told():
+    with _told_env() as (w, kinds):
+        mon = monitor(w)
+        _lose(w, mon)
+        for state in ("FINISH", "RUNNING"):
+            w.state.gcode_state = state
+            mon.on_update()
+        assert mon._run_id is None
+        _frames(w, mon, 20)
+        assert mon._run_id == "1234-job-1" and kinds == ["watch_lost", "watch_restored"]
+
+
+def test_a_loss_told_before_the_run_has_its_id_is_kept_under_it():
+    with _told_env() as (w, kinds):
+        mon = monitor(w)
+        w.job.subtask_name = ""
+        mon._watch_tick()
+        w.clock.advance(61.0)
+        assert [kind for kind, _, _ in mon.take_stale()] == ["watch_lost"]
+        assert mon._run_id is None and mon._told == job_monitor._untold(None)
+        w.job.subtask_name = "job-1"
+        _frames(w, mon, 1)
+        assert _told_on_disk() == {"run": "1234-job-1", "lost": True, "failing": False}
+        _frames(w, mon, 5)
+        assert kinds == ["watch_restored"] and _told_on_disk()["lost"] is False
+
+
+def test_a_stale_watch_is_on_disk_at_once_since_its_ticks_may_be_stuck():
+    with _told_env() as (w, _):
+        mon = monitor(w)
+        _frames(w, mon, 1)
+        assert _told_on_disk()["lost"] is False
+        w.clock.advance(61.0)
+        assert mon.take_stale()
+        assert _told_on_disk() == {"run": "1234-job-1", "lost": True, "failing": False}
 
 
 if __name__ == "__main__":

@@ -76,6 +76,8 @@ class Watch:
         self._misses = 0
         self._latch = False
         self._lost = False
+        self._owed_back = False
+        self._owed_clear = False
         self._off = False
         self._low_run = 0
         self._good_run = 0
@@ -90,6 +92,11 @@ class Watch:
     def camera(self) -> tuple[float, int]:
         return self._camera_mean, self._camera_count
 
+    @property
+    def lost(self) -> bool:
+        """True from a `watch_lost` until the `watch_restored` that takes it back, or a new job."""
+        return self._lost
+
     def _show(self, state: str, reason: str = "", stage: str = "") -> Reading:
         self._reading = Reading(state, reason, stage, self._judged, self._lift, self._print_lift, self._misses)
         return self._reading
@@ -101,6 +108,11 @@ class Watch:
     def new_job(self) -> tuple[Reading, list[str]]:
         self._reset_job()
         return self._show("not_watching", "waiting"), []
+
+    def owe(self, lost: bool, failing: bool) -> None:
+        """What was told about this same job before the watch started over, and never taken back. The good news that
+        takes it back is then raised once, when it is true: `watch_restored` for lost, `failure_cleared` for failing."""
+        self._owed_back, self._owed_clear = lost, failing
 
     def idle(self, reason: str, stage: str = "") -> tuple[Reading, list[str]]:
         if reason not in IDLE_REASONS:
@@ -147,9 +159,9 @@ class Watch:
         self._lift = self._short - camera_in_use
         self._print_lift = self._print_mean - camera_in_use
         alerts: list[str] = []
-        if self._lost and self._good_run == RUN_FRAMES:
+        if (self._lost or self._owed_back) and self._good_run == RUN_FRAMES:
             alerts.append("watch_restored")
-            self._lost = False
+            self._lost = self._owed_back = False
         if self._judged < START_FRAMES:
             state = "starting"
         else:
@@ -166,15 +178,17 @@ class Watch:
             verdict = "clear"
         else:
             verdict = "suspect"
-        if not self._latch:
-            if verdict == "failing":
-                self._latch = True
-                alerts.append("failure_suspected")
+        if not self._latch and verdict == "failing":
+            self._latch = True
+            self._low_run = 0  # a debt may have counted low frames before it
+            alerts.append("failure_suspected")
+            return verdict
+        if not self._latch and not self._owed_clear:
             return verdict
         self._low_run = self._low_run + 1 if lift < LOW else 0
         if self._low_run < RUN_FRAMES:
-            return "failing"
-        self._latch = False
+            return "failing" if self._latch else verdict
+        self._latch = self._owed_clear = False
         self._low_run = 0
         alerts.append("failure_cleared")
         return "clear"
