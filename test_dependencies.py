@@ -30,9 +30,10 @@ VIA_DECLARED = {
 }
 # import name -> why only the standalone scripts need it
 SCRIPTS_ONLY = {
+    "pyarrow": "bench/photos.py reads the one photo set that comes as a parquet file",
     "scipy": "thermal_snapshot_monitor.py image filters",
 }
-SCRIPT_FILES = ("thermal_snapshot_monitor.py", "docs/")
+SCRIPT_FILES = ("thermal_snapshot_monitor.py", "docs/", "bench/")
 # import name -> reason it is used by served code but not declared. Declaring it is a dependency
 # change that needs the owner's approval, so it is listed here instead of hidden.
 KNOWN_UNDECLARED: dict[str, str] = {}
@@ -60,6 +61,7 @@ def tracked(root: Path):
 def third_party_imports(root: Path, files):
     """{import name: [files]} for every top-level import that is not stdlib or local."""
     local = {p.stem for p in root.glob("*.py")} | {p.name for p in root.iterdir() if (p / "__init__.py").exists()}
+    local |= {p.stem for p in (root / "bench").glob("*.py")}  # its scripts are imported by file name
     found, unparsed = {}, []
     for path in files:
         rel = path.relative_to(root).as_posix()

@@ -47,6 +47,7 @@ NOT_SERVING = (
     "log_reader.py",                # whole copy of the shared testing kit, imported by tests only
     "log_bounds.py",                # whole copy of the shared testing kit, imported by tests only
     "calibration/*.py",             # operator calibration scripts, not imported by the daemon
+    "bench/*.py",                   # measures the failure detector by hand, imported by its test only
     "docs/*",                       # docs and proof-of-concept scripts
     "hooks/*.py",                   # the repo-local pre-commit gate
     "uploads/*",                    # runtime upload directory

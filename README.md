@@ -187,6 +187,7 @@ bambu-mcp/
 ├── gen_docs.py          ← Generates the published docs pages and the Tools section above
 ├── make.py              ← Cross-platform venv installer
 ├── camera/              ← camera relay, stream page, RTSPS and TCP-TLS clients, job monitor and analyzer
+├── bench/               ← Measures the failure detector on public photos of failed prints
 ├── calibration/         ← Calibration scripts
 ├── photo/               ← Calibration photo standard, tile and tower scoring, report pages
 ├── skills/              ← One folder per served skill, each with a SKILL.md
@@ -246,7 +247,7 @@ Raise it by hand with every change to a serving file:
 - MINOR: a tool or behaviour added.
 - PATCH: a fix, hardening, or a wording change to a tool description, docstring or the server instructions.
 
-Tests, docs, config, `calibration/` and the standalone scripts (`make.py`, `gen_docs.py`, `run_tests.py`,
+Tests, docs, config, `bench/`, `calibration/` and the standalone scripts (`make.py`, `gen_docs.py`, `run_tests.py`,
 `smoke_test.py`, `thermal_snapshot_monitor.py`) need no bump. `SERVING` in
 `hooks/version_bump_gate.py` lists the files that do: the top-level modules the daemon imports
 and every `.py` under `tools/`, `camera/`, `prompts/` and `resources/`. A pre-commit gate blocks a commit that stages
@@ -279,7 +280,7 @@ Used through a declared package, so not declared again: `pydantic`, `starlette` 
 `bambu-printer-manager`, for filament colour names).
 
 Standalone scripts only, not installed with the server: `scipy`
-(`thermal_snapshot_monitor.py`).
+(`thermal_snapshot_monitor.py`) and `pyarrow` (`bench/photos.py`, for one of its two photo sets).
 
 Outside programs, needed only by the `cad-design` skill and installed by no step here:
 
