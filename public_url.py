@@ -12,10 +12,10 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
-# Pages and images the show-me tools write, and the only names /api/generated serves.
+# Pages and images the tools write, and the only names /api/generated serves.
 GENERATED_DIR = Path("/tmp")
 _STAMP = r"_\d{8}-\d{6}_[0-9a-f]{6}"
-_GENERATED = re.compile(r"(plate_viewer_|plate_layout_|bambu_job_state_)[^/\\\x00]+\.(html|png)"
+_GENERATED = re.compile(r"(plate_viewer_|plate_layout_)[^/\\\x00]+\.(html|png)|bambu_job_state_[^/\\\x00]+\.jpg"
                         rf"|photo_[A-Za-z0-9_-]+{_STAMP}\.png|flow_report_(tiles|texture|tower|ranked){_STAMP}\.html|flow_sheet{_STAMP}\.png")
 
 

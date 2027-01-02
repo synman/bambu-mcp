@@ -993,7 +993,7 @@ def _build_app():
 
     @app.route("/api/generated")
     def generated():
-        """Return a page or image a show-me tool wrote: plate viewer, plate layout or job state.
+        """Return a page or image a tool wrote: plate viewer, plate layout, last judged picture, photo or flow report.
 
         Query parameters:
           file: the file name from the tool's url (required)

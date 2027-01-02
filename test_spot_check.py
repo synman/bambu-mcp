@@ -308,6 +308,7 @@ def test_the_printer_name_in_file_names_has_only_letters_digits_and_underscores(
     with _bench() as (world, _):
         check = _check(_start(name="bed/1 x")["check_id"])
         assert re.fullmatch(r"photo_bed_1_x-spotcrop_\d{8}-\d{6}_[0-9a-f]{6}\.png", check.crop_file), check.crop_file
+        assert public_url.generated_file(check.crop_file) is not None, "the REST API does not serve the crop"
 
 
 def test_the_crop_rings_the_spot_magenta_and_the_anchor_cyan():

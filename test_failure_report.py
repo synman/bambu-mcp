@@ -20,6 +20,7 @@ import shutil
 import sys
 import tempfile
 import time
+import urllib.parse
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -714,6 +715,21 @@ def test_open_job_state_urls_come_from_generated_url():
         r = _open(b)
         Path(r["paths"][0]).unlink()
     assert r["urls"] == [f"generated:{r['paths'][0]}"], r
+
+
+def test_the_link_of_open_job_state_opens_the_picture_it_names():
+    for name in (NAME, "my printer #1 100%"):
+        with bench() as b:
+            mon = _monitor(b, name)
+            _start_run(b, mon)
+            _judge(mon, [Box(0.7, *ON_BED, 10, 10)])
+            r = _open(b, name, desktop="0")
+            job_monitor._monitors.pop(name, None)
+            link = urllib.parse.urlsplit(r["urls"][0])
+            resp = _APP.test_client().get(f"{link.path}?{link.query}")
+            want = Path(r["paths"][0]).read_bytes()
+            Path(r["paths"][0]).unlink()
+        assert (resp.status_code, resp.mimetype) == (200, "image/jpeg") and resp.data == want, (name, resp.status_code)
 
 
 def _route(b, query: str):
