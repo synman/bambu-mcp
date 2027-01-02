@@ -8,7 +8,7 @@ once as intra H.264 frames. The module keeps its MJPEG-era name; it no longer se
 
 Routes: / (page), /open (single-tab portal), /stream.mp4 and /stats (proxied to the relay),
 /snapshot (the relay's latest frame as JPEG), /status (printer telemetry), /thumbnail and /layout
-(plate images), /job_state, /annotated and /factors_radar (job monitor results).
+(plate images), /job_state and /failure_picture (the failure watch's reading and last judged picture).
 
 One server instance per active printer stream. Started on demand, stopped on request
 or MCP shutdown.
@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 from dataclasses import dataclass
 from html import escape as _escape_html
@@ -68,9 +69,6 @@ body{background:#000;display:flex;align-items:center;justify-content:center;heig
              max-height .35s cubic-bezier(.17,.67,.36,1.12)}
 .img-panel.expanded img{max-width:570px;max-height:570px}
 #preview-wrap{left:16px}
-#hp-sec-anomaly{overflow:hidden;transition:max-height .35s ease}
-#hp-sec-anomaly img{display:block;width:100%;aspect-ratio:1/1;border-radius:4px;opacity:.92;margin-top:4px}
-#health-panel.hp-wide #hp-sec-anomaly img{width:100%;object-fit:fill}
 .hdr{font-size:12px;color:#888;text-transform:uppercase;letter-spacing:.08em;
   border-bottom:1px solid rgba(255,255,255,.1);margin-bottom:3px;padding-bottom:2px;margin-top:6px;
   cursor:pointer;pointer-events:auto;display:flex;justify-content:space-between;align-items:center;
@@ -119,82 +117,72 @@ body{background:#000;display:flex;align-items:center;justify-content:center;heig
 #filament-row{margin:2px 0 1px;font-size:13px}
 #door-warn{font-size:12px;font-weight:700;margin-top:2px;padding:1px 0}
 #humidity-row{font-size:12px;margin-top:3px}
-#health-panel{position:fixed;top:118px;right:14px;width:180px;max-height:calc(100vh - 132px);overflow:hidden;
+#fw-panel{position:fixed;top:118px;right:14px;width:180px;max-height:calc(100vh - 132px);overflow-y:auto;
   background:rgba(0,0,0,.85);border:1px solid rgba(255,255,255,.08);border-radius:6px;
-  padding:7px 10px 8px;display:none;flex-direction:column;gap:4px;pointer-events:auto;
-  font-family:'Courier New',monospace;font-size:14px;
+  padding:7px 10px 8px;display:flex;flex-direction:column;gap:4px;pointer-events:auto;
+  font-family:'Courier New',monospace;font-size:14px;overflow-wrap:anywhere;
   transition:width .35s cubic-bezier(.17,.67,.36,1.12)}
-#health-panel.hp-wide{width:calc(100vw - 340px)}
-#health-panel .hp-hdr{font-size:12px;color:#888;letter-spacing:.08em;text-transform:uppercase;
+#fw-panel>*{flex-shrink:0}
+#fw-panel.hp-wide{width:calc(100vw - 340px)}
+#fw-panel .hp-hdr{font-size:12px;color:#888;letter-spacing:.08em;text-transform:uppercase;
   display:flex;justify-content:space-between;align-items:center;cursor:pointer;user-select:none}
-#health-panel .hp-hdr .hp-chev{font-size:12px;color:#888;transition:transform .2s}
-#health-panel .hp-hdr .hp-chev.open{transform:rotate(180deg)}
-#health-panel .hp-body{overflow:hidden;transition:max-height .25s ease}
-#health-panel .hp-body.collapsed{max-height:0}
-#hp-verdict{display:inline-block;font-size:12px;font-weight:700;padding:1px 8px;
-  border-radius:3px;letter-spacing:.04em}
-.hpC{background:#1a5c2a;color:#60d080}.hpW{background:#5c4a1a;color:#ffcc40}.hpX{background:#5c1a1a;color:#ff5050}.hpD{background:#323248;color:#8888af}
-#hp-score-row{display:flex;align-items:center;gap:6px;margin:3px 0 2px}
-#hp-score-bar-track{flex:1;height:3px;background:#555;border-radius:2px}
-#hp-score-bar-fill{height:100%;border-radius:2px;transition:width .6s}
-#hp-phdc-row{display:flex;justify-content:space-between;align-items:center;margin:3px 0 2px}
-#hp-health-val{font-size:14px;font-weight:700;min-width:46px}
-#hp-conf-val{font-size:11px;color:#888;text-align:right}
-.hp-metric-row{display:flex;justify-content:space-between;font-size:14px;margin:1px 0}
-.hp-metric-row .hp-lbl{color:#888}.hp-metric-row .hp-val{color:#ddd}
-.hp-sep{border:none;border-top:1px solid rgba(255,255,255,.08);margin:4px 0}
-#hp-trend-section{}
+#fw-panel .hp-chev{font-size:12px;color:#888;transition:transform .2s}
+#fw-panel .hp-chev.open{transform:rotate(180deg)}
+#fw-panel .hp-body{overflow:hidden;transition:max-height .25s ease}
+#fw-panel .hp-body.collapsed{max-height:0}
+.fw-word{font:800 20px/1.1 'Courier New',monospace;white-space:nowrap;margin:2px 0}
+.wc-green{color:#60d080}.wc-grey{color:#8888af}.wc-amber{color:#ffcc40}.wc-red{color:#ff5050}
+.fw-reason{font-size:13px;color:#ccc}
+.fw-detail{font-size:11px;color:#777}
+.fw-lift-row{display:flex;justify-content:space-between;align-items:baseline;font-size:13px;margin-top:4px}
+#fw-lift{font-size:16px;font-weight:700;color:#ddd}
+.fw-legend{font-size:11px;color:#666}
+.fw-status{font-size:12px;color:#888;margin-top:4px}
+.fw-past{font-size:11px;color:#ffcc40;margin:2px 0}
+.fw-pic{display:block;width:100%;height:auto;max-height:40vh;object-fit:contain;border-radius:4px;opacity:.92;cursor:pointer}
+#fw-panel.hp-wide .fw-pic{max-height:calc(100vh - 200px)}
+.fw-trend{display:block;width:100%;height:70px;border-radius:3px;background:rgba(255,255,255,.04);margin-bottom:4px}
+.fw-row{display:flex;justify-content:space-between;gap:8px;font-size:12px;margin:2px 0}
+.fw-row .lbl{min-width:0}
+.fw-row .val{white-space:nowrap;flex-shrink:0}
 .hp-spark-row{display:flex;align-items:center;gap:6px;margin:3px 0}
 .hp-spark-row .hp-slbl{font-size:11px;color:#666;width:64px;flex-shrink:0;letter-spacing:.04em;text-transform:uppercase}
 .hp-spark-row canvas{flex:1;height:48px;border-radius:3px;background:rgba(255,255,255,.04)}
 .hp-spark-mini{flex:1;height:36px !important;border-radius:3px;background:rgba(255,255,255,.04)}
-#hp-det-legend{margin-top:5px;font-size:11px;font-family:'Courier New',monospace}
-.hp-det-row{display:flex;align-items:center;gap:5px;margin:2px 0}
-.hp-det-swatch{display:inline-block;width:12px;height:12px;border-radius:2px;border:1.5px solid transparent;flex-shrink:0}
-.hp-det-key{color:#888;min-width:52px;flex-shrink:0}
-.hp-det-val{color:#555;font-size:10px;flex:1}
-.hp-det-live{color:#ddd;min-width:44px;flex-shrink:0;font-weight:700}
-.hp-det-thresh{color:#444;font-size:10px;flex:1}
+@media (max-width:520px){
+#fw-panel{left:16px;right:14px;top:auto;bottom:52px;width:auto;max-height:max(120px,calc(100vh - 460px))}
+#fw-panel.hp-wide{width:auto}
+}
 </style>
 </head>
 <body>
 <video id="stream" autoplay muted playsinline></video>
 <div id="fps"><span id="fps-num"></span><span id="fps-lbl">FPS</span><canvas id="fps-chart" width="52" height="20"></canvas></div>
-<div id="health-panel">
-  <div class="hp-hdr" onclick="hpToggle(this)">
-    <span>JOB HEALTH</span><span class="hp-chev">▲</span>
+<div id="fw-panel">
+  <div class="hp-hdr" onclick="fwToggle(this)">
+    <span>FAILURE WATCH</span><span class="hp-chev">▲</span>
   </div>
-  <div id="hp-score-row">
-    <span id="hp-verdict" class="hpC">CLEAN</span>
-    <div id="hp-score-bar-track"><div id="hp-score-bar-fill" style="width:0%;background:#60d080"></div></div>
-    <span id="hp-score-val" style="font-size:14px;font-weight:700;color:#60d080;min-width:34px;text-align:right">—</span>
-  </div>
-  <div id="hp-phdc-row" style="display:flex;justify-content:flex-end;align-items:baseline;gap:5px">
-    <span style="font-size:11px;color:#666;letter-spacing:.04em">Confidence</span>
-    <span id="hp-conf-val" style="font-size:13px;text-align:right">—</span>
-  </div>
-  <div id="hp-body" class="hp-body collapsed">
-    <div class="hdr" onclick="hudToggle(this,'hp-sec-metrics')">Metrics<span class="hdr-chev open">▲</span></div>
-    <div class="hdr-section" id="hp-sec-metrics">
-      <div class="hp-metric-row"><span class="hp-lbl">Hot px</span><span id="hp-hot" class="hp-val">—</span></div>
-      <div class="hp-metric-row"><span class="hp-lbl">Strand</span><span id="hp-strand" class="hp-val">—</span></div>
-      <div class="hp-metric-row"><span class="hp-lbl">Diff</span><span id="hp-diff" class="hp-val">—</span></div>
+  <div id="fw-word" class="fw-word wc-amber">—</div>
+  <div id="fw-reason" class="fw-reason"></div>
+  <div id="fw-detail" class="fw-detail"></div>
+  <div class="fw-lift-row"><span class="lbl">Lift <span id="fw-lift">—</span></span><span id="fw-age" class="dim">—</span></div>
+  <div class="fw-legend">0.38 suspect, 0.78 failing</div>
+  <div id="fw-body" class="hp-body collapsed">
+    <div class="hdr" onclick="hudToggle(this,'fw-sec-trend')">Trend<span class="hdr-chev open">▲</span></div>
+    <div class="hdr-section" id="fw-sec-trend">
+      <canvas id="fw-trend" class="fw-trend"></canvas>
+      <div class="hp-spark-row"><span class="hp-slbl">Nozzle °C</span><canvas id="fw-nz-canvas" class="hp-spark-mini"></canvas></div>
+      <div class="hp-spark-row"><span class="hp-slbl">Bed °C</span><canvas id="fw-bd-canvas" class="hp-spark-mini"></canvas></div>
     </div>
-    <div class="hdr" onclick="hudToggle(this,'hp-sec-trends')">Trends<span class="hdr-chev open">▲</span></div>
-    <div class="hdr-section" id="hp-sec-trends">
-      <div class="hp-spark-row"><span class="hp-slbl">Success</span><canvas id="hp-sp-canvas"></canvas></div>
-      <div class="hp-spark-row"><span class="hp-slbl">Confidence</span><canvas id="hp-dc-canvas"></canvas></div>
-      <div class="hp-spark-row"><span class="hp-slbl">Nozzle °C</span><canvas id="hp-nz-canvas" class="hp-spark-mini"></canvas></div>
-      <div class="hp-spark-row"><span class="hp-slbl">Bed °C</span><canvas id="hp-bd-canvas" class="hp-spark-mini"></canvas></div>
-      <div id="hp-trend-status" style="font-size:11px;color:#888;padding:4px 2px 2px;line-height:1.6"></div>
+    <div class="hdr" onclick="hudToggle(this,'fw-sec-picture')">Last judged picture<span class="hdr-chev open">▲</span></div>
+    <div class="hdr-section" id="fw-sec-picture">
+      <div id="fw-past" class="fw-past"></div>
+      <img id="fw-pic" class="fw-pic" src="" alt="Last judged picture" onclick="fwWideToggle(this)" onerror="this.style.display='none'">
     </div>
-    <div id="hp-radar-section" style="display:none">
-      <div class="hdr" onclick="hpWideToggle(this)">Failure Drivers<span class="hdr-chev open">▲</span></div>
-      <div id="hp-sec-anomaly">
-        <img id="hp-radar-img" src="" alt="Failure factor radar">
-      </div>
-    </div>
+    <div class="hdr" onclick="hudToggle(this,'fw-sec-detectors')">Printer's own detectors<span class="hdr-chev open">▲</span></div>
+    <div class="hdr-section" id="fw-sec-detectors"><div id="fw-detectors"></div></div>
   </div>
+  <div id="fw-status" class="fw-status"></div>
 </div>
 <div id="hud">
   <div class="hud-hdr" onclick="hudBodyToggle(this)">
@@ -427,21 +415,21 @@ function update(d){
     eEl.classList.remove('hidden');
   } else eEl.classList.add('hidden');
 
-  // Auto-expand health panel when printing or failed; collapse otherwise.
-  // Cleared on state transition so a new print always auto-expands fresh.
-  var hpBody=document.getElementById('hp-body');
-  var hpChev=document.querySelector('.hp-hdr .hp-chev');
-  var hpShouldExpand=(s==='RUNNING'||s==='PAUSE'||s==='FAILED'||s==='FINISH');
-  if(s!==_hpPrevState){_hpUserOverride=false;_hpPrevState=s;}
-  if(!_hpUserOverride){
-    if(hpShouldExpand){
-      hpBody.classList.remove('collapsed');
-      if(hpChev)hpChev.classList.add('open');
+  // The panel opens with the print; a manual fold holds until the print state changes.
+  var fwBody=document.getElementById('fw-body');
+  var fwChev=document.querySelector('.hp-hdr .hp-chev');
+  var fwExpand=(s==='RUNNING'||s==='PAUSE'||s==='FAILED'||s==='FINISH');
+  if(s!==_fwPrevState){_fwUserOverride=false;_fwPrevState=s;}
+  if(!_fwUserOverride){
+    if(fwExpand){
+      fwBody.classList.remove('collapsed');
+      if(fwChev)fwChev.classList.add('open');
     } else {
-      hpBody.classList.add('collapsed');
-      if(hpChev)hpChev.classList.remove('open');
+      fwBody.classList.add('collapsed');
+      if(fwChev)fwChev.classList.remove('open');
     }
   }
+  fwStatusLine(d);
 }
 function refreshImages(){
   var t=Date.now();
@@ -460,45 +448,43 @@ function refreshImages(){
   }
   Promise.all([_plateImg('/thumbnail?t='+t,'thumb-img'),_plateImg('/layout?t='+t,'layout-img')])
     .then(function(ok){if(ok[0]||ok[1])pw.classList.remove('hidden');else pw.classList.add('hidden');});
-  fetch('/factors_radar?t='+t).then(function(r){
-    if(r.ok&&r.status!==204&&r.headers.get('Content-Type')&&r.headers.get('Content-Type').indexOf('image')>=0){
-      document.getElementById('hp-radar-img').src='/factors_radar?t='+t;
-      document.getElementById('hp-radar-section').style.display='';
-    } else { document.getElementById('hp-radar-section').style.display='none'; }
-  }).catch(function(){document.getElementById('hp-radar-section').style.display='none';});
 
 }
 function poll(){_hpPoll();}
+// A phone-width window starts the plate preview folded, so it does not cover the failure watch panel.
+if(window.innerWidth<=520)document.getElementById('preview-body').classList.add('collapsed');
 refreshImages();
 setInterval(refreshImages,15000);
-// Health panel state
-var _hpScores=[];var _hpDcScores=[];var _hpNozzles=[];var _hpBeds=[];var _hpCurrentJob=null;
-var _hpPollInterval=8000;var _hpLastPoll=0;
-var _hpUserOverride=false;var _hpPrevState=null;
-function hpToggle(hdr){
-  var body=document.getElementById('hp-body');
+// Failure watch panel state
+var _fwNozzles=[];var _fwBeds=[];var _fwRunId=null;var _fwPicAt=null;
+var _fwMisses=0;var _fwPollInterval=8000;var _fwLastPoll=0;
+var _fwUserOverride=false;var _fwPrevState=null;
+function fwToggle(hdr){
+  var body=document.getElementById('fw-body');
   var chev=hdr.querySelector('.hp-chev');
   if(body.classList.contains('collapsed')){body.classList.remove('collapsed');chev.classList.add('open');}
   else{body.classList.add('collapsed');chev.classList.remove('open');}
-  _hpUserOverride=true;
+  _fwUserOverride=true;
 }
-function hpWideToggle(hdr){
-  var panel=document.getElementById('health-panel');
-  var anomaly=document.getElementById('hp-sec-anomaly');
-  var chev=hdr.querySelector('.hdr-chev');
-  if(panel.classList.contains('hp-wide')){
-    panel.classList.remove('hp-wide');chev.classList.remove('open');
-    anomaly.style.maxHeight='';
-  } else {
-    panel.classList.add('hp-wide');chev.classList.add('open');
-    requestAnimationFrame(function(){
-      var hdrBottom=hdr.getBoundingClientRect().bottom;
-      var available=window.innerHeight-hdrBottom-14;
-      anomaly.style.maxHeight=Math.max(80,available)+'px';
-    });
-  }
+// The picture is brought into view once the panel's width has settled: at the end of its transition,
+// or after 400 ms when the browser runs none. A click before that cancels the pending scroll.
+var _fwSettle=null;
+function fwWideToggle(img){
+  var panel=document.getElementById('fw-panel');
+  if(_fwSettle){clearTimeout(_fwSettle.timer);panel.removeEventListener('transitionend',_fwSettle.go);_fwSettle=null;}
+  panel.classList.toggle('hp-wide');
+  if(!img||!panel.classList.contains('hp-wide'))return;
+  var settle={};
+  settle.go=function(){
+    if(_fwSettle!==settle)return;
+    clearTimeout(settle.timer);panel.removeEventListener('transitionend',settle.go);_fwSettle=null;
+    img.scrollIntoView({block:'nearest'});
+  };
+  settle.timer=setTimeout(settle.go,400);
+  panel.addEventListener('transitionend',settle.go);
+  _fwSettle=settle;
 }
-function hpUpdateSparkline(canvasId,data,color,minV,maxV,valLabel,dashed){
+function hpUpdateSparkline(canvasId,data,color,minV,maxV,valLabel){
   var c=document.getElementById(canvasId);if(!c)return;
   c.width=c.offsetWidth||90;c.height=c.offsetHeight||48;
   var ctx=c.getContext('2d');var w=c.width;var h=c.height;
@@ -508,37 +494,23 @@ function hpUpdateSparkline(canvasId,data,color,minV,maxV,valLabel,dashed){
   var mx=maxV!==undefined?maxV:Math.max.apply(null,data);
   if(mx===mn)mx=mn+1;
   function yOf(v){return h-(v-mn)/(mx-mn)*(h-4)-2;}
-  // Gradient fill (skip for dashed/confidence line)
-  if(!dashed){
-    ctx.beginPath();
-    data.forEach(function(v,i){
-      var x=i/(data.length-1)*w;
-      if(i===0)ctx.moveTo(x,yOf(v));else ctx.lineTo(x,yOf(v));
-    });
-    ctx.save();
-    ctx.lineTo(w,h);ctx.lineTo(0,h);ctx.closePath();
-    var grd=ctx.createLinearGradient(0,0,0,h);
-    grd.addColorStop(0,hexToRgba(color,.35));
-    grd.addColorStop(1,hexToRgba(color,.03));
-    ctx.fillStyle=grd;ctx.fill();ctx.restore();
-  }
-  // Stroke on top
   ctx.beginPath();
   data.forEach(function(v,i){
     var x=i/(data.length-1)*w;
     if(i===0)ctx.moveTo(x,yOf(v));else ctx.lineTo(x,yOf(v));
   });
-  if(dashed)ctx.setLineDash([4,3]);
-  ctx.strokeStyle=color;ctx.lineWidth=dashed?1.2:1.5;ctx.stroke();
-  ctx.setLineDash([]);
-  // Threshold hairlines for anomaly score
-  if(minV===0&&maxV===0.3){
-    ctx.setLineDash([2,3]);ctx.lineWidth=1;
-    ctx.strokeStyle='rgba(255,204,64,.6)';ctx.beginPath();ctx.moveTo(0,yOf(0.08));ctx.lineTo(w,yOf(0.08));ctx.stroke();
-    ctx.strokeStyle='rgba(255,80,80,.6)';ctx.beginPath();ctx.moveTo(0,yOf(0.20));ctx.lineTo(w,yOf(0.20));ctx.stroke();
-    ctx.setLineDash([]);
-  }
-  // Current value label (top-right corner)
+  ctx.save();
+  ctx.lineTo(w,h);ctx.lineTo(0,h);ctx.closePath();
+  var grd=ctx.createLinearGradient(0,0,0,h);
+  grd.addColorStop(0,hexToRgba(color,.35));
+  grd.addColorStop(1,hexToRgba(color,.03));
+  ctx.fillStyle=grd;ctx.fill();ctx.restore();
+  ctx.beginPath();
+  data.forEach(function(v,i){
+    var x=i/(data.length-1)*w;
+    if(i===0)ctx.moveTo(x,yOf(v));else ctx.lineTo(x,yOf(v));
+  });
+  ctx.strokeStyle=color;ctx.lineWidth=1.5;ctx.stroke();
   if(valLabel!==undefined){
     ctx.font='bold 10px "Courier New",monospace';
     ctx.textAlign='right';ctx.textBaseline='top';
@@ -552,89 +524,148 @@ function hexToRgba(hex,a){
   var r=parseInt(hex.slice(1,3),16),g=parseInt(hex.slice(3,5),16),b=parseInt(hex.slice(5,7),16);
   return 'rgba('+r+','+g+','+b+','+a+')';
 }
-function hpUpdateFromResult(d){
-  var panel=document.getElementById('health-panel');
-  panel.style.display='flex';
-  var score=d.anomaly_score||0;
-  var ph=d.success_probability;
-  var dc=d.decision_confidence;
-  var stageGated=(d.stage!==undefined&&d.stage!==255);
-  // Composite = health × confidence (penalises low confidence proportionally)
-  var comp=(ph!==null&&ph!==undefined&&dc!==null&&dc!==undefined)?(ph*dc):(ph!==null&&ph!==undefined?ph:null);
-  var compVerdict,hColor;
-  if(stageGated||comp===null){
-    compVerdict='standby';hColor='#8888af';
-  }else if(comp>=0.70){
-    compVerdict='clean';hColor='#60d080';
-  }else if(comp>=0.50){
-    compVerdict='warning';hColor='#ffcc40';
-  }else{
-    compVerdict='critical';hColor='#ff5050';
+// Failure watch panel. The word, reason, detail, lift, age, trend, picture and detectors come from
+// /job_state and are written as text or drawn on canvas. The print state line comes from /status.
+var FW_LOW=0.38,FW_HIGH=0.78;
+var FW_STANDBY=['no_job','paused','stage','waiting'];
+var FW_WORDS={clear:['CLEAR','wc-green'],starting:['STARTING','wc-grey'],suspect:['SUSPECT','wc-amber'],
+  failing:['FAILING','wc-red']};
+var FW_REASONS={no_job:'no print is running',paused:'the print is paused',waiting:'waiting for the first picture',
+  no_detector:'no detector is set up',no_camera:'this printer has no camera',no_picture:'no picture from the camera',
+  too_dark:'the picture is too dark',same_picture:'the picture stands still',detector_down:'the detector does not answer',
+  light_off:'the chamber light is off',stale:'no reading for a minute'};
+function fwOwn(map,key){return Object.prototype.hasOwnProperty.call(map,key)?map[key]:null;}
+function fwNum(v){return typeof v==='number'&&isFinite(v)?v:null;}
+function fwWord(d){
+  var st=d.state||'';
+  if(st==='not_watching'){
+    if(FW_STANDBY.indexOf(d.reason)>=0)return ['STANDBY','wc-grey'];
+    return ['NOT WATCHING','wc-amber'];
   }
-  var vEl=document.getElementById('hp-verdict');
-  vEl.textContent=(compVerdict==='standby'?'STANDBY':compVerdict).toUpperCase();
-  vEl.className=compVerdict==='critical'?'hpX':compVerdict==='warning'?'hpW':compVerdict==='standby'?'hpD':'hpC';
-  var scoreValEl=document.getElementById('hp-score-val');
-  if(comp!==null){
-    scoreValEl.textContent=Math.round(comp*100)+'%';
-    scoreValEl.style.color=hColor;
-  }else{scoreValEl.textContent='—';scoreValEl.style.color='#888';}
-  var fillEl=document.getElementById('hp-score-bar-fill');
-  fillEl.style.width=(comp!==null?Math.min(100,comp*100):0)+'%';
-  fillEl.style.background=hColor;
-  var cEl=document.getElementById('hp-conf-val');
-  if(d.decision_confidence!==null&&d.decision_confidence!==undefined){
-    cEl.textContent=Math.round(d.decision_confidence*100)+'%';
-  }else{cEl.textContent='—';}
-  document.getElementById('hp-hot').textContent=d.hot_pct!==undefined?(d.hot_pct*100).toFixed(1)+'%':'—';
-  document.getElementById('hp-strand').textContent=d.strand_score!==undefined?d.strand_score.toFixed(4):'—';
-  document.getElementById('hp-diff').textContent=d.diff_score!==null&&d.diff_score!==undefined?d.diff_score.toFixed(4):'—';
-  var sp=d.success_probability;
-  _hpScores.push(sp!==null&&sp!==undefined?sp:0);
-  hpUpdateSparkline('hp-sp-canvas',_hpScores,'#60d080',0,1,(sp!==null&&sp!==undefined?Math.round(sp*100)+'%':'—'));
-  _hpDcScores.push(dc!==null&&dc!==undefined?dc:0);
-  hpUpdateSparkline('hp-dc-canvas',_hpDcScores,'#80a0ff',0,1,(dc!==null&&dc!==undefined?Math.round(dc*100)+'%':'—'),true);
-  // Status text row in Trends section
-  var statusEl=document.getElementById('hp-trend-status');
-  if(statusEl){
-    var gs=d.gcode_state||'';
-    var stateColor=gs==='RUNNING'?'#40d0c0':gs==='PAUSE'?'#f0c040':gs==='FAILED'?'#ff5050':'#888';
-    var stateStr='<span style="color:'+stateColor+'">'+escAttr(gs)+'</span>';
-    var lyr=Number(d.layer),lyrTotal=Number(d.total_layers);
-    var layerStr=(lyr&&lyrTotal)?(' &nbsp;Layer: '+lyr+'/'+lyrTotal):'';
-    var humIdx=Number(d.ams_humidity);var humStr='';
-    if(humIdx>0){
-      var humPct=Math.round((6-humIdx)/5*100);
-      var humLabel=humIdx<=2?'WET':humIdx<=3?'Damp':'Dry';
-      humStr=' &nbsp;AMS: '+humPct+'% ('+humLabel+')';
-    }
-    statusEl.innerHTML=stateStr+layerStr+humStr;
+  return fwOwn(FW_WORDS,st)||[st||'—','wc-amber'];
+}
+function fwReasonText(d){
+  if(d.state==='starting')return 'judged '+d.judged+' of 30';
+  if(d.reason==='stage')return d.stage||'';
+  if(!d.reason)return '';
+  return fwOwn(FW_REASONS,d.reason)||String(d.reason);
+}
+function fwNewRun(runId){
+  if(runId===_fwRunId)return;
+  _fwRunId=runId;_fwNozzles=[];_fwBeds=[];_fwPicAt=null;
+}
+function fwPicture(last){
+  var sec=document.getElementById('fw-sec-picture');
+  if(!last){sec.classList.add('hidden');_fwPicAt=null;return;}
+  sec.classList.remove('hidden');
+  var when=new Date(last.judged_at);
+  document.getElementById('fw-past').textContent=
+    last.past?'PAST · '+(last.job_name||'')+' · '+when.toLocaleString():'';
+  if(last.judged_at!==_fwPicAt){
+    _fwPicAt=last.judged_at;
+    var pic=document.getElementById('fw-pic');
+    pic.style.display='';
+    pic.src='/failure_picture?at='+encodeURIComponent(last.judged_at||'');
   }
 }
-function hpPollJobState(){
+var FW_DETECTOR_NAMES={spaghetti_detector:'Spaghetti',buildplate_marker_detector:'Plate marker',
+  airprinting_detector:'Air printing',purgechutepileup_detector:'Purge chute',nozzleclumping_detector:'Nozzle clump',
+  nozzle_blob_detect:'Blob (old)',air_print_detect:'Air print (old)'};
+function fwDetectors(map){
+  var box=document.getElementById('fw-detectors');
+  box.textContent='';
+  if(!map)return;
+  Object.keys(map).forEach(function(name){
+    var row=document.createElement('div');row.className='fw-row';
+    var key=document.createElement('span');key.className='lbl';key.textContent=fwOwn(FW_DETECTOR_NAMES,name)||name;
+    var val=document.createElement('span');val.className='val';val.textContent=map[name];
+    row.appendChild(key);row.appendChild(val);box.appendChild(row);
+  });
+}
+function fwDrawTrend(rows){
+  var cv=document.getElementById('fw-trend');
+  cv.width=cv.offsetWidth||170;cv.height=cv.offsetHeight||70;
+  var c=cv.getContext('2d'),w=cv.width,h=cv.height;
+  c.clearRect(0,0,w,h);
+  var vals=rows.map(function(r){return fwNum(r[1]);});
+  var top=1,bottom=0;
+  vals.forEach(function(v){if(v!==null){top=Math.max(top,v);bottom=Math.min(bottom,v);}});
+  function yOf(v){return h-2-(v-bottom)/(top-bottom)*(h-4);}
+  function xOf(i){return vals.length>1?i/(vals.length-1)*w:0;}
+  [[FW_LOW,'rgba(255,204,64,.6)'],[FW_HIGH,'rgba(255,80,80,.6)']].forEach(function(t){
+    c.strokeStyle=t[1];c.lineWidth=0.5;c.beginPath();c.moveTo(0,yOf(t[0]));c.lineTo(w,yOf(t[0]));c.stroke();
+  });
+  c.strokeStyle='#60d080';c.lineWidth=1;c.beginPath();
+  vals.forEach(function(v,i){
+    if(v===null)return;
+    var x=xOf(i),y=yOf(v);
+    var nextJudged=i+1<vals.length&&vals[i+1]!==null,prevJudged=i>0&&vals[i-1]!==null;
+    if(nextJudged){c.moveTo(x,y);c.lineTo(xOf(i+1),yOf(vals[i+1]));}
+    else if(!prevJudged){c.moveTo(x-2,y);c.lineTo(x+2,y);}
+  });
+  c.stroke();
+}
+function fwRender(d){
+  var w=fwWord(d),word=document.getElementById('fw-word');
+  word.textContent=w[0];word.className='fw-word '+w[1];
+  document.getElementById('fw-reason').textContent=fwReasonText(d);
+  document.getElementById('fw-detail').textContent=d.detail||'';
+  var lift=fwNum(d.lift),age=fwNum(d.frame_age_s);
+  document.getElementById('fw-lift').textContent=lift===null?'—':lift.toFixed(2);
+  document.getElementById('fw-age').textContent=age===null?'—':Math.round(age)+' s ago';
+  fwDrawTrend(d.history||[]);
+  fwPicture(d.last||null);
+  fwDetectors(d.printer_detectors||null);
+}
+function fwNoAnswer(){
+  var word=document.getElementById('fw-word');
+  word.textContent='NO ANSWER';word.className='fw-word wc-amber';
+  document.getElementById('fw-reason').textContent='';
+  document.getElementById('fw-detail').textContent='';
+  document.getElementById('fw-lift').textContent='—';
+  document.getElementById('fw-age').textContent='—';
+  fwDrawTrend([]);
+  fwPicture(null);
+}
+function fwJobGood(d){
+  _fwMisses=0;
+  fwNewRun(d.run_id);
+  fwRender(d);
+}
+function fwJobMiss(){
+  _fwMisses+=1;
+  if(_fwMisses>=3)fwNoAnswer();
+}
+function fwPollJobState(){
   var now=Date.now();
-  if(now-_hpLastPoll<_hpPollInterval)return;
-  _hpLastPoll=now;
-  fetch('/job_state').then(function(r){return r.json();}).then(function(d){
-    if(!d.error&&!d.status)hpUpdateFromResult(d);
-  }).catch(function(){});
+  if(now-_fwLastPoll<_fwPollInterval)return;
+  _fwLastPoll=now;
+  fetch('/job_state').then(function(r){return r.ok?r.json():null;})
+    .catch(function(){return null;})
+    .then(function(d){if(d&&!d.error)fwJobGood(d);else fwJobMiss();});
+}
+function fwStatusLine(d){
+  var parts=[];
+  if(typeof d.gcode_state==='string'&&d.gcode_state)parts.push(d.gcode_state);
+  var lyr=fwNum(d.current_layer),tot=fwNum(d.total_layers);
+  if(lyr&&tot)parts.push('Layer '+lyr+'/'+tot);
+  var hum=fwNum(d.ams_humidity_index);
+  if(hum>0)parts.push('AMS '+(hum<=2?'WET':hum<=3?'Damp':'Dry'));
+  document.getElementById('fw-status').textContent=parts.join('  ');
 }
 // Wire sparkline updates into existing status poll
 var _origUpdate=typeof update==='function'?update:null;
 function _hpPoll(){
   fetch('/status').then(function(r){return r.json();}).then(function(d){
     if(_origUpdate)_origUpdate(d);
-    // Reset history when a new print job starts
-    var sub=d.subtask_name||'';
-    if(sub&&sub!==_hpCurrentJob){_hpCurrentJob=sub;_hpScores=[];_hpDcScores=[];_hpNozzles=[];_hpBeds=[];}
-    // Update temp sparklines (fixed scales: nozzle 0-310°C, bed 0-120°C)
+    // Temperature charts: nozzle 0-310°C, bed 0-120°C. Their history starts afresh with each run.
     var nozzle=d.nozzles&&d.nozzles.length?d.nozzles[0].temp:0;
     var bed=d.bed_temp||0;
-    _hpNozzles.push(nozzle);
-    _hpBeds.push(bed);
-    hpUpdateSparkline('hp-nz-canvas',_hpNozzles,'#ff9040',0,310,Math.round(nozzle)+'°');
-    hpUpdateSparkline('hp-bd-canvas',_hpBeds,'#80a0ff',0,120,Math.round(bed)+'°');
-    hpPollJobState();
+    _fwNozzles.push(nozzle);
+    _fwBeds.push(bed);
+    hpUpdateSparkline('fw-nz-canvas',_fwNozzles,'#ff9040',0,310,Math.round(nozzle)+'°');
+    hpUpdateSparkline('fw-bd-canvas',_fwBeds,'#80a0ff',0,120,Math.round(bed)+'°');
+    fwPollJobState();
   }).catch(function(){});}
 poll();setInterval(poll,2000);
 // Live video: the camera relay's fragmented MP4 (/stream.mp4) played through Media Source
@@ -811,6 +842,31 @@ def _js_str(value: str) -> str:
     return "'" + "".join(out) + "'"
 
 
+_WATCH_KEYS = ("state", "reason", "stage", "detail", "judged", "lift", "print_lift", "misses", "frame_score",
+               "frame_age_s", "run_id", "gcode_state", "job_name", "layer", "total_layers", "progress_pct",
+               "remaining_min", "layer_stall_minutes", "telemetry_age_s", "last")
+# The newest failure watch history rows the page draws.
+_HISTORY_SHOWN = 360
+
+
+def _finite(value):
+    """``value`` with every NaN and infinity replaced by None, so the page's JSON holds no NaN."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: _finite(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_finite(v) for v in value]
+    return value
+
+
+def _watch_row(row: dict) -> list:
+    """One history row as [ts, lift, frame_score]; lift and frame_score are None where nothing was judged."""
+    if row.get("frame_score") is None:
+        return [row.get("ts"), None, None]
+    return [row.get("ts"), row.get("lift"), row.get("frame_score")]
+
+
 class _MJPEGHTTPServer(ThreadingHTTPServer):
     """One printer's stream server: the HUD page, its data routes, and the camera relay's routes.
 
@@ -877,10 +933,8 @@ class _StreamHandler(BaseHTTPRequestHandler):
             self._serve_image(self.server.thumbnail_fn)
         elif path == "/layout":
             self._serve_image(self.server.layout_fn)
-        elif path == "/annotated":
-            self._serve_annotated()
-        elif path == "/factors_radar":
-            self._serve_monitor_png("factors_radar_png")
+        elif path == "/failure_picture":
+            self._serve_failure_picture()
         elif path in ("/", "/index.html"):
             self._serve_html()
         elif path == "/snapshot":
@@ -953,91 +1007,48 @@ class _StreamHandler(BaseHTTPRequestHandler):
         self._send_bytes(200, "image/png", data, no_store=True)
 
     def _serve_job_state(self):
-        """Return the cached active job state report from the background monitor."""
+        """The failure watch's reading for this printer, with its history and the printer's own detectors."""
         log.debug("_serve_job_state: requested by %s", self.client_address)
         printer_name = getattr(self.server, "printer_name", None)
         if not printer_name:
-            body = json.dumps({"error": "no_printer"}).encode()
-            self.send_response(400)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self._send_bytes(400, "application/json", json.dumps({"error": "no_printer"}).encode(), no_store=True)
             return
         try:
             from camera import job_monitor
-            result = job_monitor.get_latest_result(printer_name)
-            if result is None:
-                body = json.dumps({"status": "no_data", "printer": printer_name}).encode()
-                self.send_response(503)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-            body = json.dumps(result).encode()
-            log.debug("_serve_job_state: cached result for %s (%d bytes)", printer_name, len(body))
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+            watch = job_monitor.get_watch(printer_name)
+            if watch is None:
+                payload = dict.fromkeys(_WATCH_KEYS)
+                payload.update(state="not_watching", reason="waiting", history=[], printer_detectors=None)
+            else:
+                from tools import detectors
+                history = job_monitor.get_watch_history(printer_name)[-_HISTORY_SHOWN:]
+                payload = dict(watch, history=[_watch_row(row) for row in history],
+                               printer_detectors=detectors._detector_texts(printer_name))
+            body = json.dumps(_finite(payload)).encode()
         except Exception as e:
             log.error("_serve_job_state: error: %s", e, exc_info=True)
             body = json.dumps({"error": "internal_error", "detail": str(e)}).encode()
-            self.send_response(500)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
+            self._send_bytes(500, "application/json", body, no_store=True)
+            return
+        self._send_bytes(200, "application/json", body, no_store=True)
+
+    def _serve_failure_picture(self):
+        """The failure watch's last judged picture as JPEG; 204 while there is none."""
+        log.debug("_serve_failure_picture: requested by %s", self.client_address)
+        printer_name = getattr(self.server, "printer_name", None)
+        try:
+            from camera import job_monitor
+            picture = job_monitor.get_watch_picture(printer_name) if printer_name else None
+        except Exception as e:
+            log.error("_serve_failure_picture: error: %s", e, exc_info=True)
+            self._send_bytes(500, "text/plain", b"internal error", no_store=True)
+            return
+        if not picture:
+            self.send_response(204)
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            self.wfile.write(body)
-
-    def _serve_annotated(self):
-        """Return the annotated anomaly-detection frame from the background monitor cache."""
-        log.debug("_serve_annotated: requested by %s", self.client_address)
-        printer_name = getattr(self.server, "printer_name", None)
-        try:
-            import base64
-            from camera import job_monitor
-            result = job_monitor.get_latest_result(printer_name) if printer_name else None
-            uri = (result or {}).get("annotated_png", "")
-            if uri and uri.startswith("data:"):
-                _, b64 = uri.split(",", 1)
-                body = base64.b64decode(b64)
-                self.send_response(200)
-                self.send_header("Content-Type", "image/png")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(body)
-                return
-        except Exception as e:
-            log.debug("_serve_annotated: error: %s", e)
-        self.send_response(204)
-        self.end_headers()
-
-    def _serve_monitor_png(self, result_key: str):
-        """Serve a PNG stored as a data URI in the monitor result dict."""
-        printer_name = getattr(self.server, "printer_name", None)
-        try:
-            import base64
-            from camera import job_monitor
-            result = job_monitor.get_latest_result(printer_name) if printer_name else None
-            uri = (result or {}).get(result_key, "")
-            if uri and uri.startswith("data:"):
-                _, b64 = uri.split(",", 1)
-                body = base64.b64decode(b64)
-                self.send_response(200)
-                self.send_header("Content-Type", "image/png")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(body)
-                return
-        except Exception as e:
-            log.debug("_serve_monitor_png(%s): error: %s", result_key, e)
-        self.send_response(204)
-        self.end_headers()
+            return
+        self._send_bytes(200, "image/jpeg", picture, no_store=True)
 
     def _serve_snapshot(self):
         """Return the relay's latest frame as image/jpeg; 503 while it has none."""

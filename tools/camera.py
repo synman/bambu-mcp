@@ -456,12 +456,12 @@ def start_stream(name: str, port: int | None = None) -> dict:
         Bottom image panels (appear when a print job is active):
           - PLATE PREVIEW panel (bottom-left): side-by-side isometric thumbnail (left) + plate layout (right)
 
-        Right-side JOB HEALTH panel (appears when a print is active):
-          - Verdict badge: CLEAN / WARNING / CRITICAL / STANDBY (color-coded composite score)
-          - Metrics section: Hot px %, Strand, Diff
-          - Trends section: 4 rolling sparklines (Success %, Confidence %, Nozzle °C, Bed °C)
-          - Failure Drivers section: 8-factor spider chart (factors_radar image)
-          - Polls /job_state every 8 s; auto-expands when RUNNING/PAUSE/FAILED/FINISH
+        Right-side FAILURE WATCH panel (always shown):
+          - State word (CLEAR / STARTING / SUSPECT / FAILING, or STANDBY / NOT WATCHING / NO ANSWER) with the reason under it
+          - Lift with the age of the last judged picture, and a trend chart of lift with thin lines at 0.38 and 0.78
+          - Last judged picture, marked PAST when it is from an earlier print
+          - Printer's own detector settings: off, on, or on with a sensitivity level
+          - Polls /job_state about every 8 s; the body auto-expands when RUNNING/PAUSE/FAILED/FINISH
 
         Video: the page plays ``/stream.mp4``, fragmented MP4 through Media Source Extensions. RTSPS printers (X1, H2D, P2S) send their own H.264, copied with no decode; TCP-TLS printers (A1, P1) send a JPEG still every 2 to 3 s, which the relay encodes once as an intra H.264 frame. Frames arrive at whatever rate the camera sends them, at native size. The FPS gauge counts frames the browser presents and colours them against the input rate the relay measures from the printer (``/stats`` ``packets_per_s``), so an H2D's 20 fps idle and 30 fps printing both read as healthy.
     """

@@ -126,6 +126,22 @@ def get_detector_settings(name: str) -> dict:
     return result
 
 
+def _detector_texts(name: str) -> dict[str, str] | None:
+    """What a reader is shown for each supported detector: ``off``, ``on``, or ``on, <sensitivity>``.
+
+    None when the printer is not connected.
+    """
+    settings = get_detector_settings(name)
+    if "error" in settings:
+        return None
+    texts = {}
+    for key, entry in settings.items():
+        if entry["supported"]:
+            level = entry.get("sensitivity")
+            texts[key] = "off" if not entry["enabled"] else f"on, {level}" if level else "on"
+    return texts
+
+
 def set_spaghetti_detection(
     name: str,
     enabled: bool,

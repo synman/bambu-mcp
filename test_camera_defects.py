@@ -736,28 +736,6 @@ def test_hud_stage_row_hides_for_no_stage_printing_and_completed_and_shows_every
     assert len(names) > 60, len(names)
 
 
-def test_hud_standby_verdict_follows_the_monitors_stage_gate():
-    # /job_state stores stage 255 while printing and the activity code while the gate holds analysis
-    # back, with stage_gated saying which. The HUD's own test (stage !== 255) must agree with the flag
-    # for every result the monitor can store, so drive it with the monitor's own results.
-    if _skip_without_node("test_hud_standby_verdict_follows_the_monitors_stage_gate"):
-        return
-    printing, _ = _tick(0, jpeg=_jpeg())
-    assert printing["stage_gated"] is False and printing["stage"] == 255, printing
-    results = [printing]
-    for code in (1, 5, 16, 17, 70, 77):
-        gated, _n = _tick(code)
-        assert gated["stage_gated"] is True and gated["stage"] == code, gated
-        results.append(gated)
-    cases = [{"fn": "hpUpdateFromResult", "watch": ["hp-verdict"],
-              "arg": {"stage": r["stage"], "success_probability": 0.95, "decision_confidence": 0.95}}
-             for r in results]
-    snaps = _run_hud(cases)
-    for r, snap in zip(results, snaps):
-        standby = snap["hp-verdict"]["text"].lower() == "standby"
-        assert standby == r["stage_gated"], (r["stage"], r["stage_gated"], snap)
-
-
 # --------------------------------------------------------------------------- URL builders
 
 _AWKWARD = "Bay A&B #1+x y%z"        # "&", "#", "+", a space and a literal "%"; no "/" (a path here)
@@ -1170,8 +1148,7 @@ def test_hud_escapes_the_hms_link_and_the_code_label():
     assert html.count("<a ") == 1 and html.count("<span ") == 1, html
 
 
-# Telemetry text reaches the HUD through /status and /job_state: filament type and colour, gcode_state,
-# layer, nozzle temperatures. bpm falls back to "#" + the raw tray_color when it cannot name a colour, so
+# Telemetry text reaches the HUD through /status: filament type and colour, nozzle temperatures. bpm falls back to "#" + the raw tray_color when it cannot name a colour, so
 # printer-supplied text arrives with a leading "#". Every value that goes into innerHTML or an attribute
 # is escaped (escAttr), forced to a number (Number) or checked against an allow-list. The tests feed the
 # HUD script directly, so they hold even when build_active_filament has already cleaned the payload.
@@ -1251,39 +1228,6 @@ def test_hud_nozzle_temperature_is_numeric_and_ordinary_values_are_unchanged():
     assert ordinary["humidity-row"]["html"] == '<span style="color:#ffcc40">&#x1F4A7; Humid 2/5</span>', ordinary
     for el in ("nozzles", "fans"):
         assert "<img" not in hostile_snap[el]["html"], hostile_snap[el]
-
-
-def test_hud_trend_status_renders_ordinary_values_unchanged():
-    if _skip_without_node("test_hud_trend_status_renders_ordinary_values_unchanged"):
-        return
-    base = {"stage": 255, "success_probability": 0.9, "decision_confidence": 0.9}
-    cases = [{"fn": "hpUpdateFromResult", "watch": ["hp-trend-status"], "arg": dict(base, **extra)}
-             for extra in ({"gcode_state": "RUNNING", "layer": 54, "total_layers": 300},
-                           {"gcode_state": "FAILED"},
-                           {"gcode_state": "PAUSE", "layer": 3, "total_layers": 9, "ams_humidity": 4})]
-    got = [s["hp-trend-status"]["html"] for s in _run_hud(cases)]
-    assert got == ['<span style="color:#40d0c0">RUNNING</span> &nbsp;Layer: 54/300',
-                   '<span style="color:#ff5050">FAILED</span>',
-                   '<span style="color:#f0c040">PAUSE</span> &nbsp;Layer: 3/9 &nbsp;AMS: 40% (Dry)'], got
-
-
-def test_hud_trend_status_escapes_gcode_state_and_drops_a_non_numeric_layer():
-    if _skip_without_node("test_hud_trend_status_escapes_gcode_state_and_drops_a_non_numeric_layer"):
-        return
-    base = {"stage": 255, "success_probability": 0.9, "decision_confidence": 0.9}
-    hostile = ["<img src=x onerror=alert(3)>", '"><script>alert(1)</script>', "RUNNING</span><b>x</b>"]
-    cases = [{"fn": "hpUpdateFromResult", "watch": ["hp-trend-status"],
-              "arg": dict(base, gcode_state=g, layer="<b>1</b>", total_layers="2</span><img src=x onerror=alert(4)>",
-                          ams_humidity="3<i>x</i>")} for g in hostile]
-    for g, snap in zip(hostile, _run_hud(cases)):
-        h = snap["hp-trend-status"]["html"]
-        assert h == '<span style="color:#888">' + _esc(g) + '</span>', (g, h)
-    layer_only = [dict(base, gcode_state="RUNNING", layer=layer, total_layers=total)
-                  for layer, total in (("<b>1</b>", 2), (1, "<b>2</b>"), ("1</span><img src=x onerror=1>", "2"))]
-    for arg, snap in zip(layer_only, _run_hud([{"fn": "hpUpdateFromResult", "watch": ["hp-trend-status"], "arg": a}
-                                               for a in layer_only])):
-        h = snap["hp-trend-status"]["html"]
-        assert h == '<span style="color:#40d0c0">RUNNING</span>', (arg, h)
 
 
 # --------------------------------------------------------------------------- job monitor: job start
