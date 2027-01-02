@@ -226,7 +226,7 @@ def test_a_new_job_starts_from_clean_state():
         mon._last_gcode_state = "FINISH"
         mon.on_update()                                        # FINISH -> RUNNING
         assert mon.get_latest_result() is None, "previous job's result survived the job start"
-        assert not job_monitor._persist_path(name).exists(), "persisted result survived the job start"
+        assert not _old_result_on_disk(name), "persisted result survived the job start"
         assert not mon._confidence_window and not mon.get_health_history()
         mon._tick()
         r = mon.get_latest_result()
@@ -1313,12 +1313,19 @@ def _seed_job(mon, name):
     job_analyzer.store_reference(name, _jpeg())
 
 
+def _old_result_on_disk(name):
+    """The old engine's persisted result. The job start empties it, so the health file may stay with the
+    failure watch's part alone; only a verdict there is a survivor."""
+    path = job_monitor._persist_path(name)
+    return path.exists() and "verdict" in json.loads(path.read_text())
+
+
 def _survivors(mon, name):
     """What of the previous job's monitor state is still there (the reference frame is reported apart)."""
     left = []
     if mon.get_latest_result() is not None:
         left.append("cached result")
-    if job_monitor._persist_path(name).exists():
+    if _old_result_on_disk(name):
         left.append("persisted result")
     if mon._confidence_window:
         left.append("confidence window")

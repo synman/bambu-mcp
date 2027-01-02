@@ -376,7 +376,7 @@ def test_layer_stall_count_is_as_the_skill_says():
     mon = jm._PrinterMonitor("skill-test-stall")
     assert mon.layer_stall_minutes() is None
     assert mon.telemetry_age_s() is None
-    src = inspect.getsource(jm._PrinterMonitor.layer_stall_minutes)
+    src = inspect.getsource(jm._PrinterMonitor._stall_locked)
     assert 'self._last_gcode_state != "RUNNING"' in src and "return 0.0" in src
 
 
